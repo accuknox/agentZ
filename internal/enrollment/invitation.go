@@ -49,7 +49,8 @@ func ReadInvitation(path string) (Invitation, error) {
 	if err := json.Unmarshal(raw, &invitation); err != nil {
 		return Invitation{}, fmt.Errorf("the invitation is incomplete or damaged. Copy it again from AgentZ: %w", err)
 	}
-	if _, err := x509bundle.Parse(invitation.TrustDomain, []byte(invitation.TrustBundle)); err != nil {
+	_, err = x509bundle.Parse(invitation.TrustDomain, []byte(invitation.TrustBundle))
+	if err != nil {
 		return Invitation{}, fmt.Errorf("the invitation has no usable trust bundle: %w", err)
 	}
 	return invitation, nil

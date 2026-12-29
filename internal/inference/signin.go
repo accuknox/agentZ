@@ -96,7 +96,8 @@ func (p codexSignIn) Poll(ctx context.Context, flow *oauth.Flow) (string, error)
 		return "", fmt.Errorf("%w: %w", oauth.ErrFlowDenied, answer.Failure())
 	}
 	var approved codexApproval
-	if json.Unmarshal(answer.Body, &approved) != nil || approved.Code == "" || approved.Verifier == "" {
+	err = json.Unmarshal(answer.Body, &approved)
+	if err != nil || approved.Code == "" || approved.Verifier == "" {
 		return "", fmt.Errorf("%w: openai returned an incomplete approval", oauth.ErrFlowDenied)
 	}
 	flow.Verifier = approved.Verifier
@@ -200,7 +201,8 @@ func (p claudeSignIn) Exchange(ctx context.Context, flow oauth.Flow, code string
 	if json.Unmarshal(payload, &tokens) != nil {
 		return nil, fmt.Errorf("%w: claude token response is not valid JSON", oauth.ErrOutcomeUnknown)
 	}
-	if tokens.AccessToken == "" || tokens.RefreshToken == "" || tokens.ExpiresIn <= 0 || tokens.ExpiresIn > 31536000 {
+	lifetime := tokens.ExpiresIn > 0 && tokens.ExpiresIn <= 365*24*60*60
+	if tokens.AccessToken == "" || tokens.RefreshToken == "" || !lifetime {
 		return nil, errors.New("claude returned incomplete credentials")
 	}
 	return subscriptionGrant(

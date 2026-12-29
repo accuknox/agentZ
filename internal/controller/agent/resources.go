@@ -228,13 +228,14 @@ func holdImages(current, desired *appsv1.Deployment) bool {
 		}
 	}
 	from, to := current.Spec.Template.Spec, desired.Spec.Template.Spec
-	for _, containers := range [][2][]corev1.Container{{from.InitContainers, to.InitContainers}, {from.Containers, to.Containers}} {
-		for _, running := range containers[0] {
-			for i := range containers[1] {
-				if containers[1][i].Name == running.Name {
-					keep(&containers[1][i].Image, running.Image)
-				}
-			}
+	// Container names are unique across a pod's init and regular containers.
+	running := map[string]string{}
+	for _, container := range slices.Concat(from.InitContainers, from.Containers) {
+		running[container.Name] = container.Image
+	}
+	for _, containers := range [][]corev1.Container{to.InitContainers, to.Containers} {
+		for i := range containers {
+			keep(&containers[i].Image, running[containers[i].Name])
 		}
 	}
 	for i := range to.Volumes {

@@ -9,7 +9,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	pb "github.com/accuknox/agentz/internal/link/linkpb"
+	"github.com/accuknox/agentz/internal/link/linkpb"
 )
 
 const (
@@ -22,10 +22,10 @@ const (
 
 // ObserveHandler stores reports for the installation and enrollment that the
 // gateway authenticated, and returns once they are durable.
-type ObserveHandler func(ctx context.Context, installation, enrollment uuid.UUID, reports *pb.ObservationBatch) (*pb.ObservationReceipt, error)
+type ObserveHandler func(ctx context.Context, installation, enrollment uuid.UUID, reports *linkpb.ObservationBatch) (*linkpb.ObservationReceipt, error)
 
 // Observe stores a cluster's reports on any replica.
-func (g *Gateway) Observe(ctx context.Context, reports *pb.ObservationBatch) (*pb.ObservationReceipt, error) {
+func (g *Gateway) Observe(ctx context.Context, reports *linkpb.ObservationBatch) (*linkpb.ObservationReceipt, error) {
 	ctx, cancel, peer, err := authenticated(ctx)
 	if err != nil {
 		return nil, err
@@ -81,7 +81,7 @@ func (s *workerSession) relayObservations() (progressed bool, err error) {
 		}
 		reports.Generation = s.generation
 		call, stop := context.WithTimeout(ctx, observeTimeout)
-		receipt, err := s.lanes[pb.Lane_LANE_BULK].client.Observe(call, reports)
+		receipt, err := s.lanes[linkpb.Lane_LANE_BULK].client.Observe(call, reports)
 		stop()
 		if err != nil {
 			return progressed, err

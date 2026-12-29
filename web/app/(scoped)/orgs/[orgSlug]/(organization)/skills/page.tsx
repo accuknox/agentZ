@@ -26,7 +26,7 @@ export default function OrganizationSkillsPage({
             canReadImmutable={scope.capabilities.read}
             clusters={scope.clusters}
             pageScope={scope.pageScope}
-            scope={{ organizationId: scope.organizationId, installationId: scope.cluster?.id }}
+            scope={{ organizationId: scope.organizationId, installationId: scope.installationId }}
           />
         </>
       )}

@@ -27,7 +27,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/skill"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -235,7 +234,7 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 		"sinjector": {
 			deployment: "agent-sinjector",
 			reconcile: func(r *Reconciler, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) error {
-				err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1, nil, networkpolicy.Destinations{})
+				err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1, nil, nil)
 				if err != nil {
 					return err
 				}

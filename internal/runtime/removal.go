@@ -57,7 +57,9 @@ func (s *workspaces) removalMarker(ctx context.Context, tenant *api.Tenant, ref 
 	if err != nil {
 		return false, err
 	}
-	if marker.Annotations[api.WorkspaceIDAnnotation] != ref.WorkspaceId || marker.Spec.HolderIdentity == nil || *marker.Spec.HolderIdentity != ref.Uid {
+	holder := marker.Spec.HolderIdentity
+	held := holder != nil && *holder == ref.Uid
+	if marker.Annotations[api.WorkspaceIDAnnotation] != ref.WorkspaceId || !held {
 		return false, removalConflict
 	}
 	return true, nil
@@ -70,7 +72,8 @@ func (s *workspaces) namespace(ctx context.Context, ref *pb.WorkspaceRef) (*core
 		return nil, client.IgnoreNotFound(err)
 	}
 	owner := metav1.GetControllerOf(&ns)
-	if owner == nil || owner.Kind != "Workspace" || owner.Name != name || string(owner.UID) != ref.Uid || ref.Uid == "" {
+	other := owner == nil || owner.Kind != "Workspace" || owner.Name != name
+	if ref.Uid == "" || other || string(owner.UID) != ref.Uid {
 		return nil, removalConflict
 	}
 	return &ns, nil
@@ -111,7 +114,8 @@ func (s *workspaces) PrepareRemoval(ctx context.Context, req *pb.WorkspaceRemova
 	if err != nil {
 		return nil, err
 	}
-	if !ws.DeletionTimestamp.IsZero() || ns == nil && ws.Status.Namespace != "" || ns != nil && !ns.DeletionTimestamp.IsZero() {
+	lost := ns == nil && ws.Status.Namespace != ""
+	if lost || !ws.DeletionTimestamp.IsZero() || ns != nil && !ns.DeletionTimestamp.IsZero() {
 		return nil, removalConflict
 	}
 	if ws.Annotations[removingWorkspace] == "" {
@@ -120,43 +124,50 @@ func (s *workspaces) PrepareRemoval(ctx context.Context, req *pb.WorkspaceRemova
 			return nil, err
 		}
 	}
-	settled := func() (*pb.WorkspaceObservation, error) {
-		if req.AgentsRemoved && ws.Annotations[removingWorkspace] != "settled/"+ref.Uid {
-			metav1.SetMetaDataAnnotation(&ws.ObjectMeta, removingWorkspace, "settled/"+ref.Uid)
-			if err := s.client.Update(ctx, ws); err != nil {
-				return nil, err
-			}
-		}
-		out.State = pb.WorkspaceObservation_SETTLED
-		return out, nil
+	if ns == nil && len(req.Resources) > 0 {
+		return nil, removalConflict
 	}
-	if ns == nil {
-		if len(req.Resources) > 0 {
-			return nil, removalConflict
+	if ns != nil {
+		drained, err := s.drained(ctx, tenant, ws, req)
+		if err != nil || !drained {
+			return out, err
 		}
-		return settled()
 	}
+	if req.AgentsRemoved && ws.Annotations[removingWorkspace] != "settled/"+ref.Uid {
+		metav1.SetMetaDataAnnotation(&ws.ObjectMeta, removingWorkspace, "settled/"+ref.Uid)
+		if err := s.client.Update(ctx, ws); err != nil {
+			return nil, err
+		}
+	}
+	out.State = pb.WorkspaceObservation_SETTLED
+	return out, nil
+}
+
+// drained stops the work in the namespace of ws and reports whether it and the
+// workspace's storage hold nothing more to remove.
+func (s *workspaces) drained(ctx context.Context, tenant *api.Tenant, ws *api.Workspace, req *pb.WorkspaceRemoval) (bool, error) {
+	ref := req.Workspace
 	owned := newRemovalScope(req.Resources)
 	stopped, err := s.stopWorkspace(ctx, ws, owned, req.ActorId, req.AgentsRemoved)
 	if err != nil || !stopped {
-		return out, err
+		return false, err
 	}
 	if s.results == nil || s.results.Store.Files == nil {
-		return nil, status.Error(codes.DataLoss, "Cannot verify workspace storage")
+		return false, status.Error(codes.DataLoss, "Cannot verify workspace storage")
 	}
 	store := s.results.Store
 	prefixes := []string{"workflow-results/" + ref.InstallationId + "/pending/" + ref.Uid + "/"}
 	if req.AgentsRemoved {
 		if s.observations == nil {
-			return nil, status.Error(codes.Unavailable, "Cannot verify Lens cleanup")
+			return false, status.Error(codes.Unavailable, "Cannot verify Lens cleanup")
 		}
 		retired, err := s.observations.Retire(ctx, ref)
 		if err != nil || !retired.Settled {
-			return out, err
+			return false, err
 		}
 		empty, err := removeOwnedResources(ctx, s.client, s.reader, ws, owned)
 		if err != nil || !empty {
-			return out, err
+			return false, err
 		}
 		// The step file sweeper skips namespaces it can no longer verify.
 		prefixes = append(prefixes, steps.RunsDir+tenant.Name+"/"+ws.Name+"/")
@@ -168,13 +179,13 @@ func (s *workspaces) PrepareRemoval(ctx context.Context, req *pb.WorkspaceRemova
 			MaxKeys: aws.Int32(1),
 		})
 		if err != nil {
-			return nil, status.Error(codes.DataLoss, "Cannot verify workspace storage")
+			return false, status.Error(codes.DataLoss, "Cannot verify workspace storage")
 		}
 		if len(page.Contents) != 0 || aws.ToBool(page.IsTruncated) {
-			return out, nil
+			return false, nil
 		}
 	}
-	return settled()
+	return true, nil
 }
 
 type removalScope map[string][]*pb.OwnedResource
@@ -198,13 +209,11 @@ func (scope removalScope) matches(kind string, obj client.Object) bool {
 		if resource.Uid == string(obj.GetUID()) {
 			return true
 		}
-		if id != "" && resource.ResourceId == id {
-			if resource.Uid != "" {
-				bound = true
-			} else {
-				reserved = true
-			}
+		if id == "" || resource.ResourceId != id {
+			continue
 		}
+		bound = bound || resource.Uid != ""
+		reserved = reserved || resource.Uid == ""
 	}
 	// A reservation cannot authorize a replacement once the UID is known.
 	return reserved && !bound
@@ -224,7 +233,9 @@ func (s *workspaces) stopWorkspace(ctx context.Context, ws *api.Workspace, scope
 		}
 		if a.Status.Home != nil && a.DeletionTimestamp.IsZero() {
 			degraded := apimeta.FindStatusCondition(a.Status.Conditions, api.ConditionTypeDegraded.String())
-			if degraded != nil && degraded.Status == metav1.ConditionTrue && (degraded.Reason == api.ReasonHomeUnavailable || degraded.Reason == api.ReasonHomeRegressed) {
+			lost := degraded != nil && degraded.Status == metav1.ConditionTrue
+			homeLost := lost && (degraded.Reason == api.ReasonHomeUnavailable || degraded.Reason == api.ReasonHomeRegressed)
+			if homeLost {
 				return false, removalConflict
 			}
 			claim := &corev1.PersistentVolumeClaim{}
@@ -232,7 +243,9 @@ func (s *workspaces) stopWorkspace(ctx context.Context, ws *api.Workspace, scope
 			if client.IgnoreNotFound(err) != nil {
 				return false, err
 			}
-			if err != nil || !metav1.IsControlledBy(claim, a) || !claim.DeletionTimestamp.IsZero() || claim.Status.Phase != corev1.ClaimBound || claim.Spec.VolumeName != a.Status.Home.VolumeName {
+			original := err == nil && metav1.IsControlledBy(claim, a) && claim.DeletionTimestamp.IsZero()
+			bound := original && claim.Status.Phase == corev1.ClaimBound && claim.Spec.VolumeName == a.Status.Home.VolumeName
+			if !bound {
 				return false, removalConflict
 			}
 		}
@@ -276,12 +289,14 @@ func (s *workspaces) stopWorkspace(ctx context.Context, ws *api.Workspace, scope
 		}
 		if !run.Status.Phase.Terminal() {
 			err = workflowstore.CancelRun(ctx, s.client, run, actor, "Workspace deletion requested")
-			if !errors.Is(err, workflowstore.ErrWorkflowRunTerminal) && client.IgnoreNotFound(err) != nil {
+			terminal := errors.Is(err, workflowstore.ErrWorkflowRunTerminal)
+			if !terminal && client.IgnoreNotFound(err) != nil {
 				return false, err
 			}
 			continue
 		}
-		if run.Spec.Delivery != nil && !apimeta.IsStatusConditionTrue(run.Status.Conditions, results.Saved) {
+		unsaved := run.Spec.Delivery != nil && !apimeta.IsStatusConditionTrue(run.Status.Conditions, results.Saved)
+		if unsaved {
 			continue
 		}
 		if err := removeChild(ctx, s.client, run); err != nil {
@@ -312,8 +327,8 @@ func (s *workspaces) stopWorkspace(ctx context.Context, ws *api.Workspace, scope
 		suppressed := false
 		for id, receipt := range run.Status.Receipts {
 			switch receipt.State {
-			case "Pending", "Sending", "Queued":
-				receipt.State = "Suppressed"
+			case api.ChatStepPending, api.ChatStepSending, api.ChatStepQueued:
+				receipt.State = api.ChatStepSuppressed
 				run.Status.Receipts[id] = receipt
 				suppressed = true
 			}
@@ -338,7 +353,8 @@ func (s *workspaces) stopWorkspace(ctx context.Context, ws *api.Workspace, scope
 	for i := range definitions.Items {
 		definition := &definitions.Items[i]
 		a := live[definition.Spec.AgentName]
-		if a == nil || !metav1.IsControlledBy(definition, a) || !scope.matches("WorkflowDefinition", definition) {
+		owned := a != nil && metav1.IsControlledBy(definition, a)
+		if !owned || !scope.matches("WorkflowDefinition", definition) {
 			return false, removalConflict
 		}
 		if err := removeChild(ctx, s.client, definition); err != nil {
@@ -363,8 +379,9 @@ func removeOwnedResources(ctx context.Context, writer client.Client, reader clie
 		&api.SandboxList{}, &api.InferencePoolList{}, &api.GuardrailPolicyList{}, &api.SkillList{},
 		&api.MCPConnectionList{}, &api.InferenceProviderList{}, &api.GuardrailConnectionList{},
 	}
+	in := client.InNamespace(owner.GetName())
 	for _, list := range lists {
-		if err := reader.List(ctx, list, client.InNamespace(owner.GetName()), client.Limit(64)); err != nil {
+		if err := reader.List(ctx, list, in, client.Limit(64)); err != nil {
 			return false, err
 		}
 		if apimeta.LenList(list) == 0 && list.GetContinue() == "" {
@@ -413,7 +430,8 @@ func (s *workspaces) Delete(ctx context.Context, ref *pb.WorkspaceRef) (*pb.Work
 		if stopped, err := s.stopWorkspace(ctx, ws, nil, "", true); err != nil || !stopped {
 			return out, err
 		}
-		if empty, err := removeOwnedResources(ctx, s.client, s.reader, ws, nil); err != nil || !empty {
+		empty, err := removeOwnedResources(ctx, s.client, s.reader, ws, nil)
+		if err != nil || !empty {
 			return out, err
 		}
 	}
@@ -425,10 +443,9 @@ func (s *workspaces) Delete(ctx context.Context, ref *pb.WorkspaceRef) (*pb.Work
 		return nil, removalConflict
 	}
 	if ws != nil {
-		if err := removeChild(ctx, s.client, ws); err != nil {
-			return nil, err
-		}
-	} else if ns == nil {
+		return out, removeChild(ctx, s.client, ws)
+	}
+	if ns == nil {
 		out.State = pb.WorkspaceObservation_DELETED
 	}
 	return out, nil

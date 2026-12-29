@@ -91,7 +91,7 @@ func (s *Service) ListSandboxes(w http.ResponseWriter, r *http.Request, params g
 	items, err := listScopedWithInherited(r.Context(), s, access, agentzv1alpha1.OrganizationResourceKindSandbox, list, readOnly)
 	if err != nil && access.installationID != "" {
 		failure := configurationError(err)
-		if failure.Status == http.StatusServiceUnavailable && ptr.Deref(params.AllowSummary, false) {
+		if offlineSummary(access, failure, params.AllowSummary) {
 			s.sandboxSummaries(w, r, access, offset, limit)
 			return
 		}
@@ -245,7 +245,7 @@ func (s *Service) DeleteSandbox(w http.ResponseWriter, r *http.Request, name gat
 		return
 	}
 	apiErr = s.removeSandbox(ctx, a, row)
-	if apiErr != nil && apiErr.Status == 503 {
+	if apiErr != nil && apiErr.Status == http.StatusServiceUnavailable {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
@@ -285,10 +285,7 @@ func sandboxMCPConnectionRefs(refs []gatewayapi.MCPConnectionRef) []agentzv1alph
 	for _, ref := range refs {
 		tools := make([]agentzv1alpha1.SandboxMCPTool, 0, len(ref.Tools))
 		for _, tool := range ref.Tools {
-			tools = append(tools, agentzv1alpha1.SandboxMCPTool{
-				Name:           tool.Name,
-				RequireConsent: tool.RequireConsent,
-			})
+			tools = append(tools, agentzv1alpha1.SandboxMCPTool(tool))
 		}
 		out = append(out, agentzv1alpha1.MCPConnectionRef{
 			ResourceReference: agentzv1alpha1.ResourceReference{
@@ -314,10 +311,7 @@ func sandboxFromCRD(sb agentzv1alpha1.Sandbox, referenced bool, access resourceA
 	for _, ref := range sb.Spec.MCPConnectionRefs {
 		tools := make([]gatewayapi.MCPConnectionToolRef, 0, len(ref.Tools))
 		for _, tool := range ref.Tools {
-			tools = append(tools, gatewayapi.MCPConnectionToolRef{
-				Name:           tool.Name,
-				RequireConsent: tool.RequireConsent,
-			})
+			tools = append(tools, gatewayapi.MCPConnectionToolRef(tool))
 		}
 		mcpConnectionRefs = append(mcpConnectionRefs, gatewayapi.MCPConnectionRef{
 			Scope: gatewayapi.ResourceScope(ref.Scope),

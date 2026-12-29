@@ -36,7 +36,7 @@ func (s *Service) providerCredentialAccess(ctx context.Context, workspace *strin
 	}
 	scope, err := a.credentialScope(custody.KindInferenceProvider)
 	if err != nil {
-		return a, scope, apiutil.Conflict("Encrypted submissions require a customer cluster", err)
+		return a, scope, credentialStoreError(err)
 	}
 	return a, scope, nil
 }
@@ -54,7 +54,8 @@ func (s *Service) prepareProvider(w http.ResponseWriter, r *http.Request, worksp
 		return
 	}
 	revision := ptr.Deref(req.ResourceVersion, "")
-	if (name == "") != (revision == "") {
+	creating := name == ""
+	if creating != (revision == "") {
 		apiutil.WriteError(w, r, configurationConflict())
 		return
 	}
@@ -64,13 +65,14 @@ func (s *Service) prepareProvider(w http.ResponseWriter, r *http.Request, worksp
 		return
 	}
 	action := "edit"
-	if name == "" {
+	if creating {
 		action = "create"
 		name = inferenceName("ip-", req.Id)
 	}
 	spec := providerFromInput(a.namespace, name, input).Spec
 	cfg := inference.Compatible(spec)
-	if input.Credentials != (inference.CredentialValues{}) || spec.Kind.IsSubscription() || cfg != nil && cfg.AuthMode == api.CompatibleProviderAuthModeNone {
+	unsealed := input.Credentials != (inference.CredentialValues{}) || spec.Kind.IsSubscription()
+	if unsealed || cfg != nil && cfg.AuthMode == api.CompatibleProviderAuthModeNone {
 		apiutil.WriteError(w, r, apiutil.BadRequest("Prepare only public settings for a provider requiring credentials", errBadRequest))
 		return
 	}
@@ -94,36 +96,15 @@ func (s *Service) prepareProvider(w http.ResponseWriter, r *http.Request, worksp
 		resourceName:    name,
 		purpose:         gatewaydb.CredentialPurposeCreate,
 	}
-	if action == "create" {
-		if e := s.configurationReady(ctx, a); e != nil {
-			apiutil.WriteError(w, r, e)
-			return
-		}
+	switch {
+	case creating:
+		_, e = s.readyCluster(ctx, a)
+	default:
+		e = s.providerEditIntent(ctx, a, &intent, revision)
 	}
-	if action == "edit" {
-		current, err := s.db.queries.GatewayFindCredential(ctx, scope.named(name))
-		if err == nil && current.State == gatewaydb.CredentialStateActive {
-			intent.purpose = gatewaydb.CredentialPurposeReplace
-			intent.resourceID = current.ResourceID
-			intent.resourceUID = current.ResourceUid
-		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-			return
-		} else {
-			existing, _, e := s.providerAndUsage(ctx, a, name)
-			if e != nil {
-				apiutil.WriteError(w, r, e)
-				return
-			}
-			if existing.Spec.CredentialRevision != "" || configuration.Revision(existing) != revision {
-				apiutil.WriteError(w, r, configurationConflict())
-				return
-			}
-		}
-		if err := s.discardUnsubmittedEdit(ctx, a, name, req.Id, revision); err != nil {
-			apiutil.WriteError(w, r, credentialStoreError(err))
-			return
-		}
+	if e != nil {
+		apiutil.WriteError(w, r, e)
+		return
 	}
 	row, _, e := s.reserveConfiguration(ctx, a, "InferenceProvider", name, action, req.Id, revision, &pb.InferenceWrite{
 		Kind:             inferenceProvider,
@@ -135,14 +116,15 @@ func (s *Service) prepareProvider(w http.ResponseWriter, r *http.Request, worksp
 		return
 	}
 	id, err := uuid.Parse(row.ResourceID)
-	if err != nil || id == uuid.Nil || intent.resourceUID != "" && (intent.resourceUID != row.Uid || intent.resourceID != id) {
+	moved := intent.resourceUID != "" && (intent.resourceUID != row.Uid || intent.resourceID != id)
+	if err != nil || id == uuid.Nil || moved {
 		s.completeConfiguration(ctx, row, "rejected", "")
 		apiutil.WriteError(w, r, configurationConflict())
 		return
 	}
 	intent.resourceID, intent.resourceUID = id, row.Uid
 	generation := row.Generation
-	if action == "create" {
+	if creating {
 		generation = 1
 	}
 	intent.configuration = runtime.ProviderConfiguration{
@@ -161,6 +143,32 @@ func (s *Service) prepareProvider(w http.ResponseWriter, r *http.Request, worksp
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, prepared)
+}
+
+// providerEditIntent has an edit replace the provider's active credential. A
+// provider without one must still have revision.
+func (s *Service) providerEditIntent(ctx context.Context, a resourceAccess, intent *credentialIntent, revision string) *apiutil.APIError {
+	current, err := s.db.queries.GatewayFindCredential(ctx, intent.named(intent.resourceName))
+	switch {
+	case err == nil && current.State == gatewaydb.CredentialStateActive:
+		intent.purpose = gatewaydb.CredentialPurposeReplace
+		intent.resourceID, intent.resourceUID = current.ResourceID, current.ResourceUid
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+		return apiutil.RequestFailed(err)
+	default:
+		existing, _, e := s.providerAndUsage(ctx, a, intent.resourceName)
+		if e != nil {
+			return e
+		}
+		if existing.Spec.CredentialRevision != "" || configuration.Revision(existing) != revision {
+			return configurationConflict()
+		}
+	}
+	err = s.discardUnsubmittedEdit(ctx, a, intent.resourceName, intent.id, revision)
+	if err != nil {
+		return credentialStoreError(err)
+	}
+	return nil
 }
 
 // discardUnsubmittedEdit lets a person start over after leaving a form. An edit
@@ -196,15 +204,14 @@ func (s *Service) providerCredential(w http.ResponseWriter, r *http.Request, wor
 		apiutil.WriteError(w, r, e)
 		return
 	}
-	op, err := s.db.queries.GatewayGetCredential(ctx, id)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-		return
-	}
+	op, e := s.scopedCredential(ctx, scope, id)
 	// Permission to create providers covers only a person's own new provider.
 	covered := name != "" || op.ActorID == a.userID || a.allows(authorization.OperationUpdateInferenceProvider)
-	if !scope.holds(op) || !covered {
-		apiutil.WriteError(w, r, credentialNotFound(id))
+	if e == nil && !covered {
+		e = credentialNotFound(id)
+	}
+	if e != nil {
+		apiutil.WriteError(w, r, e)
 		return
 	}
 	row, err := s.db.queries.ConfigurationAttempt(ctx, id)
@@ -217,7 +224,7 @@ func (s *Service) providerCredential(w http.ResponseWriter, r *http.Request, wor
 		apiutil.WriteError(w, r, credentialNotFound(id))
 		return
 	}
-	s.serveCredential(w, r, scope, id, a.userID)
+	s.serveCredential(w, r, scope, op, a.userID)
 }
 
 func providerOperationAccess(row gatewaydb.ConfigurationChange) resourceAccess {
@@ -246,7 +253,7 @@ func (s *Service) reserveProvider(ctx context.Context, op gatewaydb.CredentialOp
 	if err != nil {
 		return "", err
 	}
-	stage, err := t.stage(ctx, &pb.InferenceWrite{
+	stage, err := t.Stage(ctx, &pb.InferenceWrite{
 		Change:   configurationChange(a, row),
 		Kind:     inferenceProvider,
 		SpecJson: cfg.Spec,
@@ -262,7 +269,8 @@ func (s *Service) providerCredentialAuthorized(ctx context.Context, op gatewaydb
 	if err != nil {
 		return false, err
 	}
-	if row.Outcome != "pending" || row.ResourceID != op.ResourceID.String() || row.ActorID != op.ActorID || row.Uid != op.ResourceUid {
+	same := row.ResourceID == op.ResourceID.String() && row.ActorID == op.ActorID && row.Uid == op.ResourceUid
+	if row.Outcome != "pending" || !same {
 		return false, nil
 	}
 	a := providerOperationAccess(row)
@@ -279,21 +287,15 @@ func (s *Service) providerCredentialAuthorized(ctx context.Context, op gatewaydb
 			return false, nil
 		}
 	}
-	effective, err := authorization.New(s.db.queries).Resolve(
-		ctx, authorization.Subject{UserID: op.ActorID, OrganizationID: op.OrganizationID},
-	)
-	if err != nil {
+	author, live, err := s.credentialAuthor(ctx, op)
+	if err != nil || !live {
 		return false, err
 	}
-	scope := authorization.Scope{
-		OrganizationID: op.OrganizationID,
-		WorkspaceID:    op.WorkspaceID.String,
-	}
-	create := effective.Allows(scope, authorization.OperationCreateInferenceProvider)
+	create := author.allows(authorization.OperationCreateInferenceProvider)
 	if row.Action == "create" {
 		return create, nil
 	}
-	if effective.Allows(scope, authorization.OperationUpdateInferenceProvider) {
+	if author.allows(authorization.OperationUpdateInferenceProvider) {
 		return true, nil
 	}
 	if !create {
@@ -353,34 +355,42 @@ func (s *Service) settledProviderCredential(ctx context.Context, tx pgx.Tx, op g
 	return err
 }
 
+// PrepareInferenceProviderCredential handles POST /api/inference/provider/credential.
 func (s *Service) PrepareInferenceProviderCredential(w http.ResponseWriter, r *http.Request, params gatewayapi.PrepareInferenceProviderCredentialParams) {
 	s.prepareProvider(w, r, params.XAgentZWorkspaceID, "")
 }
 
+// PrepareInferenceProviderReplacement handles POST /api/inference/provider/{providerName}/credential.
 func (s *Service) PrepareInferenceProviderReplacement(w http.ResponseWriter, r *http.Request, name gatewayapi.InferenceProviderNamePath, params gatewayapi.PrepareInferenceProviderReplacementParams) {
 	s.prepareProvider(w, r, params.XAgentZWorkspaceID, name)
 }
 
+// GetInferenceProviderCredential handles GET /api/inference/provider/credential/{credentialId}.
 func (s *Service) GetInferenceProviderCredential(w http.ResponseWriter, r *http.Request, id gatewayapi.CredentialIDPath, params gatewayapi.GetInferenceProviderCredentialParams) {
 	s.providerCredential(w, r, params.XAgentZWorkspaceID, "", id)
 }
 
+// GetInferenceProviderReplacement handles GET /api/inference/provider/{providerName}/credential/{credentialId}.
 func (s *Service) GetInferenceProviderReplacement(w http.ResponseWriter, r *http.Request, name gatewayapi.InferenceProviderNamePath, id gatewayapi.CredentialIDPath, params gatewayapi.GetInferenceProviderReplacementParams) {
 	s.providerCredential(w, r, params.XAgentZWorkspaceID, name, id)
 }
 
+// SubmitInferenceProviderCredential handles PUT /api/inference/provider/credential/{credentialId}.
 func (s *Service) SubmitInferenceProviderCredential(w http.ResponseWriter, r *http.Request, id gatewayapi.CredentialIDPath, params gatewayapi.SubmitInferenceProviderCredentialParams) {
 	s.providerCredential(w, r, params.XAgentZWorkspaceID, "", id)
 }
 
+// SubmitInferenceProviderReplacement handles PUT /api/inference/provider/{providerName}/credential/{credentialId}.
 func (s *Service) SubmitInferenceProviderReplacement(w http.ResponseWriter, r *http.Request, name gatewayapi.InferenceProviderNamePath, id gatewayapi.CredentialIDPath, params gatewayapi.SubmitInferenceProviderReplacementParams) {
 	s.providerCredential(w, r, params.XAgentZWorkspaceID, name, id)
 }
 
+// CancelInferenceProviderCredential handles POST /api/inference/provider/credential/{credentialId}/cancel.
 func (s *Service) CancelInferenceProviderCredential(w http.ResponseWriter, r *http.Request, id gatewayapi.CredentialIDPath, params gatewayapi.CancelInferenceProviderCredentialParams) {
 	s.providerCredential(w, r, params.XAgentZWorkspaceID, "", id)
 }
 
+// CancelInferenceProviderReplacement handles POST /api/inference/provider/{providerName}/credential/{credentialId}/cancel.
 func (s *Service) CancelInferenceProviderReplacement(w http.ResponseWriter, r *http.Request, name gatewayapi.InferenceProviderNamePath, id gatewayapi.CredentialIDPath, params gatewayapi.CancelInferenceProviderReplacementParams) {
 	s.providerCredential(w, r, params.XAgentZWorkspaceID, name, id)
 }

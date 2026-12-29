@@ -23,7 +23,8 @@ import (
 func readCapacity(ctx context.Context, c client.Reader) (*runtimepb.Capacity, error) {
 	observedAt := timestamppb.Now()
 	var installation agentzv1alpha1.Installation
-	if err := c.Get(ctx, client.ObjectKey{Name: agentzv1alpha1.InstallationName}, &installation); err != nil {
+	err := c.Get(ctx, client.ObjectKey{Name: agentzv1alpha1.InstallationName}, &installation)
+	if err != nil {
 		return nil, fmt.Errorf("get Installation: %w", err)
 	}
 	if installation.Spec.Identity == nil {
@@ -114,7 +115,8 @@ func (r *readiness) organization(ctx context.Context) *runtimepb.Check {
 		return check
 	}
 	// A Tenant keeps its earlier limits when new ones are rejected.
-	if apimeta.IsStatusConditionTrue(tenant.Status.Conditions, agentzv1alpha1.TenantConditionReady) {
+	ready := apimeta.IsStatusConditionTrue(tenant.Status.Conditions, agentzv1alpha1.TenantConditionReady)
+	if ready {
 		check.Ready, check.Message = true, ""
 	}
 	return check

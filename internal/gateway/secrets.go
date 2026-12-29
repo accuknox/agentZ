@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	baoapi "github.com/openbao/openbao/api/v2"
-	"golang.org/x/oauth2"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -27,7 +26,6 @@ import (
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/networkpolicy"
-	"github.com/accuknox/agentz/internal/oauth"
 	secretstore "github.com/accuknox/agentz/internal/secret"
 	"github.com/accuknox/agentz/internal/sinjector"
 	secretwebhook "github.com/accuknox/agentz/internal/webhook/v1alpha1/secret"
@@ -86,7 +84,7 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, name gateway
 	}
 
 	if err := s.putAgentSecretRuntime(r.Context(), secret, record); err != nil {
-		apiutil.WriteError(w, r, mapOpenBaoError(err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(errors.New("openbao request failed")))
 		return
 	}
 
@@ -127,7 +125,10 @@ func (s *Service) secretKeyFree(ctx context.Context, ns, name, key string) *apiu
 	if err != nil {
 		return apiutil.RequestFailed(err)
 	}
-	if slices.ContainsFunc(items, func(item agentzv1alpha1.Secret) bool { return strings.EqualFold(item.Spec.Key, key) }) {
+	exists := slices.ContainsFunc(items, func(item agentzv1alpha1.Secret) bool {
+		return strings.EqualFold(item.Spec.Key, key)
+	})
+	if exists {
 		field := gatewayapi.FieldError{Field: "key", Message: "secret key already exists"}
 		return apiutil.Conflict("secret already exists", errBadRequest, field)
 	}
@@ -176,12 +177,8 @@ func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName stri
 			return nil
 		}
 		if !authorized {
-			req, apiErr := s.scopedAccessRequest(claims.WorkspaceID, sandboxName, authorization.OperationUpdateSandbox)
+			access, apiErr := s.sandboxAccess(ctx, claims.WorkspaceID, sandboxName, authorization.OperationUpdateSandbox, true)
 			if apiErr != nil {
-				return apiErr
-			}
-			req.nested = true
-			if access, apiErr := s.resolveResourceAccess(ctx, req); apiErr != nil {
 				return s.recordRejection(ctx, access, sandboxName, apiErr)
 			}
 			authorized = true
@@ -418,9 +415,10 @@ func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, name gate
 		var ns string
 		var scope credentialScope
 		var apiErr *apiutil.APIError
-		if customer {
+		switch {
+		case customer:
 			scope, apiErr = s.agentSecretScope(r.Context(), name)
-		} else {
+		default:
 			ns, _, apiErr = s.secretAgent(r.Context(), name, false)
 		}
 		if apiErr != nil {
@@ -535,7 +533,7 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 		spec.OAuth.Resource = strings.TrimSpace(ptr.Deref(req.Oauth.Resource, ""))
 		secretwebhook.ApplyDefaults(&spec, networkpolicy.Destinations{})
 
-		runtimeRecord := secretstore.OAuthRecord{
+		record = secretstore.OAuthRecord{
 			Type:       agentzv1alpha1.SecretTypeOAuth,
 			SecretName: secretName,
 			Hosts:      append([]string{}, spec.Hosts...),
@@ -548,42 +546,8 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 				RegistrationEndpoint:  spec.OAuth.RegistrationEndpoint,
 				Resource:              spec.OAuth.Resource,
 			},
-			Record: oauth.Record{
-				UpdatedAt:    now,
-				Registration: map[string]any{},
-				Revocation:   map[string]any{},
-			},
+			Record: oauthRecord(gatewayapi.MCPConnectionOAuthCredentials(req.Oauth.Credentials), now),
 		}
-
-		credentials := req.Oauth.Credentials
-		runtimeRecord.ClientID = strings.TrimSpace(ptr.Deref(credentials.ClientId, ""))
-		runtimeRecord.ClientSecret = ptr.Deref(credentials.ClientSecret, "")
-		if credentials.Scopes != nil {
-			runtimeRecord.Scopes = append([]string{}, (*credentials.Scopes)...)
-		}
-		for key, value := range ptr.Deref(credentials.Registration, nil) {
-			runtimeRecord.Registration[key] = value
-		}
-		for key, value := range ptr.Deref(credentials.Revocation, nil) {
-			runtimeRecord.Revocation[key] = value
-		}
-
-		token := oauth2.Token{
-			AccessToken:  ptr.Deref(credentials.AccessToken, ""),
-			RefreshToken: ptr.Deref(credentials.RefreshToken, ""),
-			TokenType:    strings.TrimSpace(ptr.Deref(credentials.TokenType, "")),
-		}
-		if credentials.ExpiresAt != nil {
-			token.Expiry = credentials.ExpiresAt.UTC()
-		}
-		hasCredentials := token.AccessToken != "" ||
-			token.RefreshToken != "" ||
-			token.TokenType != "" ||
-			!token.Expiry.IsZero()
-		if hasCredentials {
-			runtimeRecord.Token = &token
-		}
-		record = runtimeRecord
 	default:
 		return nil, nil, invalidRequest(gatewayapi.FieldError{Field: "type", Message: "must be static or oauth"})
 	}
@@ -724,11 +688,4 @@ func (s *Service) syncAgentEnv(ctx context.Context, agentName, userID string, ad
 		Add:    add,
 		Remove: remove,
 	})
-}
-
-func mapOpenBaoError(err error) *apiutil.APIError {
-	if errors.Is(err, baoapi.ErrSecretNotFound) {
-		return apiutil.NotFound("secret not found", errors.New("openbao secret not found"))
-	}
-	return apiutil.RequestFailed(errors.New("openbao request failed"))
 }

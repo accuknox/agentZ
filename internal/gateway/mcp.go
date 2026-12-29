@@ -35,13 +35,6 @@ import (
 
 const mcpInternalErrorMessage = "Internal error"
 
-func mcpAPIError(err *apiutil.APIError) *apiutil.APIError {
-	if err != nil && err.Status >= http.StatusInternalServerError {
-		err.Message = mcpInternalErrorMessage
-	}
-	return err
-}
-
 // ListMCPConnections handles GET /api/mcp-connection.
 func (s *Service) ListMCPConnections(w http.ResponseWriter, r *http.Request, params gatewayapi.ListMCPConnectionsParams) {
 	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
@@ -71,15 +64,16 @@ func (s *Service) ListMCPConnections(w http.ResponseWriter, r *http.Request, par
 	readOnly := func(item *gatewayapi.MCPConnectionSummary) { item.CanDelete = false }
 	items, err := listScopedWithInherited(r.Context(), s, access, agentzv1alpha1.OrganizationResourceKindMCPConnection, list, readOnly)
 	if err != nil && access.installationID != "" {
-		if ptr.Deref(params.AllowSummary, false) {
+		failure := configurationError(err)
+		if offlineSummary(access, failure, params.AllowSummary) {
 			s.mcpSummaries(w, r, access, offset, limit)
 			return
 		}
-		apiutil.WriteError(w, r, configurationError(err))
+		apiutil.WriteError(w, r, failure)
 		return
 	}
 	if err != nil {
-		writeMCPInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.Internal(mcpInternalErrorMessage, err))
 		return
 	}
 	byCreatedAt := ptr.Deref(params.SortBy, "") == gatewayapi.ListMCPConnectionsParamsSortByResourceSortCreatedAt
@@ -203,7 +197,7 @@ func (s *Service) CreateMCPConnection(w http.ResponseWriter, r *http.Request, pa
 		return
 	}
 	fields := validateMCPConnectionName(name, "name")
-	spec, invalid := mcpConnectionSpecFromRequest(req.Endpoint, &req.Auth)
+	spec, invalid := mcpConnectionSpecFromRequest(req.Endpoint, req.Auth)
 	fields = append(fields, invalid...)
 	if len(fields) > 0 {
 		s.rejectResource(w, r, access, name, invalidRequest(fields...))
@@ -387,7 +381,8 @@ func (s *Service) DeleteMCPConnection(w http.ResponseWriter, r *http.Request, na
 	}
 	// Withdrawing the credential cannot be undone, so a stale request must stop
 	// here. One accepted earlier stands, whatever has the name by now.
-	if err == nil && access.installationID != "" && configuration.Revision(&conn) != params.IfMatch {
+	onWorker := err == nil && access.installationID != ""
+	if onWorker && configuration.Revision(&conn) != params.IfMatch {
 		_, err := s.db.queries.ConfigurationAttempt(ctx, params.IdempotencyKey)
 		if errors.Is(err, pgx.ErrNoRows) {
 			s.rejectResource(w, r, access, name, configurationConflict())
@@ -425,7 +420,11 @@ func (s *Service) getMCPConnection(ctx context.Context, namespace, rawName strin
 	conn := &agentzv1alpha1.MCPConnection{}
 	key := ctrlclient.ObjectKey{Name: name, Namespace: namespace}
 	if err := s.kube.client.Get(ctx, key, conn); err != nil {
-		return nil, mcpAPIError(mapKubeHTTPError("get mcp connection", err))
+		apiErr := mapKubeHTTPError("get mcp connection", err)
+		if apiErr.Status >= http.StatusInternalServerError {
+			apiErr.Message = mcpInternalErrorMessage
+		}
+		return nil, apiErr
 	}
 	if configuration.Staged(conn) {
 		return nil, apiutil.NotFound("mcp connection not found", errors.New("the connection is not active"))
@@ -500,8 +499,7 @@ func (s *Service) mcpConnectionDetail(access resourceAccess, scope gatewayapi.Re
 		Headers:            headers,
 	}
 	if conn.Spec.Endpoint.Timeout != nil {
-		timeout := conn.Spec.Endpoint.Timeout.Duration.String()
-		endpoint.Timeout = &timeout
+		endpoint.Timeout = new(conn.Spec.Endpoint.Timeout.Duration.String())
 	}
 
 	auth := gatewayapi.MCPConnectionAuth{}
@@ -511,31 +509,17 @@ func (s *Service) mcpConnectionDetail(access resourceAccess, scope gatewayapi.Re
 		}
 	}
 	if conn.Spec.Auth != nil && conn.Spec.Auth.OAuth != nil {
+		oauth := conn.Spec.Auth.OAuth
 		auth.Oauth = &gatewayapi.MCPConnectionOAuthAuth{
-			Location: authLocationToResponse(conn.Spec.Auth.OAuth.Location),
+			Location:              authLocationToResponse(oauth.Location),
+			Issuer:                nonEmpty(oauth.Issuer),
+			AuthorizationEndpoint: nonEmpty(oauth.AuthorizationEndpoint),
+			TokenEndpoint:         nonEmpty(oauth.TokenEndpoint),
+			RegistrationEndpoint:  nonEmpty(oauth.RegistrationEndpoint),
+			Resource:              nonEmpty(oauth.Resource),
 		}
-		if conn.Spec.Auth.OAuth.Issuer != "" {
-			value := conn.Spec.Auth.OAuth.Issuer
-			auth.Oauth.Issuer = &value
-		}
-		if conn.Spec.Auth.OAuth.AuthorizationEndpoint != "" {
-			value := conn.Spec.Auth.OAuth.AuthorizationEndpoint
-			auth.Oauth.AuthorizationEndpoint = &value
-		}
-		if conn.Spec.Auth.OAuth.TokenEndpoint != "" {
-			value := conn.Spec.Auth.OAuth.TokenEndpoint
-			auth.Oauth.TokenEndpoint = &value
-		}
-		if conn.Spec.Auth.OAuth.RegistrationEndpoint != "" {
-			value := conn.Spec.Auth.OAuth.RegistrationEndpoint
-			auth.Oauth.RegistrationEndpoint = &value
-		}
-		if conn.Spec.Auth.OAuth.Resource != "" {
-			value := conn.Spec.Auth.OAuth.Resource
-			auth.Oauth.Resource = &value
-		}
-		if len(conn.Spec.Auth.OAuth.Scopes) > 0 {
-			auth.Oauth.Scopes = new(slices.Clone(conn.Spec.Auth.OAuth.Scopes))
+		if len(oauth.Scopes) > 0 {
+			auth.Oauth.Scopes = new(slices.Clone(oauth.Scopes))
 		}
 	}
 
@@ -632,11 +616,7 @@ func statusConditionMessage(fallback string, conditions ...*metav1.Condition) st
 	return fallback
 }
 
-func writeMCPInternalError(w http.ResponseWriter, r *http.Request, err error) {
-	apiutil.WriteError(w, r, apiutil.Internal(mcpInternalErrorMessage, err))
-}
-
-func mcpConnectionSpecFromRequest(endpoint gatewayapi.MCPConnectionEndpoint, auth *gatewayapi.MCPConnectionAuth) (agentzv1alpha1.MCPConnectionSpec, []gatewayapi.FieldError) {
+func mcpConnectionSpecFromRequest(endpoint gatewayapi.MCPConnectionEndpoint, auth gatewayapi.MCPConnectionAuth) (agentzv1alpha1.MCPConnectionSpec, []gatewayapi.FieldError) {
 	spec := agentzv1alpha1.MCPConnectionSpec{
 		Endpoint: agentzv1alpha1.MCPConnectionEndpoint{
 			URL:                strings.TrimSpace(endpoint.Url),
@@ -652,10 +632,6 @@ func mcpConnectionSpecFromRequest(endpoint gatewayapi.MCPConnectionEndpoint, aut
 		spec.Endpoint.Timeout = &metav1.Duration{Duration: duration}
 	}
 	maps.Copy(spec.Endpoint.Headers, endpoint.Headers)
-
-	if auth == nil {
-		return spec, nil
-	}
 
 	spec.Auth = &agentzv1alpha1.MCPConnectionAuth{}
 	if auth.Bearer != nil {
@@ -693,8 +669,7 @@ func authLocationFromRequest(location *gatewayapi.MCPConnectionAuthLocation) *ag
 			Name: strings.TrimSpace(location.Header.Name),
 		}
 		if location.Header.Prefix != nil {
-			prefix := strings.TrimSpace(*location.Header.Prefix)
-			out.Header.Prefix = &prefix
+			out.Header.Prefix = new(strings.TrimSpace(*location.Header.Prefix))
 		}
 	}
 	if location.QueryParameter != nil {
@@ -719,8 +694,7 @@ func authLocationToResponse(location *agentzv1alpha1.MCPConnectionAuthLocation) 
 	if location.Header != nil {
 		out.Header = &gatewayapi.MCPConnectionHeaderLocation{Name: location.Header.Name}
 		if location.Header.Prefix != nil {
-			prefix := *location.Header.Prefix
-			out.Header.Prefix = &prefix
+			out.Header.Prefix = new(*location.Header.Prefix)
 		}
 	}
 	if location.QueryParameter != nil {
@@ -781,7 +755,7 @@ func mcpCredentialFromRequest(namespace, name string, revision uuid.UUID, spec a
 		if spec.Auth.OAuth == nil {
 			return invalid("credentials.oauth", "oauth credentials do not match auth mode")
 		}
-		credential.record = oauthMCPRecord(*req.Oauth, now)
+		credential.record = internalmcp.OAuthSecretRecord{Record: oauthRecord(*req.Oauth, now)}
 	default:
 		return invalid("credentials", "exactly one credential payload must be set")
 	}
@@ -799,13 +773,17 @@ func jsonObject(object *gatewayapi.JSONObject) map[string]any {
 	return out
 }
 
-func oauthMCPRecord(req gatewayapi.MCPConnectionOAuthCredentials, now time.Time) internalmcp.OAuthSecretRecord {
-	record := internalmcp.OAuthSecretRecord{Record: internaloauth.Record{UpdatedAt: now}}
-	record.ClientID = strings.TrimSpace(ptr.Deref(req.ClientId, ""))
-	record.ClientSecret = ptr.Deref(req.ClientSecret, "")
-	record.Scopes = slices.Clone(ptr.Deref(req.Scopes, nil))
-	record.Registration = jsonObject(req.Registration)
-	record.Revocation = jsonObject(req.Revocation)
+// oauthRecord stores the OAuth client and token a caller supplies. Secrets
+// accept the same credential shape.
+func oauthRecord(req gatewayapi.MCPConnectionOAuthCredentials, now time.Time) internaloauth.Record {
+	record := internaloauth.Record{
+		ClientID:     strings.TrimSpace(ptr.Deref(req.ClientId, "")),
+		ClientSecret: ptr.Deref(req.ClientSecret, ""),
+		Scopes:       slices.Clone(ptr.Deref(req.Scopes, nil)),
+		Registration: jsonObject(req.Registration),
+		Revocation:   jsonObject(req.Revocation),
+		UpdatedAt:    now,
+	}
 	token := oauth2.Token{
 		AccessToken:  ptr.Deref(req.AccessToken, ""),
 		TokenType:    strings.TrimSpace(ptr.Deref(req.TokenType, "")),
@@ -814,7 +792,8 @@ func oauthMCPRecord(req gatewayapi.MCPConnectionOAuthCredentials, now time.Time)
 	if req.ExpiresAt != nil {
 		token.Expiry = req.ExpiresAt.UTC()
 	}
-	if token.AccessToken != "" || token.RefreshToken != "" || token.TokenType != "" || !token.Expiry.IsZero() {
+	issued := token.AccessToken != "" || token.RefreshToken != "" || token.TokenType != ""
+	if issued || !token.Expiry.IsZero() {
 		record.Token = &token
 	}
 	return record

@@ -57,10 +57,12 @@ func TestAbandonedStageIsCollected(t *testing.T) {
 		t.Fatalf("a stage in progress = %+v, %+v", result, skill.ObjectMeta)
 	}
 	// The finalizer still has to remove what the stage stored.
-	if _, skill := reconcile("abandoned"); skill.DeletionTimestamp.IsZero() || len(skill.Finalizers) != 1 {
+	_, skill = reconcile("abandoned")
+	if skill.DeletionTimestamp.IsZero() || len(skill.Finalizers) != 1 {
 		t.Fatalf("an abandoned stage = %+v", skill.ObjectMeta)
 	}
-	if result, skill := reconcile("live"); result.RequeueAfter != 0 || !skill.DeletionTimestamp.IsZero() || len(skill.Finalizers) != 1 {
+	result, skill = reconcile("live")
+	if result.RequeueAfter != 0 || !skill.DeletionTimestamp.IsZero() || len(skill.Finalizers) != 1 {
 		t.Fatalf("a live skill = %+v, %+v", result, skill.ObjectMeta)
 	}
 }

@@ -175,7 +175,7 @@ func (b *OpenBao) serve(r *http.Request) (int, any, error) {
 				"versions":             map[string]any{},
 			},
 		}, nil
-	case operation == "metadata" && r.Method != http.MethodGet:
+	case operation == "metadata":
 		b.limits[path] = request.limit
 		return http.StatusNoContent, nil, nil
 	case operation == "destroy":

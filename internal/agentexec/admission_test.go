@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,7 +112,8 @@ func TestLostReservationReply(t *testing.T) {
 				after: func() {
 					cancel()
 					if tc.stop {
-						if _, err := lab.runtime().Close(t.Context(), in.Target, in.DispatchID); err != nil {
+						_, err := lab.runtime().Close(t.Context(), in.Target, in.DispatchID)
+						if err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -123,11 +125,13 @@ func TestLostReservationReply(t *testing.T) {
 			if lab.prompts.sent.Load() != want {
 				t.Fatal("unconfirmed reservation sent a prompt")
 			}
-			if tc.stop {
-				if _, err := lab.runtime().Admit(t.Context(), in); !errors.Is(err, agentexec.ErrHeld) {
+			switch {
+			case tc.stop:
+				_, err := lab.runtime().Admit(t.Context(), in)
+				if !errors.Is(err, agentexec.ErrHeld) {
 					t.Fatalf("delayed admission after Stop: %v", err)
 				}
-			} else {
+			default:
 				lab.admit(in)
 				lab.admit(in)
 				want++
@@ -264,7 +268,8 @@ func TestHoldBeforeDispatch(t *testing.T) {
 	if _, err := lab.runtime().Hold(t.Context(), in); !errors.Is(err, agentexec.ErrHeld) {
 		t.Fatal(err)
 	}
-	if _, err := lab.runtime().Admit(t.Context(), in); !errors.Is(err, agentexec.ErrHeld) {
+	_, err := lab.runtime().Admit(t.Context(), in)
+	if !errors.Is(err, agentexec.ErrHeld) {
 		t.Fatal(err)
 	}
 	if lab.prompts.sent.Load() != 0 {
@@ -335,7 +340,8 @@ func TestStepInputBinding(t *testing.T) {
 	scope := in.Target
 	scope.Generation = 0
 	got, err := lab.runtime().StepInput(t.Context(), scope, in.ID, true)
-	if err != nil || got.Target != in.Target || got.DispatchID != in.DispatchID || got.Actor.Id != in.Actor.Id {
+	recovered := got.Target == in.Target && got.DispatchID == in.DispatchID
+	if err != nil || !recovered || got.Actor.Id != in.Actor.Id {
 		t.Fatalf("recovered input = %+v, %v", got, err)
 	}
 	mutations := []func(*agentexec.Target){
@@ -353,13 +359,16 @@ func TestStepInputBinding(t *testing.T) {
 			t.Fatalf("wrong scope %+v: %v", other, err)
 		}
 	}
-	if _, err := lab.runtime().StepInput(t.Context(), scope, uuid.New(), true); !errors.Is(err, agentexec.ErrConflict) {
+	_, err = lab.runtime().StepInput(t.Context(), scope, uuid.New(), true)
+	if !errors.Is(err, agentexec.ErrConflict) {
 		t.Fatalf("unknown input = %v", err)
 	}
-	if _, err := lab.runtime().Close(t.Context(), in.Target, in.DispatchID); err != nil {
+	_, err = lab.runtime().Close(t.Context(), in.Target, in.DispatchID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lab.runtime().StepInput(t.Context(), scope, in.ID, true); !errors.Is(err, agentexec.ErrClosed) {
+	_, err = lab.runtime().StepInput(t.Context(), scope, in.ID, true)
+	if !errors.Is(err, agentexec.ErrClosed) {
 		t.Fatalf("closed input = %v", err)
 	}
 }
@@ -374,5 +383,147 @@ func TestPlanCannotStartSteps(t *testing.T) {
 	_, err := lab.runtime().StepInput(t.Context(), in.Target, in.ID, true)
 	if !errors.Is(err, agentexec.ErrConflict) {
 		t.Fatalf("plan write = %v", err)
+	}
+}
+
+// leaseReads reports each Lease read, and fails it if fail is set.
+type leaseReads struct {
+	coordination.LeasesGetter
+	coordination.LeaseInterface
+	done chan struct{}
+	fail error
+}
+
+func (l leaseReads) Leases(namespace string) coordination.LeaseInterface {
+	l.LeaseInterface = l.LeasesGetter.Leases(namespace)
+	return l
+}
+
+func (l leaseReads) Get(ctx context.Context, name string, opts metav1.GetOptions) (*coordinationv1.Lease, error) {
+	lease, err := l.LeaseInterface.Get(ctx, name, opts)
+	select {
+	case l.done <- struct{}{}:
+	default:
+	}
+	if l.fail != nil {
+		return nil, l.fail
+	}
+	return lease, err
+}
+
+// afterRead runs change once the first Lease read has finished and before the
+// reservation, however the reads are ordered.
+func afterRead(t *testing.T, lab *stopLab, change func()) agentexec.Local {
+	t.Helper()
+	local := lab.runtime()
+	reads := leaseReads{LeasesGetter: local.Leases, done: make(chan struct{}, 1)}
+	local.Leases = reads
+	open := local.Open
+	local.Open = func(ctx context.Context, target agentexec.Target) (gatewayapi.ClientWithResponsesInterface, error) {
+		select {
+		case <-reads.done:
+			change()
+		case <-time.After(5 * time.Second):
+			t.Error("the Lease read waited for the agent")
+		}
+		return open(ctx, target)
+	}
+	return local
+}
+
+// A Stop that lands after the Lease was read must still win over the prompt.
+func TestStopBetweenLeaseReadAndReservation(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"first message", "later message"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lab, in := newStopLab(t), input()
+			if name == "later message" {
+				lab.admit(input())
+				in.DispatchID++
+			}
+			sent := lab.prompts.sent.Load()
+			local := afterRead(t, lab, func() {
+				settled, err := lab.runtime().Close(t.Context(), in.Target, in.DispatchID)
+				if !settled || err != nil {
+					t.Errorf("close = %v %v", settled, err)
+				}
+			})
+			if _, err := local.Admit(t.Context(), in); !errors.Is(err, agentexec.ErrHeld) {
+				t.Fatalf("admission after Stop: %v", err)
+			}
+			if lab.prompts.sent.Load() != sent {
+				t.Fatal("a stopped message reached the agent")
+			}
+		})
+	}
+}
+
+// A newer dispatch that lands after the Lease was read must fence the older one.
+func TestDispatchBetweenLeaseReadAndReservation(t *testing.T) {
+	t.Parallel()
+	lab, in := newStopLab(t), input()
+	lab.admit(input())
+	in.DispatchID = 2
+	newer := input()
+	newer.DispatchID = 3
+	local := afterRead(t, lab, func() { lab.admit(newer) })
+	if _, err := local.Admit(t.Context(), in); !errors.Is(err, agentexec.ErrConflict) {
+		t.Fatalf("obsolete dispatch: %v", err)
+	}
+	if sent := lab.prompts.sent.Load(); sent != 2 {
+		t.Fatalf("sent %d prompts, want the first and the newer one", sent)
+	}
+}
+
+// Retries of one dispatch that overlap must still send one prompt.
+func TestSameDispatchBetweenLeaseReadAndReservation(t *testing.T) {
+	t.Parallel()
+	lab, in := newStopLab(t), input()
+	local := afterRead(t, lab, func() { lab.admit(in) })
+	if status, err := local.Admit(t.Context(), in); status != 200 || err != nil {
+		t.Fatalf("overlapping retry: %d %v", status, err)
+	}
+	if sent := lab.prompts.sent.Load(); sent != 1 {
+		t.Fatalf("sent %d prompts for one dispatch", sent)
+	}
+}
+
+// A caller verifies the target while Dispatch reads. A refusal must leave the
+// conversation and the agent untouched, and must win over any other error.
+func TestDispatchWaitsForVerification(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("refused")
+	for _, hold := range []bool{false, true} {
+		t.Run(map[bool]string{false: "admit", true: "hold"}[hold], func(t *testing.T) {
+			t.Parallel()
+			lab, in := newStopLab(t), input()
+			var sessionReads atomic.Int32
+			lab.prompts.reading = func() { sessionReads.Add(1) }
+			local := lab.runtime()
+			reads := leaseReads{LeasesGetter: local.Leases, done: make(chan struct{}, 1)}
+			local.Leases = reads
+			_, err := local.Dispatch(t.Context(), in, hold, func() error {
+				select {
+				case <-reads.done:
+				case <-time.After(5 * time.Second):
+					t.Error("the reads waited for verification")
+				}
+				return refused
+			})
+			if !errors.Is(err, refused) {
+				t.Fatalf("dispatch = %v", err)
+			}
+			if lab.prompts.sent.Load()+lab.prompts.switches.Load()+sessionReads.Load() != 0 {
+				t.Fatal("a refused dispatch reached the agent")
+			}
+			// An unrecorded refusal leaves the dispatch free to admit.
+			lab.admit(in)
+			in.Actor.Id = ""
+			_, err = local.Dispatch(t.Context(), in, hold, func() error { return refused })
+			if !errors.Is(err, refused) {
+				t.Fatalf("an invalid input hid the refusal: %v", err)
+			}
+		})
 	}
 }

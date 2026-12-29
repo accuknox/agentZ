@@ -78,7 +78,8 @@ func TestWorkerResultRequiredBeforePruning(t *testing.T) {
 	var stored []byte
 	save := func(ctx context.Context, code int) error {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != "PUT" || r.Header.Get("If-None-Match") != "*" || !strings.HasSuffix(r.URL.Path, "/workspace-uid/run-uid") {
+			conditional := r.Method == "PUT" && r.Header.Get("If-None-Match") == "*"
+			if !conditional || !strings.HasSuffix(r.URL.Path, "/workspace-uid/run-uid") {
 				t.Errorf("unexpected storage request %s %s", r.Method, r.URL.Path)
 			}
 			if code == http.StatusOK {
@@ -110,7 +111,8 @@ func TestWorkerResultRequiredBeforePruning(t *testing.T) {
 	}
 	var retained api.WorkflowRun
 	err := kube.Get(ctx, req.NamespacedName, &retained)
-	if err != nil || retained.Status.Phase != api.WorkflowRunPhaseSucceeded || len(retained.Finalizers) == 0 {
+	succeeded := retained.Status.Phase == api.WorkflowRunPhaseSucceeded
+	if err != nil || !succeeded || len(retained.Finalizers) == 0 {
 		t.Fatalf("failed save lost the run or changed execution status: %v, %v", retained.Status, err)
 	}
 	if err := save(ctx, http.StatusOK); err != nil {

@@ -44,13 +44,14 @@ func (s *Service) remoteSteps(ctx context.Context, agent string, scope gatewayap
 	}
 	req := stepInspection(params)
 	var access resourceAccess
-	if scope == gatewayapi.StepScopeKindChat {
+	switch scope {
+	case gatewayapi.StepScopeKindChat:
 		ref, apiErr := s.conversationRef(ctx, agent, id)
 		if apiErr != nil {
 			return view, apiErr
 		}
 		req.Conversation = ref
-	} else {
+	default:
 		var apiErr *apiutil.APIError
 		access, apiErr = s.resolveAgentAccess(ctx, agent, authorization.OperationUseSharedAgent)
 		if apiErr != nil {
@@ -145,7 +146,9 @@ func (s *Service) enqueueWorkerSteps(ctx context.Context, installation uuid.UUID
 	scope := agent.GetScope()
 	workspace := scope.GetWorkspace()
 	inputID, err := uuid.Parse(result.GetInputId())
-	if err != nil || receipt.GetRunUid() == "" || workspace.GetOrganizationId() != organizationID || scope.GetInstallationId() != installation.String() || workspace.GetInstallationId() != installation.String() || len(result.StepIds) == 0 {
+	sameInstallation := scope.GetInstallationId() == installation.String() && workspace.GetInstallationId() == installation.String()
+	valid := receipt.GetRunUid() != "" && len(result.StepIds) > 0 && workspace.GetOrganizationId() == organizationID
+	if err != nil || !valid || !sameInstallation {
 		return false, errors.New("invalid step result identity")
 	}
 	_, err = uuid.Parse(receipt.DeliveryId)
@@ -162,7 +165,10 @@ func (s *Service) enqueueWorkerSteps(ctx context.Context, installation uuid.UUID
 	if err != nil {
 		return false, err
 	}
-	if !ws.InstallationID.Valid || ws.InstallationID.Bytes != installation || !ws.WorkerUid.Valid || ws.WorkerUid.String != workspace.Uid || ws.DeletedAt.Valid || ws.State != gatewaydb.WorkspaceStateReady {
+	placed := ws.InstallationID.Valid && ws.InstallationID.Bytes == installation
+	sameWorker := ws.WorkerUid.Valid && ws.WorkerUid.String == workspace.Uid
+	ready := !ws.DeletedAt.Valid && ws.State == gatewaydb.WorkspaceStateReady
+	if !placed || !sameWorker || !ready {
 		return true, nil
 	}
 	release, err := s.lockChatInputs(ctx, ws.ID, agent.Name, conversation.SessionId, "")
@@ -182,7 +188,8 @@ func (s *Service) enqueueWorkerSteps(ctx context.Context, installation uuid.UUID
 	if err != nil {
 		return false, err
 	}
-	if input.AuthorID != result.ActorId || input.Generation != conversation.Generation || input.AgentUid != agent.Uid || input.OrganizationID != organizationID {
+	sameChat := input.Generation == conversation.Generation && input.AgentUid == agent.Uid
+	if !sameChat || input.AuthorID != result.ActorId || input.OrganizationID != organizationID {
 		return true, nil
 	}
 	ctx = placedAgents(context.WithValue(ctx, authContextKey{}, chatInputAuthor(input)))

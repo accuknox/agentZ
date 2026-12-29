@@ -186,7 +186,8 @@ func guardrailGoogleCredentials(ctx context.Context, payload string, client *htt
 	if !validTokenEndpoint || !validAuthEndpoint || !validUniverse || embeddedCredentials {
 		return nil, errors.New(unsupported)
 	}
-	if config.Type == google.ServiceAccount && (config.ClientEmail == "" || config.PrivateKey == "") {
+	missingKey := config.ClientEmail == "" || config.PrivateKey == ""
+	if config.Type == google.ServiceAccount && missingKey {
 		return nil, errors.New("saved Google service account credentials are incomplete")
 	}
 	incomplete := config.ClientID == "" || config.ClientSecret == "" || config.RefreshToken == ""

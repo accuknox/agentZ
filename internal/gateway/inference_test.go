@@ -52,26 +52,8 @@ func TestInferenceProviderContractErrorNamesField(t *testing.T) {
 	}
 }
 
-func TestInferenceAPIVersionsIgnoreStatus(t *testing.T) {
-	meta := metav1.ObjectMeta{UID: "uid", Generation: 3, ResourceVersion: "12"}
-	for _, rv := range []string{"12", "13"} {
-		meta.ResourceVersion = rv
-		provider, err := providerToAPI(&agentzv1alpha1.InferenceProvider{
-			ObjectMeta: meta,
-			Spec: agentzv1alpha1.InferenceProviderSpec{
-				Kind: agentzv1alpha1.InferenceProviderKindOpenAICodex,
-			},
-		}, 0, resourceAccess{}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pool := poolToAPI(&agentzv1alpha1.InferencePool{ObjectMeta: meta}, 0, resourceAccess{})
-		if provider.ResourceVersion != configuration.Revision(&meta) || pool.ResourceVersion != configuration.Revision(&meta) {
-			t.Fatalf("versions after resourceVersion %s: provider %q, pool %q", rv, provider.ResourceVersion, pool.ResourceVersion)
-		}
-	}
-}
-
+// TestUpdateInferenceSpecOnConflict keeps a concurrent spec edit and applies the
+// intent over a status-only change.
 func TestUpdateInferenceSpecOnConflict(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {

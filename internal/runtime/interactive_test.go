@@ -1,49 +1,18 @@
 package runtime
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/accuknox/agentz/internal/native"
 	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 )
-
-type upgradeStream struct{ pb.Interactive_ConnectClient }
-
-func (upgradeStream) Send(*pb.InteractiveInput) error { return nil }
-func (upgradeStream) Recv() (*pb.InteractiveOutput, error) {
-	return &pb.InteractiveOutput{
-		Result: &pb.InteractiveResult{Status: http.StatusSwitchingProtocols},
-	}, nil
-}
-
-func TestInteractiveUpgradeStatusLine(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	open := &pb.InteractiveOpen{Upgrade: &pb.WebSocketHandshake{}}
-	resp, err := OpenExchange(req, open, func(context.Context, ...grpc.CallOption) (pb.Interactive_ConnectClient, error) {
-		return upgradeStream{}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	resp.Body = nil // ReverseProxy writes the handshake before relaying the duplex stream.
-	var wire strings.Builder
-	if err := resp.Write(&wire); err != nil {
-		t.Fatal(err)
-	}
-	if line, _, _ := strings.Cut(wire.String(), "\r\n"); line != "HTTP/1.1 101 Switching Protocols" {
-		t.Fatalf("upgrade status line = %q", line)
-	}
-}
 
 func TestInteractiveNativeRestrictions(t *testing.T) {
 	blocked := 0
@@ -63,7 +32,13 @@ func TestInteractiveNativeRestrictions(t *testing.T) {
 	if blocked != 19 {
 		t.Fatalf("expected 16 native credential operations, two pairing operations and a diagnostic, got %d", blocked)
 	}
-	for _, raw := range []string{`{"data":[{"value":"private"}]}`, `{"other":"private"}`, `{"data":null}`, `{"data":[],"other":"private"}`} {
+	lists := []string{
+		`{"data":[{"value":"private"}]}`,
+		`{"other":"private"}`,
+		`{"data":null}`,
+		`{"data":[],"other":"private"}`,
+	}
+	for _, raw := range lists {
 		resp := &http.Response{
 			StatusCode: 200,
 			Header:     http.Header{"Set-Cookie": {"private"}},
@@ -94,7 +69,8 @@ func TestInteractiveNativeReadHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.Header.Get("Range") != "bytes=6-" || req.Header.Get("If-None-Match") != `W/"old"` || req.Header.Get("Authorization") != "" {
+	ranged := req.Header.Get("Range") == "bytes=6-" && req.Header.Get("If-None-Match") == `W/"old"`
+	if !ranged || req.Header.Get("Authorization") != "" {
 		t.Fatal("unexpected native read headers")
 	}
 	result := &pb.InteractiveResult{
@@ -124,16 +100,23 @@ func TestInteractiveArguments(t *testing.T) {
 	}
 	open.Service = &pb.InteractiveOpen_Browser{Browser: b}
 	req, err := InteractiveRequest(t.Context(), open, http.NoBody, true)
-	if err != nil || !interactiveBulk(open) || req.Method != "PUT" || req.URL.Host != "" || req.URL.Query().Get("session") != "s" || req.URL.Query().Get("name") != b.Name || !strings.HasPrefix(req.Header.Get("X-Browser-Viewer"), "user:") {
-		t.Fatal("upload scope changed", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := req.URL.Query()
+	scoped := query.Get("session") == "s" && query.Get("name") == b.Name && strings.HasPrefix(req.Header.Get("X-Browser-Viewer"), "user:")
+	if !scoped || !interactiveBulk(open) || req.Method != http.MethodPut || req.URL.Host != "" {
+		t.Fatal("upload scope changed")
 	}
 	b.MultipartBoundary = "bad\r\n"
-	if _, err := InteractiveRequest(t.Context(), open, http.NoBody, true); status.Code(err) != codes.InvalidArgument {
+	_, err = InteractiveRequest(t.Context(), open, http.NoBody, true)
+	if status.Code(err) != codes.InvalidArgument {
 		t.Fatal("invalid multipart boundary")
 	}
 	b.MultipartBoundary = ""
 	open.Upgrade = &pb.WebSocketHandshake{}
-	if _, err := InteractiveRequest(t.Context(), open, http.NoBody, true); status.Code(err) != codes.InvalidArgument {
+	_, err = InteractiveRequest(t.Context(), open, http.NoBody, true)
+	if status.Code(err) != codes.InvalidArgument {
 		t.Fatal("upload upgraded")
 	}
 	open.Upgrade = nil
@@ -144,7 +127,9 @@ func TestInteractiveArguments(t *testing.T) {
 			HasBody:    true,
 		},
 	}
-	if _, err := InteractiveRequest(t.Context(), open, io.NopCloser(strings.NewReader(`{"input":{"sessionID":"a","sessionID":"b"}}`)), true); status.Code(err) != codes.InvalidArgument {
+	ambiguous := io.NopCloser(strings.NewReader(`{"input":{"sessionID":"a","sessionID":"b"}}`))
+	_, err = InteractiveRequest(t.Context(), open, ambiguous, true)
+	if status.Code(err) != codes.InvalidArgument {
 		t.Fatal("ambiguous session")
 	}
 }

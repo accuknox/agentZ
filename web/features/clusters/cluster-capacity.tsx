@@ -92,35 +92,23 @@ export function ClusterCapacity({
               </TableRow>
             </TableHeader>
             <TableBody className="metrics-palette">
-              <Resource
-                label="CPU"
-                icon={Cpu}
-                color="text-chart-2"
-                usage={steps.cpu}
-                connected={connected}
-              />
-              <Resource
-                label="Memory"
-                icon={MemoryStick}
-                color="text-chart-4"
-                usage={steps.memory}
-                connected={connected}
-                memory
-              />
-              <Resource
-                label="Sub-agents"
-                icon={Bot}
-                color="text-chart-1"
-                usage={steps.subagents}
-                connected={connected}
-              />
-              <Resource
-                label="Scripts"
-                icon={SquareTerminal}
-                color="text-chart-5"
-                usage={steps.scripts}
-                connected={connected}
-              />
+              {(
+                [
+                  ["CPU", Cpu, "text-chart-2", steps.cpu],
+                  ["Memory", MemoryStick, "text-chart-4", steps.memory],
+                  ["Sub-agents", Bot, "text-chart-1", steps.subagents],
+                  ["Scripts", SquareTerminal, "text-chart-5", steps.scripts],
+                ] as const
+              ).map(([label, icon, color, usage]) => (
+                <Resource
+                  key={label}
+                  label={label}
+                  icon={icon}
+                  color={color}
+                  usage={usage}
+                  connected={connected}
+                />
+              ))}
             </TableBody>
           </Table>
         </div>
@@ -135,17 +123,15 @@ function Resource({
   color,
   usage: { used, limit },
   connected,
-  memory,
 }: {
   label: string
   icon: LucideIcon
   color: string
   usage: ClusterUsage
   connected: boolean
-  memory?: boolean
 }) {
   function format(value: number) {
-    if (!memory) return number.format(value)
+    if (label !== "Memory") return number.format(value)
     const reading = formatBinary(value, number)
     return reading.number + " " + reading.unit
   }

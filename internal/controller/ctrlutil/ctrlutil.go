@@ -150,7 +150,8 @@ func ProviderSandboxes(ctx context.Context, c client.Reader, provider *agentzv1a
 				Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
 				Name:  model.Provider,
 			})
-			if err != nil && !errors.Is(err, scope.ErrNotSelected) && !errors.Is(err, scope.ErrInvalidScope) {
+			unselected := errors.Is(err, scope.ErrNotSelected) || errors.Is(err, scope.ErrInvalidScope)
+			if err != nil && !unselected {
 				resolutionErr = err
 			}
 			return err == nil && ns == provider.Namespace

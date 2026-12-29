@@ -139,7 +139,7 @@ func (r *resolver) secretRuntimeStatus(ctx context.Context, secret *agentzv1alph
 				fmt.Sprintf("runtime record type %q does not match secret type %q", record.Type, secret.Spec.Type),
 			)
 		}
-		if _, err := ParseSecretHosts(record.Hosts, r.private); err != nil {
+		if _, err := ParseSecretHosts(record.Hosts, r.allowed.Destinations); err != nil {
 			return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error())
 		}
 		if err := ValidateSecretValue(record.Value); err != nil {
@@ -164,7 +164,7 @@ func (r *resolver) oauthRuntimeStatus(ctx context.Context, secret *agentzv1alpha
 			fmt.Sprintf("runtime record type %q does not match secret type %q", record.Type, secret.Spec.Type),
 		)
 	}
-	if _, err := ParseSecretHosts(record.Hosts, r.private); err != nil {
+	if _, err := ParseSecretHosts(record.Hosts, r.allowed.Destinations); err != nil {
 		return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error())
 	}
 	if record.Token == nil || strings.TrimSpace(record.Token.AccessToken) == "" {
@@ -206,7 +206,8 @@ func (r *resolver) secretForKey(ctx context.Context, key string) (*agentzv1alpha
 func (r *resolver) writeSecretStatus(ctx context.Context, observed *agentzv1alpha1.Secret, next secretRuntimeStatus) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		secret := &agentzv1alpha1.Secret{}
-		if err := r.k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(observed), secret); err != nil {
+		err := r.k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(observed), secret)
+		if err != nil {
 			return ctrlclient.IgnoreNotFound(err)
 		}
 		if secret.UID != observed.UID || secret.Spec.Revision != observed.Spec.Revision {

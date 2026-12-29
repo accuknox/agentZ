@@ -101,10 +101,11 @@ func TestMixedVersionsKeepCompatibleFeatures(t *testing.T) {
 			want = gatewayapi.ClusterFeatureIncompatible
 		}
 		const missing = "This cluster doesn’t offer external model and MCP access. Ask the cluster’s administrator to check its settings and version."
-		if feature.Name == "Delegations" && feature.Guidance != nil && *feature.Guidance != missing {
+		guided := feature.Guidance != nil
+		if feature.Name == "Delegations" && guided && *feature.Guidance != missing {
 			t.Errorf("missing optional capability reported as a version mismatch: %s", *feature.Guidance)
 		}
-		if feature.State != want || (feature.Guidance != nil) != (want == gatewayapi.ClusterFeatureIncompatible) {
+		if feature.State != want || guided != (want == gatewayapi.ClusterFeatureIncompatible) {
 			t.Errorf("%s is %s with guidance %v, want %s", feature.Name, feature.State, feature.Guidance, want)
 		}
 	}

@@ -42,6 +42,7 @@ const (
 
 // LocalSkills manages the skills of the cluster it runs in.
 type LocalSkills struct {
+	pb.UnimplementedSkillsServer
 	scopedTarget
 	// Lists serves reads that need no precondition.
 	lists client.Reader
@@ -161,7 +162,8 @@ func (s *LocalSkills) List(ctx context.Context, req *pb.ListSkillRequest) (*pb.S
 		}
 		record := skillRecord(obj, ref.Scope)
 		named := req.Name == "" || req.Name == obj.Name
-		if !named || key(record) <= req.PageToken || req.Agent != "" && !slices.Contains(effective, ref) {
+		listed := named && key(record) > req.PageToken
+		if !listed || req.Agent != "" && !slices.Contains(effective, ref) {
 			continue
 		}
 		for name, refs := range users.agents {
@@ -273,8 +275,8 @@ func (s *LocalSkills) users(ctx context.Context, namespace, organization string)
 	return users, nil
 }
 
-func (s *LocalSkills) find(ctx context.Context, namespace string, ref *pb.SkillRef) (*api.Skill, error) {
-	owner, err := scope.SelectedNamespace(ctx, s.lists, namespace, scope.Selection{
+func (s *LocalSkills) find(ctx context.Context, reader client.Reader, namespace string, ref *pb.SkillRef) (*api.Skill, error) {
+	owner, err := scope.SelectedNamespace(ctx, reader, namespace, scope.Selection{
 		Scope: api.ResourceScope(ref.GetResourceScope()),
 		Kind:  api.OrganizationResourceKindSkill,
 		Name:  ref.GetName(),
@@ -286,7 +288,7 @@ func (s *LocalSkills) find(ctx context.Context, namespace string, ref *pb.SkillR
 		return nil, err
 	}
 	obj := &api.Skill{}
-	err = s.lists.Get(ctx, client.ObjectKey{Namespace: owner, Name: ref.GetName()}, obj)
+	err = reader.Get(ctx, client.ObjectKey{Namespace: owner, Name: ref.GetName()}, obj)
 	if apierrors.IsNotFound(err) || err == nil && !configuration.Live(obj) {
 		return nil, status.Errorf(codes.NotFound, "Skill %s was not found", ref.GetName())
 	}
@@ -299,7 +301,7 @@ func (s *LocalSkills) Versions(ctx context.Context, req *pb.SkillVersionsRequest
 	if err != nil {
 		return nil, err
 	}
-	obj, err := s.find(ctx, meta.Namespace, req.GetSkill())
+	obj, err := s.find(ctx, s.lists, meta.Namespace, req.GetSkill())
 	if err != nil {
 		return nil, err
 	}
@@ -329,48 +331,26 @@ func (s *LocalSkills) Stage(ctx context.Context, req *pb.SkillWrite, archive io.
 		return nil, err
 	}
 	bound := change.Uid == "" || string(saved.UID) == change.Uid
-	if err == nil && bound && saved.Annotations[configuration.ResourceID] == change.ResourceId && saved.Annotations[configuration.Decision] == changeMarker(change) {
+	bound = bound && saved.Annotations[configuration.ResourceID] == change.ResourceId
+	if err == nil && bound && saved.Annotations[configuration.Decision] == changeMarker(change) {
 		// The change took effect, but its reply was lost.
 		return skillRecord(saved, requestScope(change.Scope)), nil
 	}
+	meta.Name = change.Name
 	obj := &api.Skill{ObjectMeta: meta}
-	obj.Name = change.Name
 	tree, err := s.content(ctx, obj, req, archive)
 	if err != nil {
 		return nil, err
 	}
-	claim := versionClaim{version: req.Version}
-	if change.Uid == "" {
-		if tree != nil {
-			versions, err := s.store.Versions(ctx, obj.Namespace, obj.Name)
-			if err != nil {
-				return nil, err
-			}
-			claim = versionClaim{version: 1, change: changeMarker(change)}
-			if len(versions) > 0 {
-				claim.version = versions[len(versions)-1] + 1
-			}
-		}
-		claim.set(obj)
-		obj.Spec = api.SkillSpec{
-			ResourceAudit: api.ResourceAudit{
-				CreatedByUserID:      change.Scope.ActorId,
-				LastModifiedByUserID: change.Scope.ActorId,
-			},
-			Description: req.GetDescription(),
-			Version:     claim.version,
-			StoragePath: s.store.StoragePath(obj.Namespace, obj.Name, claim.version),
-		}
-		if tree != nil {
-			obj.Spec.Description = tree.Description
-		}
-		if err := configuration.Stage(ctx, s.Target, obj, change); err != nil {
-			return nil, skillError(err)
-		}
-		// A repeated request recovers the version its first attempt claimed.
-		claim = claimedVersion(obj)
-	} else if claim, err = s.claim(ctx, obj, change); err != nil {
-		return nil, skillError(err)
+	var claim versionClaim
+	switch change.Uid {
+	case "":
+		claim, err = s.reserve(ctx, obj, req, tree)
+	default:
+		claim, err = s.claim(ctx, obj, change)
+	}
+	if err != nil {
+		return nil, apiError(err, skillRefused)
 	}
 	if tree != nil {
 		if err := s.store.UploadVersion(ctx, obj.Namespace, *tree, claim.version); err != nil {
@@ -378,6 +358,40 @@ func (s *LocalSkills) Stage(ctx context.Context, req *pb.SkillWrite, archive io.
 		}
 	}
 	return skillRecord(obj, requestScope(change.Scope)), nil
+}
+
+// reserve stages a new skill with the version that tree is stored as.
+func (s *LocalSkills) reserve(ctx context.Context, obj *api.Skill, req *pb.SkillWrite, tree *skill.Tree) (versionClaim, error) {
+	change := req.Change
+	claim := versionClaim{version: req.Version}
+	if tree != nil {
+		versions, err := s.store.Versions(ctx, obj.Namespace, obj.Name)
+		if err != nil {
+			return claim, err
+		}
+		claim = versionClaim{version: 1, change: changeMarker(change)}
+		if len(versions) > 0 {
+			claim.version = versions[len(versions)-1] + 1
+		}
+	}
+	claim.set(obj)
+	obj.Spec = api.SkillSpec{
+		ResourceAudit: api.ResourceAudit{
+			CreatedByUserID:      change.Scope.ActorId,
+			LastModifiedByUserID: change.Scope.ActorId,
+		},
+		Description: req.GetDescription(),
+		Version:     claim.version,
+		StoragePath: s.store.StoragePath(obj.Namespace, obj.Name, claim.version),
+	}
+	if tree != nil {
+		obj.Spec.Description = tree.Description
+	}
+	if err := configuration.Stage(ctx, s.Target, obj, change); err != nil {
+		return claim, err
+	}
+	// A repeated request recovers the version its first attempt claimed.
+	return claimedVersion(obj), nil
 }
 
 // content validates what req stores before anything is reserved for it.
@@ -415,7 +429,8 @@ func (s *LocalSkills) claim(ctx context.Context, obj *api.Skill, change *pb.Conf
 	if bound && claim.change == marker {
 		return claim, nil
 	}
-	if !bound || obj.Generation != change.Generation || current[configuration.Decision] != change.Predecessor {
+	latest := obj.Generation == change.Generation && current[configuration.Decision] == change.Predecessor
+	if !bound || !latest {
 		return versionClaim{}, status.Error(codes.Aborted, "The skill changed. Review the latest version before saving again.")
 	}
 	versions, err := s.store.Versions(ctx, obj.Namespace, obj.Name)
@@ -432,19 +447,14 @@ func (s *LocalSkills) claim(ctx context.Context, obj *api.Skill, change *pb.Conf
 	if err := s.Update(ctx, obj); err != nil {
 		return versionClaim{}, err
 	}
-	if abandoned.change != "" {
-		s.discard(ctx, obj, abandoned.version)
+	if abandoned.change == "" {
+		return claim, nil
+	}
+	if err := s.store.DeleteVersion(ctx, obj.Namespace, obj.Name, abandoned.version); err != nil {
+		slog.WarnContext(ctx, "delete abandoned skill version",
+			"namespace", obj.Namespace, "skill", obj.Name, "version", abandoned.version, "err", err)
 	}
 	return claim, nil
-}
-
-func (s *LocalSkills) discard(ctx context.Context, obj *api.Skill, version int64) {
-	if err := s.store.DeleteVersion(ctx, obj.Namespace, obj.Name, version); err != nil {
-		slog.WarnContext(
-			ctx, "delete abandoned skill version", "namespace", obj.Namespace, "skill", obj.Name, "version", version,
-			"err", err,
-		)
-	}
 }
 
 func (s *LocalSkills) description(ctx context.Context, obj *api.Skill, version int64) (string, error) {
@@ -457,17 +467,18 @@ func (s *LocalSkills) description(ctx context.Context, obj *api.Skill, version i
 
 // Save activates a staged skill, the files stored by Stage, or an older version.
 func (s *LocalSkills) Save(ctx context.Context, req *pb.SkillWrite) (*pb.SkillRecord, error) {
-	return s.decide(ctx, req.GetChange(), func(obj *api.Skill) error {
+	obj := &api.Skill{}
+	err := s.decide(ctx, obj, req.GetChange(), func() error {
 		claim := claimedVersion(obj)
 		version := req.Version
-		if version == 0 {
-			if claim.change != changeMarker(req.Change) {
-				return status.Error(codes.Aborted, "The skill's files are not stored. Import them again.")
-			}
+		switch {
+		case version == 0 && claim.change != changeMarker(req.Change):
+			return status.Error(codes.Aborted, "The skill's files are not stored. Import them again.")
+		case version == 0:
 			version = claim.version
 			claim.change = ""
 			claim.set(obj)
-		} else if claim.change != "" && claim.version == version {
+		case claim.change != "" && claim.version == version:
 			return status.Errorf(codes.NotFound, "Version %d of skill %s is not stored", version, obj.Name)
 		}
 		description, err := s.description(ctx, obj, version)
@@ -483,28 +494,31 @@ func (s *LocalSkills) Save(ctx context.Context, req *pb.SkillWrite) (*pb.SkillRe
 		obj.Spec.LastModifiedByUserID = req.Change.Scope.ActorId
 		return nil
 	})
+	if err != nil {
+		return nil, apiError(err, skillRefused)
+	}
+	return skillRecord(obj, requestScope(req.Change.Scope)), nil
 }
 
 // Resolve reports a save whose reply was lost, or closes it and removes what it
 // stored.
 func (s *LocalSkills) Resolve(ctx context.Context, change *pb.ConfigurationChange) (*pb.SkillRecord, error) {
-	record, err := s.decide(ctx, change, nil)
-	if status.Code(err) == codes.Aborted {
-		if cleanup := s.abandon(ctx, change); cleanup != nil {
-			return nil, cleanup
+	obj := &api.Skill{}
+	if err := s.decide(ctx, obj, change, nil); err != nil {
+		err = apiError(err, skillRefused)
+		if status.Code(err) == codes.Aborted {
+			if cleanup := s.abandon(ctx, client.ObjectKeyFromObject(obj), change); cleanup != nil {
+				return nil, cleanup
+			}
 		}
+		return nil, err
 	}
-	return record, err
+	return skillRecord(obj, requestScope(change.Scope)), nil
 }
 
-func (s *LocalSkills) abandon(ctx context.Context, change *pb.ConfigurationChange) error {
-	meta, err := s.scope(ctx, change.GetScope())
-	if err != nil {
-		return err
-	}
+func (s *LocalSkills) abandon(ctx context.Context, key client.ObjectKey, change *pb.ConfigurationChange) error {
 	obj := &api.Skill{}
-	err = s.Get(ctx, client.ObjectKey{Namespace: meta.Namespace, Name: change.Name}, obj)
-	if err != nil {
+	if err := s.Get(ctx, key, obj); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	closed := obj.Annotations[configuration.Decision] == "-"+changeMarker(change)
@@ -527,37 +541,10 @@ func (s *LocalSkills) abandon(ctx context.Context, change *pb.ConfigurationChang
 	return s.Update(ctx, obj)
 }
 
-func (s *LocalSkills) decide(ctx context.Context, change *pb.ConfigurationChange, apply func(*api.Skill) error) (*pb.SkillRecord, error) {
-	meta, err := s.scope(ctx, change.GetScope())
-	if err != nil {
-		return nil, err
-	}
-	obj := &api.Skill{
-		ObjectMeta: metav1.ObjectMeta{Name: change.Name, Namespace: meta.Namespace},
-	}
-	var edit func() error
-	if apply != nil {
-		edit = func() error { return apply(obj) }
-	}
-	if err := configuration.Decide(ctx, s.Target, obj, change, edit); err != nil {
-		return nil, skillError(err)
-	}
-	return skillRecord(obj, requestScope(change.Scope)), nil
-}
-
 // Delete confirms that this skill and every version it stored are gone.
 func (s *LocalSkills) Delete(ctx context.Context, change *pb.ConfigurationChange) (*pb.SkillDeletion, error) {
-	meta, err := s.scope(ctx, change.GetScope())
-	if err != nil {
-		return nil, err
-	}
-	obj := &api.Skill{
-		ObjectMeta: metav1.ObjectMeta{Name: change.Name, Namespace: meta.Namespace},
-	}
-	unused := func() error {
-		if configuration.Staged(obj) {
-			return errConfigurationChanged
-		}
+	obj := &api.Skill{}
+	complete, err := s.removeResource(ctx, obj, change, func() error {
 		consumers, err := skill.ReferencingConsumers(ctx, s.lists, client.ObjectKeyFromObject(obj))
 		if err != nil {
 			return err
@@ -566,33 +553,17 @@ func (s *LocalSkills) Delete(ctx context.Context, change *pb.ConfigurationChange
 			return SkillInUse(change.Name, consumers)
 		}
 		return nil
-	}
-	complete, err := s.removeResource(ctx, obj, change, unused, skillError)
-	if err != nil {
-		return nil, err
-	}
-	return &pb.SkillDeletion{Complete: complete}, nil
+	})
+	return &pb.SkillDeletion{Complete: complete}, err
 }
 
 // SkillInUse refuses to delete a skill that consumers still load.
 func SkillInUse(name string, consumers []string) error {
-	return status.Errorf(
-		codes.FailedPrecondition, "skill %q is in use by %s. Remove these references before deleting", name,
-		strings.Join(consumers, ", "),
-	)
+	users := strings.Join(consumers, ", ")
+	return status.Errorf(codes.FailedPrecondition, "skill %q is in use by %s. Remove these references before deleting", name, users)
 }
 
-func skillError(err error) error {
-	switch {
-	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
-		return status.Error(codes.InvalidArgument, "The skill was not admitted. Check its name and description.")
-	case apierrors.IsNotFound(err):
-		return status.Error(codes.NotFound, "Skill not found")
-	case apierrors.IsConflict(err):
-		return status.Error(codes.Aborted, "The skill changed during the request")
-	}
-	return err
-}
+const skillRefused = "The skill was not admitted. Check its name and description."
 
 // Export returns a ZIP of the active version of each skill.
 func (s *LocalSkills) Export(ctx context.Context, req *pb.ExportSkillsRequest) (*http.Response, error) {
@@ -600,14 +571,10 @@ func (s *LocalSkills) Export(ctx context.Context, req *pb.ExportSkillsRequest) (
 	if err != nil {
 		return nil, err
 	}
-	reader := &LocalSkills{
-		scopedTarget: s.scopedTarget,
-		lists:        scope.Snapshot(s.lists),
-		store:        s.store,
-	}
+	reader := scope.Snapshot(s.lists)
 	selections := make([]skill.VersionSelection, 0, len(req.Skills))
 	for _, ref := range req.Skills {
-		obj, err := reader.find(ctx, meta.Namespace, ref)
+		obj, err := s.find(ctx, reader, meta.Namespace, ref)
 		if err != nil {
 			return nil, err
 		}
@@ -633,34 +600,12 @@ func (s *LocalSkills) Export(ctx context.Context, req *pb.ExportSkillsRequest) (
 	}, nil
 }
 
-// skillServer serves this cluster's skills to the control plane.
-type skillServer struct {
-	pb.UnimplementedSkillsServer
-	local *LocalSkills
-}
-
-func (s *skillServer) List(ctx context.Context, req *pb.ListSkillRequest) (*pb.SkillList, error) {
-	return s.local.List(ctx, req)
-}
-
-func (s *skillServer) Versions(ctx context.Context, req *pb.SkillVersionsRequest) (*pb.SkillVersions, error) {
-	return s.local.Versions(ctx, req)
-}
-
-func (s *skillServer) Save(ctx context.Context, req *pb.SkillWrite) (*pb.SkillRecord, error) {
-	return s.local.Save(ctx, req)
-}
-
-func (s *skillServer) Resolve(ctx context.Context, change *pb.ConfigurationChange) (*pb.SkillRecord, error) {
-	return s.local.Resolve(ctx, change)
-}
-
-func (s *skillServer) Delete(ctx context.Context, change *pb.ConfigurationChange) (*pb.SkillDeletion, error) {
-	return s.local.Delete(ctx, change)
-}
+// skillServer serves this cluster's skills to the control plane. LocalSkills
+// serves the calls that do not stream.
+type skillServer struct{ *LocalSkills }
 
 // Stage reads one write and then its archive.
-func (s *skillServer) Stage(stream grpc.ClientStreamingServer[pb.SkillInput, pb.SkillRecord]) error {
+func (s skillServer) Stage(stream grpc.ClientStreamingServer[pb.SkillInput, pb.SkillRecord]) error {
 	first, err := stream.Recv()
 	if err != nil {
 		return err
@@ -668,7 +613,7 @@ func (s *skillServer) Stage(stream grpc.ClientStreamingServer[pb.SkillInput, pb.
 	if first.GetWrite() == nil {
 		return status.Error(codes.InvalidArgument, "the first message must hold the write")
 	}
-	record, err := s.local.Stage(stream.Context(), first.GetWrite(), &chunkReader{
+	record, err := s.LocalSkills.Stage(stream.Context(), first.GetWrite(), &chunkReader{
 		next: func() ([]byte, error) {
 			input, err := stream.Recv()
 			return input.GetData(), err
@@ -681,8 +626,8 @@ func (s *skillServer) Stage(stream grpc.ClientStreamingServer[pb.SkillInput, pb.
 }
 
 // Export streams the archive that LocalSkills builds.
-func (s *skillServer) Export(req *pb.ExportSkillsRequest, stream grpc.ServerStreamingServer[pb.Content]) error {
-	resp, err := s.local.Export(stream.Context(), req)
+func (s skillServer) Export(req *pb.ExportSkillsRequest, stream grpc.ServerStreamingServer[pb.Content]) error {
+	resp, err := s.LocalSkills.Export(stream.Context(), req)
 	if err != nil {
 		return err
 	}

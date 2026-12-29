@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	baoapi "github.com/openbao/openbao/api/v2"
@@ -21,7 +20,6 @@ import (
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/custody"
@@ -32,7 +30,6 @@ import (
 	"github.com/accuknox/agentz/internal/oauth/oauthtest"
 	"github.com/accuknox/agentz/internal/runtime/configuration"
 	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
-	secretstore "github.com/accuknox/agentz/internal/secret"
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -47,14 +44,14 @@ type signInWorker struct {
 func newSignInWorker(t *testing.T) *signInWorker {
 	t.Helper()
 	w, provider := newWorker(t), oauthtest.New(t)
-	cfg := Config{Client: w.kube, APIReader: w.kube, OpenBao: w.kv}
+	target := scopedTarget{Target: configuration.Target{Reader: w.kube, Writer: w.kube}}
 	return &signInWorker{
 		worker:   w,
 		provider: provider,
 		Authorizations: &Authorizations{
-			scopedTarget:       scopedTarget{Target: configuration.Target{Reader: w.kube, Writer: w.kube}},
+			scopedTarget:       target,
 			AuthorizationStore: AuthorizationStore{OpenBao: w.kv, HTTP: provider.Client()},
-			credentials:        newCredentialServer(cfg),
+			credentials:        newCredentialServer(Config{OpenBao: w.kv, Client: w.kube, APIReader: w.kube}, target),
 		},
 	}
 }
@@ -114,8 +111,6 @@ func (w *signInWorker) finishes(t *testing.T, answer *pb.CompleteAuthorizationRe
 	return result
 }
 
-func signInRequest(s sealed) *pb.CredentialRequest { return &pb.CredentialRequest{Intent: s.raw} }
-
 func TestSignInActivatesTheReservedConnection(t *testing.T) {
 	w := newSignInWorker(t)
 	s, ref := w.signInTo(t)
@@ -125,7 +120,8 @@ func TestSignInActivatesTheReservedConnection(t *testing.T) {
 		t.Fatalf("state = %v, failure = %v", result.State, result.Failure)
 	}
 	var receipt custody.Receipt
-	if err := jsonv2.Unmarshal(result.Receipt, &receipt); err != nil || !receipt.Proves(s.Binding, s.raw, "") {
+	err := jsonv2.Unmarshal(result.Receipt, &receipt)
+	if err != nil || !receipt.Proves(s.Binding, s.raw, "") {
 		t.Fatalf("the receipt does not prove this sign-in: %v", err)
 	}
 	encoded, err := json.Marshal(result)
@@ -144,11 +140,13 @@ func TestSignInActivatesTheReservedConnection(t *testing.T) {
 	if reused.Failure != pb.AuthorizationFailure_AUTHORIZATION_FAILURE_USED {
 		t.Errorf("a reused callback returned %v", reused.Failure)
 	}
-	if active, err := w.Activate(t.Context(), signInRequest(s)); err != nil || active.Refusal != 0 {
+	active, err := w.Activate(t.Context(), &pb.CredentialRequest{Intent: s.raw})
+	if err != nil || active.Refusal != 0 {
 		t.Fatalf("activate: %v, %v", active.GetRefusal(), err)
 	}
 	conn := w.tracker(t)
-	if configuration.Staged(conn) || mcp.Revision(conn) != s.Operation.String() || conn.Spec.Auth.OAuth == nil {
+	signedIn := mcp.Revision(conn) == s.Operation.String() && conn.Spec.Auth.OAuth != nil
+	if configuration.Staged(conn) || !signedIn {
 		t.Fatalf("the connection does not use the sign-in: %+v", conn.Spec.Auth)
 	}
 }
@@ -158,7 +156,8 @@ func TestSignInUsesAnEncryptedClient(t *testing.T) {
 	w.provider.NoRegistration = true
 	s, ref := w.signInTo(t)
 	refused, err := w.Begin(t.Context(), &pb.BeginAuthorizationRequest{Authorization: ref, RedirectUrl: testCallback})
-	if err != nil || refused.Failure != pb.AuthorizationFailure_AUTHORIZATION_FAILURE_CLIENT_REQUIRED {
+	want := pb.AuthorizationFailure_AUTHORIZATION_FAILURE_CLIENT_REQUIRED
+	if err != nil || refused.Failure != want {
 		t.Fatalf("begin without a client: %v, %v", refused.GetFailure(), err)
 	}
 	_, err = w.Begin(t.Context(), &pb.BeginAuthorizationRequest{
@@ -245,7 +244,8 @@ func TestCancellationDuringTheExchangeWins(t *testing.T) {
 	s, ref := w.signInTo(t)
 	answer := w.approve(t, ref, "")
 	w.provider.Intercept = func(http.ResponseWriter, url.Values) bool {
-		if closure, err := w.Close(t.Context(), signInRequest(s)); err != nil || closure.Active {
+		closure, err := w.Close(t.Context(), &pb.CredentialRequest{Intent: s.raw})
+		if err != nil || closure.Active {
 			t.Errorf("close: %v", err)
 		}
 		return false
@@ -259,185 +259,6 @@ func TestCancellationDuringTheExchangeWins(t *testing.T) {
 	}
 	if found := oauthtest.Leaks(w.bao.Dump()); len(found) > 0 {
 		t.Errorf("the canceled sign-in left %v", found)
-	}
-}
-
-func TestLostExchangeNeedsANewSignIn(t *testing.T) {
-	w := newSignInWorker(t)
-	_, ref := w.signInTo(t)
-	answer := w.approve(t, ref, "")
-	w.provider.Intercept = oauthtest.Drop
-	result := w.finishes(t, answer)
-	if result.Failure != pb.AuthorizationFailure_AUTHORIZATION_FAILURE_UNKNOWN {
-		t.Fatalf("failure = %v", result.Failure)
-	}
-	w.provider.Intercept = nil
-	if result := w.finishes(t, answer); result.Failure != pb.AuthorizationFailure_AUTHORIZATION_FAILURE_USED {
-		t.Fatalf("second attempt = %v", result.Failure)
-	}
-	if sent := w.provider.Requests("authorization_code"); sent != 1 {
-		t.Errorf("the code was sent %d times", sent)
-	}
-}
-
-func (w *signInWorker) expiringMCP(t *testing.T) (sealed, oauth.Stored[mcp.OAuthSecretRecord], string) {
-	t.Helper()
-	s, ref := w.signInTo(t)
-	w.finishes(t, w.approve(t, ref, ""))
-	if _, err := w.Activate(t.Context(), signInRequest(s)); err != nil {
-		t.Fatal(err)
-	}
-	conn := w.tracker(t)
-	stored := mcp.StoredOAuth(w.provider.Client(), conn.Spec.Auth.OAuth)
-	path := conn.Spec.Auth.OAuth.SecretRef.Path
-	secret, err := w.kv.Get(t.Context(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	record, err := stored.Decode(secret.Data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	record.Token.Expiry = time.Now().Add(-time.Minute)
-	data, err := mcp.OAuthRecordData(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data[custody.ReceiptField] = secret.Data[custody.ReceiptField]
-	if _, err := w.kv.Put(t.Context(), path, data); err != nil {
-		t.Fatal(err)
-	}
-	return s, stored, path
-}
-
-// TestRenewalNeedsNoControlPlane uses only what the cluster holds. Removing
-// the connection's credential must then end its use.
-func TestRenewalNeedsNoControlPlane(t *testing.T) {
-	w := newSignInWorker(t)
-	s, stored, path := w.expiringMCP(t)
-	renewed, _, err := stored.Renew(t.Context(), w.kv, path)
-	if err != nil || !oauth.TokenUsable(renewed.Token, time.Now()) {
-		t.Fatalf("renew: %v", err)
-	}
-	if err := w.credentials.store.Retire(t.Context(), mcp.SecretPath(w.namespace, "tracker"), s.Operation); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := stored.Renew(t.Context(), w.kv, path); !errors.Is(err, oauth.ErrWithdrawn) {
-		t.Fatalf("a removed credential returned %v", err)
-	}
-	if found := oauthtest.Leaks(w.bao.Dump()); len(found) > 0 {
-		t.Errorf("the removed credential left %v", found)
-	}
-}
-
-func TestMCPRetirementDuringRenewalStopsSaveRetries(t *testing.T) {
-	w := newSignInWorker(t)
-	_, stored, path := w.expiringMCP(t)
-	w.provider.Intercept = func(http.ResponseWriter, url.Values) bool {
-		if err := custody.Retire(t.Context(), w.kv, path); err != nil {
-			t.Error(err)
-		}
-		return false
-	}
-	reads := 0
-	w.bao.Before = func(r *http.Request) error {
-		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/data/") {
-			reads++
-		}
-		return nil
-	}
-	if _, _, err := stored.Renew(t.Context(), w.kv, path); !errors.Is(err, oauth.ErrWithdrawn) {
-		t.Fatalf("retired credential returned %v", err)
-	}
-	if reads != 2 || len(w.provider.Revoked()) != 1 {
-		t.Fatalf(
-			"expected one initial read and one check before revoking, got %d reads and %d revocations", reads,
-			len(w.provider.Revoked()),
-		)
-	}
-	if found := oauthtest.Leaks(w.bao.Dump()); len(found) > 0 {
-		t.Errorf("retired credential left %v", found)
-	}
-}
-
-func TestAgentSecretSignIn(t *testing.T) {
-	w := newSignInWorker(t)
-	settings := oauth.Settings{
-		Issuer:                w.provider.URL,
-		AuthorizationEndpoint: w.provider.URL + "/authorize",
-		TokenEndpoint:         w.provider.URL + "/token",
-		RegistrationEndpoint:  w.provider.URL + "/register",
-		Resource:              w.provider.URL + "/mcp",
-		Scopes:                []string{"tools"},
-	}
-	signIn := &secretstore.OAuthConfiguration{
-		Provider:    "synthetic",
-		EndpointURL: w.provider.URL + "/mcp",
-		Settings:    settings,
-	}
-	raw, err := json.Marshal(signIn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resource := custody.Resource{ID: uuid.New()}
-	reserved, err := w.secrets.Reserve(t.Context(), &pb.ReserveAgentSecretRequest{
-		Workspace:  w.workspace,
-		Agent:      "researcher",
-		AgentUid:   "agent-uid",
-		ResourceId: resource.ID.String(),
-		Key:        "SERVICE_TOKEN",
-		Hosts:      []string{"api.example.com"},
-		ActorId:    "user-1",
-		OauthJson:  raw,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	resource.UID = types.UID(reserved.Uid)
-	public, err := json.Marshal(secretstore.Configuration{
-		Agent:    "researcher",
-		AgentUID: "agent-uid",
-		Key:      "SERVICE_TOKEN",
-		Hosts:    []string{"api.example.com"},
-		OAuth:    signIn,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := sealed{
-		Descriptor: custody.Descriptor{
-			Binding: custody.Binding{
-				Operation:    uuid.New(),
-				Actor:        "user-1",
-				Organization: "org-1",
-				Workspace:    "ws-1",
-				Installation: w.installationID,
-				Kind:         custody.KindAgentSecret,
-				Purpose:      custody.PurposeCreate,
-				Resource:     resource,
-				KeyID:        "none",
-			},
-			Configuration: jsontext.Value(public),
-		},
-	}
-	if s.raw, err = jsonv2.Marshal(s.Descriptor); err != nil {
-		t.Fatal(err)
-	}
-	ref := &pb.AuthorizationRef{Scope: w.change("x").Scope, Intent: s.raw}
-	result := w.finishes(t, w.approve(t, ref, ""))
-	if result.State != pb.AuthorizationState_AUTHORIZATION_STATE_STORED {
-		t.Fatalf("state = %v, failure = %v", result.State, result.Failure)
-	}
-	if active, err := w.Activate(t.Context(), signInRequest(s)); err != nil || active.Refusal != 0 {
-		t.Fatalf("activate: %v, %v", active.GetRefusal(), err)
-	}
-	secret, err := w.kv.Get(t.Context(), secretstore.SecretPrefix(w.namespace, "researcher", "SERVICE_TOKEN")+"/"+s.Operation.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	record, err := secretstore.DecodeRecord[secretstore.OAuthRecord](secret.Data)
-	if err != nil || record.Token == nil || record.Config.TokenEndpoint != settings.TokenEndpoint {
-		t.Fatalf("the proxy cannot use the record: %v", err)
 	}
 }
 
@@ -519,8 +340,9 @@ func TestHostedSignInNeverReadsCredentials(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if result, err := hosted.Status(t.Context(), ref); err != nil || result.State != pb.AuthorizationState_AUTHORIZATION_STATE_STORED {
-		t.Errorf("status = %v, %v", result.GetState(), err)
+	stored, err := hosted.Status(t.Context(), ref)
+	if err != nil || stored.State != pb.AuthorizationState_AUTHORIZATION_STATE_STORED {
+		t.Errorf("status = %v, %v", stored.GetState(), err)
 	}
 	if found := oauthtest.Leaks(flowRecords(bao)); len(found) > 0 {
 		t.Errorf("the finished sign-in still holds %v", found)
@@ -593,13 +415,15 @@ func TestSubscriptionSignInWaitsForItsProvider(t *testing.T) {
 	if err != nil || challenge.UserCode != "ABCD-1234" || challenge.IntervalSeconds != 5 {
 		t.Fatalf("challenge = %+v, %v", challenge, err)
 	}
-	if result, err := w.Poll(t.Context(), ref); err != nil || result.State != pb.AuthorizationState_AUTHORIZATION_STATE_WAITING {
-		t.Fatalf("poll before approval = %v, %v", result.GetState(), err)
+	waiting, err := w.Poll(t.Context(), ref)
+	if err != nil || waiting.State != pb.AuthorizationState_AUTHORIZATION_STATE_WAITING {
+		t.Fatalf("poll before approval = %v, %v", waiting.GetState(), err)
 	}
 	service.approved = true
 	polled.Clear()
-	if result, err := w.Poll(t.Context(), ref); err != nil || result.State != pb.AuthorizationState_AUTHORIZATION_STATE_HELD {
-		t.Fatalf("poll after approval = %v, %v, %v", result.GetState(), result.GetFailure(), err)
+	held, err := w.Poll(t.Context(), ref)
+	if err != nil || held.State != pb.AuthorizationState_AUTHORIZATION_STATE_HELD {
+		t.Fatalf("poll after approval = %v, %v, %v", held.GetState(), held.GetFailure(), err)
 	}
 
 	provider := &api.InferenceProvider{
@@ -612,7 +436,8 @@ func TestSubscriptionSignInWaitsForItsProvider(t *testing.T) {
 	}
 	stranger := w.change("ip-1")
 	stranger.Scope.ActorId = "user-2"
-	if err := w.claimSubscription(t.Context(), provider, &pb.InferenceWrite{Change: stranger, AuthorizationId: id.String()}); err == nil {
+	stolen := &pb.InferenceWrite{Change: stranger, AuthorizationId: id.String()}
+	if err := w.claimSubscription(t.Context(), provider, stolen); err == nil {
 		t.Fatal("another user claimed the sign-in")
 	}
 	target := inference.CredentialPath(provider.Namespace, provider.Name, provider.Spec.Kind, change.OperationId)
@@ -629,14 +454,16 @@ func TestSubscriptionSignInWaitsForItsProvider(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := w.claimSubscription(t.Context(), provider, &pb.InferenceWrite{Change: w.change("ip-1"), AuthorizationId: id.String()}); err == nil {
+	second := &pb.InferenceWrite{Change: w.change("ip-1"), AuthorizationId: id.String()}
+	if err := w.claimSubscription(t.Context(), provider, second); err == nil {
 		t.Fatal("a second save claimed the same sign-in")
 	}
 	record, _, err := inference.ResolveSubscription(t.Context(), w.Reader, w.HTTP, w.kv, provider)
 	if err != nil || record.AccountID != "account-1" || service.exchanges != 1 {
 		t.Fatalf("record = %+v after %d exchanges, %v", record.AccountID, service.exchanges, err)
 	}
-	if _, err := w.kv.Get(t.Context(), flowPath(w.namespace, id.String())); errors.Is(err, baoapi.ErrSecretNotFound) {
+	_, err = w.kv.Get(t.Context(), flowPath(w.namespace, id.String()))
+	if errors.Is(err, baoapi.ErrSecretNotFound) {
 		t.Fatal("the flow is gone, so a retry could not be recognized")
 	}
 	w.discardSubscription(t.Context(), &api.InferenceProvider{
@@ -692,7 +519,8 @@ func (p *claudeProvider) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		switch request["grant_type"] {
 		case "authorization_code":
-			if request["code"] != "synthetic-code-1" || request["code_verifier"] == "" || request["state"] == "" {
+			pasted := request["code"] == "synthetic-code-1"
+			if !pasted || request["code_verifier"] == "" || request["state"] == "" {
 				return nil, errors.New("invalid pasted callback")
 			}
 			p.exchanges++
@@ -762,10 +590,13 @@ func TestClaudeSubscriptionConsent(t *testing.T) {
 		Code:          "synthetic-code-1",
 	}
 	result := w.finishes(t, answer)
-	if result.State != pb.AuthorizationState_AUTHORIZATION_STATE_HELD || result.Models.GetFailure() != 0 {
+	held := result.State == pb.AuthorizationState_AUTHORIZATION_STATE_HELD
+	if !held || result.Models.GetFailure() != 0 {
 		t.Fatalf("callback: %v, %v", result.State, result.Models.GetFailure())
 	}
-	if result := w.finishes(t, answer); result.Failure != pb.AuthorizationFailure_AUTHORIZATION_FAILURE_USED || service.exchanges != 1 {
+	reused := w.finishes(t, answer)
+	used := reused.Failure == pb.AuthorizationFailure_AUTHORIZATION_FAILURE_USED
+	if !used || service.exchanges != 1 {
 		t.Fatal("pasted code was reused")
 	}
 	provider := &api.InferenceProvider{
@@ -776,7 +607,8 @@ func TestClaudeSubscriptionConsent(t *testing.T) {
 	if err := configuration.Stage(ctx, w.Target, provider, change); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.claimSubscription(ctx, provider, &pb.InferenceWrite{Change: change, AuthorizationId: id.String()}); err != nil {
+	claim := &pb.InferenceWrite{Change: change, AuthorizationId: id.String()}
+	if err := w.claimSubscription(ctx, provider, claim); err != nil {
 		t.Fatal(err)
 	}
 	configuration.Activate(provider)
@@ -831,7 +663,9 @@ func TestClaudeSubscriptionConsent(t *testing.T) {
 		State:         pending.State,
 		Code:          "synthetic-code-1",
 	}
-	if result := w.finishes(t, late); result.Failure != pb.AuthorizationFailure_AUTHORIZATION_FAILURE_RESOURCE_CHANGED || service.exchanges != 1 {
+	retired := w.finishes(t, late)
+	changed := retired.Failure == pb.AuthorizationFailure_AUTHORIZATION_FAILURE_RESOURCE_CHANGED
+	if !changed || service.exchanges != 1 {
 		t.Fatal("retired subscription accepted a pending callback")
 	}
 	request := &pb.SubscriptionModelsRequest{

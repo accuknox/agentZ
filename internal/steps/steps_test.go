@@ -1242,11 +1242,13 @@ func TestOverQuota(t *testing.T) {
 		t.Fatalf("a fitting step is over quota: %s", got)
 	}
 	got := OverQuota(b, testTemplates(), queue("250m", 2))
-	if got != `Insufficient CPU to start step "a". Requested 0.3 CPU. All steps together can use 0.25 CPU. Ask an administrator to raise the limit.` {
+	want := `Insufficient CPU to start step "a". Requested 0.3 CPU. All steps together can use 0.25 CPU. Ask an administrator to raise the limit.`
+	if got != want {
 		t.Fatalf("too little cpu = %q", got)
 	}
 	got = OverQuota(b, testTemplates(), queue("4", 0))
-	if got != "This organization does not allow script steps. Ask an administrator to raise the limit." {
+	want = "This organization does not allow script steps. Ask an administrator to raise the limit."
+	if got != want {
 		t.Fatalf("no script pods = %q", got)
 	}
 	initSized := testTemplates()
@@ -1260,7 +1262,8 @@ func TestOverQuota(t *testing.T) {
 		},
 	}}
 	got = OverQuota(b, initSized, queue("4", 2))
-	if !strings.Contains(got, `Insufficient memory to start step "a". Requested 8 GiB. All steps together can use 4 GiB.`) {
+	want = `Insufficient memory to start step "a". Requested 8 GiB. All steps together can use 4 GiB.`
+	if !strings.Contains(got, want) {
 		t.Fatalf("larger init container = %q", got)
 	}
 }

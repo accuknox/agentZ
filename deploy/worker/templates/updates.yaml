@@ -145,12 +145,5 @@ spec:
                   - key: .dockerconfigjson
                     path: config.json
             {{- end }}
-          {{- with .Values.global.controlPlane.nodeSelector }}
-          nodeSelector:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
-          {{- with .Values.global.controlPlane.tolerations }}
-          tolerations:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+          {{- toYaml (pick .Values.global.controlPlane "nodeSelector" "tolerations") | nindent 10 }}
 {{- end }}

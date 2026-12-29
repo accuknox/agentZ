@@ -152,7 +152,7 @@ function promptWorkflow(name: string, prompt: string) {
 }
 
 /** Whether a prompt schedule saved workflow, rather than someone building it by hand. */
-export function isPromptWorkflow(workflow: Workflow) {
+function isPromptWorkflow(workflow: Workflow) {
   return (
     workflow.nodes.length === 1 &&
     workflow.edges.length === 0 &&

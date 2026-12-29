@@ -136,7 +136,8 @@ func decodeReports(reports [][]byte, installation uuid.UUID) (*received, error) 
 			in.activity = append(in.activity, scopedActivity{namespace: report.Namespace, AgentActivity: activity})
 		}
 		for _, gap := range report.Gaps {
-			if gap.Dropped < 1 || !slices.Contains([]string{"process", "file", "network"}, gap.Kind) {
+			known := slices.Contains([]string{"process", "file", "network"}, gap.Kind)
+			if gap.Dropped < 1 || !known {
 				return nil, errors.New("a gap is malformed")
 			}
 			in.gaps = append(in.gaps, scopedGap{namespace: report.Namespace, ObservationGap: gap})
@@ -341,6 +342,56 @@ func (in *received) checkApps(ctx context.Context, q *observerdb.Queries, instal
 		return refused[string(ev.row.TraceID)+string(ev.row.SpanID)]
 	})
 	return nil
+}
+
+type grantTarget struct{ grant, target string }
+
+// filterAppOperations keeps the operations that a current grant of the
+// installation allowed when they started.
+func filterAppOperations(ctx context.Context, q *observerdb.Queries, installation uuid.UUID, ops []observerdb.InsertAppOperationParams) ([]observerdb.InsertAppOperationParams, error) {
+	if len(ops) == 0 {
+		return ops, nil
+	}
+	params := observerdb.ListAppObservationTargetsParams{InstallationID: installation}
+	for _, op := range ops {
+		params.GrantIds = append(params.GrantIds, op.GrantID)
+	}
+	rows, err := q.ListAppObservationTargets(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	targets := make(map[grantTarget]*observerdb.ListAppObservationTargetsRow, len(rows))
+	for i := range rows {
+		targets[grantTarget{rows[i].GrantID, rows[i].TargetID}] = &rows[i]
+	}
+	valid := ops[:0]
+	for _, op := range ops {
+		t := targets[grantTarget{op.GrantID, op.TargetID}]
+		mismatch := t == nil || t.ClientID != op.ClientID || t.UserID != op.UserID || t.AgentKind != op.AgentKind ||
+			t.OrganizationID != op.OrganizationID || t.WorkspaceID != op.WorkspaceID || t.ApiKeyID != op.ApiKeyID ||
+			t.ResourceKind != op.ResourceKind || t.ResourceUid != op.ResourceUid || t.ResourceName != op.ResourceName ||
+			op.StartTime.Before(t.ApprovedAt.Time) || t.RevokedAt.Valid && !op.StartTime.Before(t.RevokedAt.Time) ||
+			t.ExpiresAt.Valid && !op.StartTime.Before(t.ExpiresAt.Time)
+		if mismatch {
+			continue
+		}
+		scope := api.ResourceScope(t.Scope)
+		var id string
+		switch scope {
+		case api.ResourceScopeWorkspace:
+			id = t.WorkspaceID
+		case api.ResourceScopeOrganisation:
+			id = t.OrganizationID
+		default:
+			continue
+		}
+		if op.ResourceNamespace != api.ScopeNamespace(scope, id) {
+			continue
+		}
+		op.AppName = t.AppName
+		valid = append(valid, op)
+	}
+	return valid, nil
 }
 
 func (b *batch) addActivity(a scopedActivity) {

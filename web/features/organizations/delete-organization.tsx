@@ -17,8 +17,11 @@ export function DeleteOrganization({ orgSlug }: { orgSlug: string }) {
   function prepare() {
     startTransition(async () => {
       const preview = await prepareOrganizationDeleteAction(orgSlug)
-      if (!preview) toast.error("Organization deletion is unavailable.")
-      else setImpact(preview)
+      if (!preview) {
+        toast.error("Organization deletion is unavailable.")
+        return
+      }
+      setImpact(preview)
     })
   }
   return (

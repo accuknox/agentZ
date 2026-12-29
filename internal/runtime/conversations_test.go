@@ -109,14 +109,15 @@ func TestAdmitRefusesUnverifiedTarget(t *testing.T) {
 						Name:      agent.Name + api.AgentActivityLeaseSuffix,
 					},
 				})
-				server := NewConversations(f.client, agentexec.Local{
+				local := agentexec.Local{
 					Leases:    kube.CoordinationV1(),
 					Resources: f.client,
 					Activity:  &agentexec.Activity{},
 					Open: func(context.Context, agentexec.Target) (gatewayapi.ClientWithResponsesInterface, error) {
 						return nil, errors.New("no agent in this test")
 					},
-				})
+				}
+				server := &conversations{reader: f.client, local: local}
 				err := server.Admit(&admitStream{
 					ctx: t.Context(),
 					frames: []*pb.ConversationInput{{

@@ -18,6 +18,7 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/native"
 	"github.com/accuknox/agentz/internal/runtime/configuration"
 	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	inputworkflow "github.com/accuknox/agentz/internal/workflow"
@@ -99,7 +100,7 @@ func (s *Service) ListChatBackground(w http.ResponseWriter, r *http.Request, age
 	apiutil.WriteJSON(w, http.StatusOK, result)
 }
 
-func (s *Service) guardChat(r *http.Request, access resourceAccess, route *opencodeRouteMatch, agent string) (release func(), err error) {
+func (s *Service) guardChat(r *http.Request, access resourceAccess, route *native.Match, agent string) (release func(), err error) {
 	if session := route.Params["sessionID"]; session != "" {
 		_, _, err := s.authorizeChat(r.Context(), access, agent, session)
 		return nil, err
@@ -165,20 +166,7 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 		}
 		return err
 	}
-	var client gatewayapi.ClientWithResponsesInterface
-	var err error
-	if access.installationID == "" {
-		client, err = s.openChatAgent(ctx, chatTarget(access.namespace, row))
-	} else {
-		remote, openErr := s.nativeEndpoint(ctx, access, row.AgentName)
-		if openErr != nil {
-			return openErr
-		}
-		if remote.ref.Uid != row.AgentUid {
-			return agentexec.ErrConflict
-		}
-		client, err = remote.client(row.AgentName)
-	}
+	client, err := s.backgroundClient(ctx, access, row)
 	if err != nil {
 		return err
 	}
@@ -227,6 +215,21 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 	return err
 }
 
+// backgroundClient opens the Agent incarnation that row was sent to.
+func (s *Service) backgroundClient(ctx context.Context, access resourceAccess, row gatewaydb.ChatInput) (gatewayapi.ClientWithResponsesInterface, error) {
+	if access.installationID == "" {
+		return s.openChatAgent(ctx, chatTarget(access.namespace, row))
+	}
+	remote, err := s.nativeEndpoint(ctx, access, row.AgentName)
+	if err != nil {
+		return nil, err
+	}
+	if remote.ref.Uid != row.AgentUid {
+		return nil, agentexec.ErrConflict
+	}
+	return remote.client(row.AgentName)
+}
+
 // readNotification returns the outcome of one background turn. An empty outcome
 // means OpenCode has not confirmed delivery yet.
 func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string, origin gatewaydb.ChatInputOrigin) (gatewaydb.ChatBackgroundOutcome, error) {
@@ -252,7 +255,7 @@ func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string
 				continue
 			}
 			// OpenCode's own synthetic messages, such as sub-agent results, continue the turn.
-			superseded = synthetic.Metadata != nil && (*synthetic.Metadata)[opencodeInputMetadataKey] != nil
+			superseded = synthetic.Metadata != nil && (*synthetic.Metadata)[agentexec.InputKey] != nil
 		case !started:
 			continue
 		case kind == "user":
@@ -497,7 +500,8 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 		if chat.ref.Agent.Uid != retired.StopAgentUid {
 			return agentexec.ErrConflict
 		}
-		if _, err := chat.client.Close(ctx, &pb.ConversationStop{Conversation: chat.ref, Through: retired.StopThrough}); err != nil {
+		_, err = chat.client.Close(ctx, &pb.ConversationStop{Conversation: chat.ref, Through: retired.StopThrough})
+		if err != nil {
 			return agentNotReadyError()
 		}
 		resolved, err := s.holdChatInput(ctx, access, root.AgentName, root.SessionID, &retired)
@@ -511,14 +515,14 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 		if err != nil || !receipt.Settled {
 			return agentNotReadyError()
 		}
-		deleteErr := s.db.queries.GatewayDeleteChatSession(ctx, gatewaydb.GatewayDeleteChatSessionParams{
+		err = s.db.queries.GatewayDeleteChatSession(ctx, gatewaydb.GatewayDeleteChatSessionParams{
 			WorkspaceID:     root.WorkspaceID,
 			AgentName:       root.AgentName,
 			SessionID:       pgtype.Text{String: root.SessionID, Valid: true},
 			TenantNamespace: access.namespace,
 		})
-		if deleteErr != nil {
-			return deleteErr
+		if err != nil {
+			return err
 		}
 		return s.db.queries.GatewayFinishChatCleanup(ctx, gatewaydb.GatewayFinishChatCleanupParams{
 			WorkspaceID: root.WorkspaceID,

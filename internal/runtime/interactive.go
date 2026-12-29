@@ -34,10 +34,12 @@ type interactive struct {
 	local    agentexec.Local
 }
 
+// Connect runs an interactive operation that moves no bulk content.
 func (s *interactive) Connect(stream pb.Interactive_ConnectServer) error {
 	return s.serve(stream, false)
 }
 
+// Transfer runs an interactive operation that moves bulk content.
 func (s *interactive) Transfer(stream pb.Interactive_TransferServer) error {
 	return s.serve(stream, true)
 }
@@ -51,6 +53,7 @@ func interactiveBulk(open *pb.InteractiveOpen) bool {
 
 const interactiveChunk = 64 << 10
 
+// BrowserDisabled refuses a browser call to an agent without a browser.
 const BrowserDisabled = "Browser use is disabled for this agent"
 
 type interactiveReader struct {
@@ -58,6 +61,7 @@ type interactiveReader struct {
 	data   []byte
 }
 
+// Read copies the data frames of the stream.
 func (r *interactiveReader) Read(p []byte) (int, error) {
 	if len(r.data) == 0 {
 		msg, err := r.stream.Recv()
@@ -85,7 +89,7 @@ func (s *interactive) serve(stream pb.Interactive_ConnectServer, bulk bool) erro
 	if open == nil || len(first.Data) > 0 || interactiveBulk(open) != bulk {
 		return status.Error(codes.InvalidArgument, "Invalid interactive request")
 	}
-	input := &interactiveReader{stream: stream}
+	input := ExchangeReader(stream)
 	req, err := InteractiveRequest(ctx, open, io.NopCloser(input), true)
 	if err != nil {
 		return err
@@ -109,8 +113,7 @@ func (s *interactive) serve(stream pb.Interactive_ConnectServer, bulk bool) erro
 	needsWake := active || external && route.ID != "event.subscribe"
 	until := time.Now().Add(2 * time.Minute)
 	for {
-		ready := apimeta.FindStatusCondition(agent.Status.Conditions, api.ConditionTypeReady.String())
-		isReady := ready != nil && ready.Status == metav1.ConditionTrue
+		isReady := apimeta.IsStatusConditionTrue(agent.Status.Conditions, api.ConditionTypeReady.String())
 		if needsWake {
 			if err := wake(); err != nil {
 				if !errors.Is(err, agentexec.ErrAsleep) {
@@ -122,7 +125,8 @@ func (s *interactive) serve(stream pb.Interactive_ConnectServer, bulk bool) erro
 		if isReady {
 			break
 		}
-		if !external || time.Now().After(until) || apimeta.IsStatusConditionTrue(agent.Status.Conditions, api.ConditionTypeDegraded.String()) {
+		degraded := apimeta.IsStatusConditionTrue(agent.Status.Conditions, api.ConditionTypeDegraded.String())
+		if !external || degraded || time.Now().After(until) {
 			return status.Error(codes.FailedPrecondition, "The agent is not ready")
 		}
 		select {
@@ -135,25 +139,23 @@ func (s *interactive) serve(stream pb.Interactive_ConnectServer, bulk bool) erro
 			return err
 		}
 	}
-	var transport http.RoundTripper
-	if browser != nil {
+	var transport http.RoundTripper = nativeTransport
+	switch {
+	case browser != nil:
 		if err := AuthorizeBrowser(ctx, s.reader, agent, req, ""); err != nil {
 			return err
 		}
-		transport = nativeTransport
-	} else {
-		if needsWake {
-			transport, err = AgentTransport(ctx, s.reader, agentexec.Target{
-				Namespace: agent.Namespace,
-				Agent:     agent.Name,
-				AgentUID:  ref.Uid,
-			})
-		} else {
-			transport, err = readyAgentTransport(ctx, s.reader, agent)
-		}
-		if err != nil {
-			return status.Error(codes.Unavailable, "The agent is starting")
-		}
+	case needsWake:
+		transport, err = AgentTransport(ctx, s.reader, agentexec.Target{
+			Namespace: agent.Namespace,
+			Agent:     agent.Name,
+			AgentUID:  ref.Uid,
+		})
+	default:
+		transport, err = readyAgentTransport(ctx, s.reader, agent)
+	}
+	if err != nil {
+		return status.Error(codes.Unavailable, "The agent is starting")
 	}
 	if browser != nil || route.Streaming(open.GetNative().GetParameters()) {
 		go s.monitor(ctx, cancel, ref, browser != nil)
@@ -175,14 +177,25 @@ func (s *interactive) serve(stream pb.Interactive_ConnectServer, bulk bool) erro
 	if upgrade && open.Upgrade == nil {
 		return status.Error(codes.Internal, "Unexpected upgrade")
 	}
-	var from io.Reader = input
+	from := input
 	if route.Terminal() {
 		from = &native.TerminalInput{Reader: input, Wake: wake}
 	}
 	return SendExchange(ctx, cancel, stream, from, resp, NativeResult(resp, route.ID))
 }
 
-var DelegatedResponseHeaders = []string{"Mcp-Session-Id", "Mcp-Protocol-Version", "Retry-After", "X-Should-Retry", "X-Request-Id", "Sec-WebSocket-Protocol", "Sec-WebSocket-Extensions", "Content-Encoding"}
+// DelegatedResponseHeaders are the response headers of a delegated request
+// that may cross the worker link.
+var DelegatedResponseHeaders = []string{
+	"Mcp-Session-Id",
+	"Mcp-Protocol-Version",
+	"Retry-After",
+	"X-Should-Retry",
+	"X-Request-Id",
+	"Sec-WebSocket-Protocol",
+	"Sec-WebSocket-Extensions",
+	"Content-Encoding",
+}
 
 // ExchangeReader reads the data frames following an operation's first frame.
 func ExchangeReader(stream pb.Interactive_ConnectServer) io.Reader {
@@ -254,7 +267,11 @@ type credentialList struct {
 func emptyCredentialList(resp *http.Response) error {
 	var result credentialList
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode != 200 || err != nil || json.Unmarshal(raw, &result) != nil || result.Data == nil || len(result.Data) != 0 {
+	if err == nil {
+		err = json.Unmarshal(raw, &result)
+	}
+	empty := err == nil && result.Data != nil && len(result.Data) == 0
+	if resp.StatusCode != http.StatusOK || !empty {
 		return status.Error(codes.PermissionDenied, native.ManagedCredentials)
 	}
 	data := []byte(`{"data":[]}`)
@@ -311,7 +328,8 @@ func InteractiveRequest(ctx context.Context, open *pb.InteractiveOpen, body io.R
 }
 
 func browserRequest(actor string, b *pb.BrowserCall, body io.ReadCloser) (*http.Request, error) {
-	if actor == "" || b.GetSession() == "" || len(b.Session) > 128 || len(b.ViewerHash) != sha256.Size {
+	missing := actor == "" || b.GetSession() == ""
+	if missing || len(b.Session) > 128 || len(b.ViewerHash) != sha256.Size {
 		return nil, native.ErrArgument
 	}
 	q := url.Values{"session": {b.Session}}
@@ -366,7 +384,8 @@ func AuthorizeBrowser(ctx context.Context, reader client.Reader, agent *api.Agen
 		Name:      agent.Name + api.BrowserSecretSuffix,
 	}
 	err := reader.Get(ctx, key, &secret)
-	if err != nil || !metav1.IsControlledBy(&secret, agent) || !secret.DeletionTimestamp.IsZero() || len(secret.Data[api.BrowserGatewayTokenKey]) == 0 {
+	owned := err == nil && metav1.IsControlledBy(&secret, agent) && secret.DeletionTimestamp.IsZero()
+	if !owned || len(secret.Data[api.BrowserGatewayTokenKey]) == 0 {
 		return status.Error(codes.Unavailable, "Browser is starting")
 	}
 	if override == "" {

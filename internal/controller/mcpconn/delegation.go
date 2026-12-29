@@ -237,12 +237,12 @@ func (r *ExtAuthRuntimeReconciler) removeDelegation(ctx context.Context, namespa
 			index := slices.IndexFunc(parameters.Spec.Env, func(variable corev1.EnvVar) bool {
 				return variable.Name == batchSizeEnv && variable.Value == "1"
 			})
-			if index >= 0 {
-				if original.Batch != nil {
-					parameters.Spec.Env[index] = *original.Batch
-				} else {
-					parameters.Spec.Env = slices.Delete(parameters.Spec.Env, index, index+1)
-				}
+			switch {
+			case index < 0:
+			case original.Batch != nil:
+				parameters.Spec.Env[index] = *original.Batch
+			default:
+				parameters.Spec.Env = slices.Delete(parameters.Spec.Env, index, index+1)
 			}
 			delete(parameters.Annotations, delegationParametersAnnotation)
 		}

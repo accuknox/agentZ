@@ -4,10 +4,9 @@ Bring your own compute (BYOC) lets a General workspace run on a Kubernetes clust
 You still use the AgentZ web app and gateway. The cluster opens the connection to AgentZ. It needs
 no public Kubernetes API or inbound route from AgentZ.
 
-Consider a scheduled workflow that finishes while the cluster is offline. The worker can run the
-workflow with its local configuration, credentials and storage. It cannot tell whether the person
-who requested the notification still has access. AgentZ checks that permission when the result
-reaches the control plane. Removing a member blocks delivery to them. The agent's schedule keeps
+A scheduled workflow can finish while the cluster is offline, using local configuration, credentials
+and storage. The worker cannot tell whether the recipient still has access, so AgentZ checks when
+the result reaches the control plane. A removed member receives nothing, and the schedule keeps
 running.
 
 ## Where the state lives
@@ -28,11 +27,10 @@ and sets `spec.experimental.byoc` on the organization's Tenant. A superadmin reg
 The registration creates an installation ID bound to the organization. The cluster administrator
 [installs the worker](self-hosting-guide/worker.md) with a single-use invitation.
 
-The [worker chart](../deploy/worker) lets the administrator run
-[preflight checks](self-hosting-guide/worker.md#check-the-cluster) before starting the manager.
-These checks exercise prerequisites such as storage, networking and registry access. The operator
-should resolve failures before continuing. A warning can leave an optional feature unavailable. For
-example, a worker without Prometheus can run agents but cannot report compute history.
+Before starting the manager, the administrator can run the
+[preflight checks](self-hosting-guide/worker.md#check-the-cluster) for storage, networking and
+registry access. A failure must be fixed first. A warning marks an optional feature that will be
+unavailable, such as compute history without Prometheus.
 
 The [enrollment code](../internal/enrollment) checks the initial trust bundle. The connector uses
 its persistent identity and SPIRE workload credentials to authenticate to the gateway. The gateway
@@ -41,9 +39,8 @@ the same installation. The installation ID, the live connection and the credenti
 have different lifetimes.
 
 A connected worker reports readiness and supported operations. The superadmin compares the public
-key fingerprint with the cluster's Installation object before approving the key. The administrator
-must also allow new placements. A ready cluster can still lack enough free capacity to start an
-agent.
+key fingerprint with the cluster's Installation object before approving the key, then allows new
+placements. A ready cluster can still lack the capacity to start an agent.
 
 When you create a General workspace, the control plane saves its placement. The worker provisions
 the workspace namespace. Later requests resolve the stored placement and check the workspace
@@ -51,8 +48,8 @@ identity on the target. A resource with the same name on another cluster cannot 
 Organization resources can be inherited only on the same target. Inference pools belong to a
 workspace. Coding workspaces stay on Hosted.
 
-Turning off the Tenant flag hides new setup and placement. Existing workspaces keep their target,
-and administrators can still manage and remove them.
+Turning off the Tenant flag hides new setup and placement. Existing workspaces keep their target and
+can still be managed and removed.
 
 ## How a call reaches the worker
 
@@ -103,14 +100,14 @@ outside the agent process.
 
 The [input queue](../internal/gateway/queue.go) records the request before acknowledging it to the
 composer. The request ID lets a caller recover the original receipt after a lost response.
-Acceptance means the gateway saved the message. It says nothing yet about model execution.
+Acceptance means only that the gateway saved the message.
 
 The dispatcher reserves the next input. The [admission code](../internal/agentexec/admission.go)
 checks the target and coordinates the dispatch through a Kubernetes Lease. The dispatch ID and agent
 UID distinguish a retry from new work. If the runtime loses the reply from OpenCode, it can look for
 the message in the session before deciding what happened.
 
-[Stop](../internal/gateway/conversation_stop.go) records the last dispatch it covers and blocks
+[Stop](../internal/gateway/conversations.go) records the last dispatch it covers and blocks
 conflicting input. If the worker is unreachable, the gateway reports Stop as pending. The agent may
 still be running. When contact resumes, AgentZ reconciles the pending Stop with the worker before
 allowing a new turn. Check recovered drafts before retrying an unsent message.
@@ -121,9 +118,9 @@ The local controllers wake the agent, apply the cluster's capacity limits and ru
 schedule can start while disconnected if the cluster has the required model, tools and storage. An
 integration that needs the control plane still needs connectivity.
 
-The worker retains results for delivery. The control plane checks the current destination and access
-before delivering them. For a step that continues a conversation, reserving a queue entry does not
-confirm delivery. The [worker](../internal/runtime/stepresults.go) waits for admission to the native
+The worker keeps results until the control plane, after checking the current destination and access,
+delivers them. For a step that continues a conversation, reserving a queue entry does not confirm
+delivery. The [worker](../internal/runtime/stepresults.go) waits for admission to the native
 session.
 
 ## Read observations after an outage
@@ -135,9 +132,9 @@ the worker sends the batch again. The receiver returns the stored checkpoint wit
 events.
 
 Lens can list indexed events without a live worker. Opening a capture requires a fresh access check
-and a scoped read of the requested fields. Expired detail, an offline worker and a gap in sampling
-have different causes. An empty value cannot stand in for all three. Telemetry sent directly to the
-control plane stays there.
+and a scoped read of the requested fields. Expired detail, an offline worker and a sampling gap are
+reported as different causes, never as an empty value. Telemetry sent directly to the control plane
+stays there.
 
 The [compute history endpoint](../internal/gateway/compute.go) reads usage without waking an agent.
 The gateway saves the last successful series for each agent UID and time range. If the worker
@@ -147,15 +144,14 @@ time. A new agent that reuses a name cannot inherit that series.
 ## Upgrade or remove a worker
 
 The cluster administrator controls upgrades. The optional
-[update job](self-hosting-guide/worker.md#opt-into-updates) requires cluster administrator rights,
-so the chart leaves it off by default. When enabled, it waits for all agents to sleep and installs
-the release authorized in the cluster. The control plane cannot select a version or start an
-upgrade.
+[update job](self-hosting-guide/worker.md#opt-into-updates) is off by default because it needs
+cluster administrator rights. When enabled, it waits for all agents to sleep and installs the
+release authorized in the cluster. The control plane cannot select a version or start an upgrade.
 
 Draining stops new placements. Disconnecting revokes the connection and can leave local work
 running. Managed deletion needs a live worker to confirm cleanup against the recorded resource
-identities. Rejoin a disconnected cluster to finish that work. Abandonment records that AgentZ
-cannot verify local cleanup. It is irreversible.
+identities. Rejoin a disconnected cluster to finish that work. Abandonment, which is irreversible,
+records that AgentZ cannot verify local cleanup.
 
 The [removal procedure](self-hosting-guide/worker.md#remove-a-cluster) covers the Helm release,
 persistent volumes and external services that remain under the cluster administrator's control. Use

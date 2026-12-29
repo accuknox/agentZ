@@ -80,7 +80,8 @@ func (q *cleanupQueries) GatewayPendingChatCleanup(_ context.Context, p gatewayd
 	if p.SessionID != "" {
 		for i, row := range page {
 			chat := row.ChatSession
-			if chat.WorkspaceID == p.WorkspaceID && chat.AgentName == p.AgentName && chat.SessionID == p.SessionID {
+			sameAgent := chat.WorkspaceID == p.WorkspaceID && chat.AgentName == p.AgentName
+			if sameAgent && chat.SessionID == p.SessionID {
 				page = page[i+1:]
 				break
 			}

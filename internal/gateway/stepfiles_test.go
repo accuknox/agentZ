@@ -1005,7 +1005,8 @@ func TestSubmitStagesSkills(t *testing.T) {
 func TestSharedBucketSweepKeepsOtherClustersFiles(t *testing.T) {
 	t.Parallel()
 	scheme := runtime.NewScheme()
-	if err := errors.Join(corev1.AddToScheme(scheme), agentzv1alpha1.AddToScheme(scheme)); err != nil {
+	err := errors.Join(corev1.AddToScheme(scheme), agentzv1alpha1.AddToScheme(scheme))
+	if err != nil {
 		t.Fatal(err)
 	}
 	files := newMemFiles()

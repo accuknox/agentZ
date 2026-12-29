@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
@@ -19,32 +20,10 @@ import (
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-type sandboxTarget struct {
-	list    func(context.Context, *pb.ListSandboxRequest) (*pb.SandboxPage, error)
-	stage   func(context.Context, *pb.SandboxWrite) (*pb.SandboxRecord, error)
-	save    func(context.Context, *pb.SandboxWrite) (*pb.SandboxRecord, error)
-	resolve func(context.Context, *pb.ConfigurationChange) (*pb.SandboxRecord, error)
-	remove  func(context.Context, *pb.ConfigurationChange) (*pb.SandboxDeletion, error)
-}
-
-func (s *Service) sandboxTarget(a resourceAccess) (sandboxTarget, error) {
-	if a.installationID == "" {
-		target := configuration.Target{Reader: s.kube.authorityReader(), Writer: s.kube.client}
-		local := runtime.HostedSandboxes(target, a.namespace, a.owner)
-		return sandboxTarget{local.List, local.Stage, local.Save, local.Resolve, local.Delete}, nil
-	}
-	conn, err := s.clusterConn(a.installationID)
-	if err != nil {
-		return sandboxTarget{}, err
-	}
-	remote := pb.NewSandboxesClient(conn)
-	return sandboxTarget{
-		list:    remoteCall(remote.List),
-		stage:   remoteCall(remote.Stage),
-		save:    remoteCall(remote.Save),
-		resolve: remoteCall(remote.Resolve),
-		remove:  remoteCall(remote.Delete),
-	}, nil
+func (s *Service) sandboxTarget(a resourceAccess) (pb.SandboxesClient, error) {
+	return runtimeClient(s, a, &pb.Sandboxes_ServiceDesc, pb.NewSandboxesClient, func(target configuration.Target) any {
+		return runtime.HostedSandboxes(target, a.namespace, a.owner)
+	})
 }
 
 func (s *Service) sandboxAccess(ctx context.Context, workspaceID, name string, operation authorization.Operation, nested bool) (resourceAccess, *apiutil.APIError) {
@@ -69,19 +48,18 @@ func decodeSandbox(item *pb.SandboxRecord) (api.Sandbox, error) {
 }
 
 func (s *Service) readSandbox(ctx context.Context, a resourceAccess, name string) (api.Sandbox, *apiutil.APIError) {
-	var obj api.Sandbox
 	target, err := s.sandboxTarget(a)
 	if err != nil {
-		return obj, configurationError(err)
+		return api.Sandbox{}, configurationError(err)
 	}
-	page, err := target.list(ctx, &pb.ListSandboxRequest{Scope: a.configurationScope(), Name: name})
+	page, err := target.List(ctx, &pb.ListSandboxRequest{Scope: a.configurationScope(), Name: name})
 	if err != nil {
-		return obj, configurationError(err)
+		return api.Sandbox{}, configurationError(err)
 	}
 	if len(page.Items) != 1 || page.Items[0].Name != name {
-		return obj, configurationConflict()
+		return api.Sandbox{}, configurationConflict()
 	}
-	obj, err = decodeSandbox(page.Items[0])
+	obj, err := decodeSandbox(page.Items[0])
 	if err != nil {
 		return obj, apiutil.RequestFailed(err)
 	}
@@ -94,50 +72,40 @@ func (s *Service) listWorkerSandboxes(ctx context.Context, a resourceAccess, sel
 		return nil, err
 	}
 	req := &pb.ListSandboxRequest{Scope: a.configurationScope()}
-	var objects []api.Sandbox
-	var users []string
-	refs := map[string]bool{}
-	for {
-		page, err := target.list(ctx, req)
-		if err != nil {
+	records, err := listAll(func(token string) (*pb.SandboxPage, error) {
+		req.PageToken = token
+		return target.List(ctx, req)
+	})
+	if err != nil {
+		return nil, err
+	}
+	records = slices.DeleteFunc(records, func(item *pb.SandboxRecord) bool {
+		_, ok := selected[item.Name]
+		return selected != nil && !ok
+	})
+	objects := make([]api.Sandbox, len(records))
+	users := make([]string, 0, 2*len(records))
+	for i, item := range records {
+		if objects[i], err = decodeSandbox(item); err != nil {
 			return nil, err
 		}
-		for _, item := range page.Items {
-			if _, ok := selected[item.Name]; selected != nil && !ok {
-				continue
-			}
-			obj, err := decodeSandbox(item)
-			if err != nil {
-				return nil, err
-			}
-			users = append(users, obj.Spec.CreatedByUserID, obj.Spec.LastModifiedByUserID)
-			objects = append(objects, obj)
-			refs[item.Name] = item.Referenced
-		}
-		if page.NextPageToken == "" {
-			break
-		}
-		if req.PageToken == page.NextPageToken {
-			return nil, status.Error(codes.Unavailable, "Sandbox list did not advance")
-		}
-		req.PageToken = page.NextPageToken
+		users = append(users, objects[i].Spec.CreatedByUserID, objects[i].Spec.LastModifiedByUserID)
 	}
 	actors, err := s.resourceActors(ctx, users...)
 	if err != nil {
 		return nil, err
 	}
-	result := make([]gatewayapi.Sandbox, 0, len(objects))
+	result := make([]gatewayapi.Sandbox, len(objects))
 	observe := gatewaydb.ObserveConfigurationsParams{
 		OrganizationID: a.organizationID,
 		InstallationID: a.installationID,
 		WorkspaceID:    a.workspaceID,
 		Kind:           "Sandbox",
 	}
-	for _, obj := range objects {
-		view := sandboxFromCRD(obj, refs[obj.Name], a, actors)
-		result = append(result, view)
-		observe.Revisions = append(observe.Revisions, view.Revision)
-		observe.States = append(observe.States, string(view.State))
+	for i, obj := range objects {
+		result[i] = sandboxFromCRD(obj, records[i].Referenced, a, actors)
+		observe.Revisions = append(observe.Revisions, result[i].Revision)
+		observe.States = append(observe.States, string(result[i].State))
 	}
 	if len(objects) > 0 {
 		err = s.db.queries.ObserveConfigurations(ctx, observe)
@@ -151,17 +119,9 @@ func (s *Service) sandboxSummaries(w http.ResponseWriter, r *http.Request, a res
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	summaries := make([]gatewayapi.SandboxSummary, len(rows))
-	for i, row := range rows {
-		summaries[i] = gatewayapi.SandboxSummary{
-			Name:        row.Name,
-			Revision:    row.Revision,
-			State:       row.State,
-			ConfirmedAt: row.ConfirmedAt,
-		}
-	}
+	summaries := confirmedSummaries[gatewayapi.SandboxSummary](rows)
 	page, next := offsetPage(summaries, offset, limit)
-	apiutil.WriteJSON(w, 200, gatewayapi.ListSandboxesResponse{
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListSandboxesResponse{
 		Sandboxes:     []gatewayapi.Sandbox{},
 		Summaries:     &page,
 		NextPageToken: next,
@@ -175,10 +135,10 @@ func (s *Service) saveSandbox(ctx context.Context, a resourceAccess, name string
 		return zero, configurationError(err)
 	}
 	if a.installationID != "" {
-		if failure := s.configurationReady(ctx, a); failure != nil {
+		if _, failure := s.readyCluster(ctx, a); failure != nil {
 			return zero, failure
 		}
-		_, err = target.list(ctx, &pb.ListSandboxRequest{Scope: a.configurationScope(), Name: name})
+		_, err = target.List(ctx, &pb.ListSandboxRequest{Scope: a.configurationScope(), Name: name})
 		if err != nil {
 			return zero, configurationError(err)
 		}
@@ -192,9 +152,9 @@ func (s *Service) saveSandbox(ctx context.Context, a resourceAccess, name string
 		return zero, apiErr
 	}
 	calls := configurationWriter[*pb.SandboxRecord]{
-		stage:   withChange(write, &write.Change, target.stage),
-		save:    withChange(write, &write.Change, target.save),
-		resolve: target.resolve,
+		stage:   withChange(write, &write.Change, target.Stage),
+		save:    withChange(write, &write.Change, target.Save),
+		resolve: remoteCall(target.Resolve),
 	}
 	row, item, apiErr := submitConfiguration(ctx, s, a, row, fresh, calls)
 	if apiErr != nil {
@@ -228,7 +188,7 @@ func (s *Service) removeSandbox(ctx context.Context, a resourceAccess, row gatew
 	if err != nil {
 		return configurationError(err)
 	}
-	deletion, err := target.remove(ctx, configurationChange(a, row))
+	deletion, err := target.Delete(ctx, configurationChange(a, row))
 	if err != nil {
 		return s.failedConfiguration(ctx, row, err)
 	}
@@ -257,7 +217,7 @@ func (s *Service) repairSandbox(ctx context.Context, a resourceAccess, row gatew
 	if err != nil {
 		return configurationError(err)
 	}
-	item, err := target.resolve(ctx, configurationChange(a, row))
+	item, err := target.Resolve(ctx, configurationChange(a, row))
 	if err != nil {
 		return s.failedConfiguration(ctx, row, err)
 	}

@@ -25,26 +25,9 @@ import (
 	mcpconnwebhook "github.com/accuknox/agentz/internal/webhook/v1alpha1/mcpconn"
 )
 
-var (
-	errMCPEncryptionRequired = apiutil.NewError(http.StatusConflict, "encryption_required",
-		"This connection belongs to your own cluster. Encrypt its credential before you submit it",
-		errors.New("plaintext MCP credential submitted for a customer cluster"))
-	errMCPHosted = apiutil.Conflict("Hosted connections do not use encrypted submissions",
-		errors.New("encrypted MCP credential submitted for Hosted"))
-)
-
-func (a resourceAccess) credentialScope(kind custody.Kind) (credentialScope, error) {
-	id, err := uuid.Parse(a.installationID)
-	if err != nil {
-		return credentialScope{}, fmt.Errorf("parse installation ID: %w", err)
-	}
-	return credentialScope{
-		installationID: id,
-		organizationID: a.organizationID,
-		workspaceID:    a.workspaceID,
-		kind:           kind,
-	}, nil
-}
+var errMCPEncryptionRequired = apiutil.NewError(http.StatusConflict, "encryption_required",
+	"This connection belongs to your own cluster. Encrypt its credential before you submit it",
+	errors.New("plaintext MCP credential submitted for a customer cluster"))
 
 func (s *Service) mcpCredentials(ctx context.Context, a resourceAccess) ([]gatewaydb.GatewayListCredentialsRow, error) {
 	scope, err := a.credentialScope(custody.KindMCPConnection)
@@ -52,6 +35,20 @@ func (s *Service) mcpCredentials(ctx context.Context, a resourceAccess) ([]gatew
 		return nil, err
 	}
 	return s.listCredentials(ctx, scope, false)
+}
+
+// mcpCredentialAccess authorizes operation on the credentials of a connection
+// on a customer cluster.
+func (s *Service) mcpCredentialAccess(ctx context.Context, workspaceID *string, name string, operation authorization.Operation) (resourceAccess, credentialScope, *apiutil.APIError) {
+	a, apiErr := s.mcpAccess(ctx, ptr.Deref(workspaceID, ""), name, operation)
+	if apiErr != nil {
+		return a, credentialScope{}, apiErr
+	}
+	scope, err := a.credentialScope(custody.KindMCPConnection)
+	if err != nil {
+		return a, scope, credentialStoreError(err)
+	}
+	return a, scope, nil
 }
 
 func mcpCredentialView(row gatewaydb.GatewayListCredentialsRow) gatewayapi.Credential {
@@ -97,10 +94,7 @@ func (s *Service) PrepareMCPConnectionCredential(w http.ResponseWriter, r *http.
 		return
 	}
 	name := strings.TrimSpace(req.Name)
-	a, apiErr := s.mcpAccess(r.Context(), ptr.Deref(params.XAgentZWorkspaceID, ""), "", authorization.OperationCreateMCPConnection)
-	if apiErr == nil && a.installationID == "" {
-		apiErr = errMCPHosted
-	}
+	a, _, apiErr := s.mcpCredentialAccess(r.Context(), params.XAgentZWorkspaceID, "", authorization.OperationCreateMCPConnection)
 	if apiErr != nil {
 		s.rejectResource(w, r, a, name, apiErr)
 		return
@@ -140,7 +134,7 @@ func (s *Service) prepareMCPConnection(ctx context.Context, a resourceAccess, cf
 	var zero gatewayapi.PreparedCredential
 	scope, err := a.credentialScope(custody.KindMCPConnection)
 	if err != nil {
-		return zero, apiutil.RequestFailed(err)
+		return zero, credentialStoreError(err)
 	}
 	// Sorted keys, because a retry must produce the same bytes.
 	public, err := json.Marshal(cfg)
@@ -156,15 +150,12 @@ func (s *Service) prepareMCPConnection(ctx context.Context, a resourceAccess, cf
 		configuration:   jsontext.Value(public),
 	}
 	_, err = s.db.queries.GatewayGetCredential(ctx, id)
-	started := err == nil
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return zero, apiutil.RequestFailed(err)
-	}
-	if !started {
+	if errors.Is(err, pgx.ErrNoRows) {
 		// An abandoned form still holds the name.
-		if err := s.discardUnsubmitted(ctx, intent); err != nil {
-			return zero, credentialStoreError(err)
-		}
+		err = s.discardUnsubmitted(ctx, intent)
+	}
+	if err != nil {
+		return zero, credentialStoreError(err)
 	}
 	row, _, apiErr := s.reserveConfiguration(ctx, a, mcpKind, cfg.Name, "create", id, "", &pb.MCPConnectionWrite{SpecJson: public})
 	if apiErr != nil {
@@ -194,20 +185,10 @@ func (s *Service) PrepareMCPConnectionReplacement(w http.ResponseWriter, r *http
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	a, apiErr := s.mcpAccess(
-		r.Context(), ptr.Deref(params.XAgentZWorkspaceID, ""), name,
-		authorization.OperationReauthenticateMCPConnection,
-	)
-	if apiErr == nil && a.installationID == "" {
-		apiErr = errMCPHosted
-	}
+	operation := authorization.OperationReauthenticateMCPConnection
+	a, scope, apiErr := s.mcpCredentialAccess(r.Context(), params.XAgentZWorkspaceID, name, operation)
 	if apiErr != nil {
 		s.rejectResource(w, r, a, name, apiErr)
-		return
-	}
-	scope, err := a.credentialScope(custody.KindMCPConnection)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	prepared, apiErr := s.prepareCredential(r.Context(), credentialIntent{
@@ -227,154 +208,92 @@ func (s *Service) PrepareMCPConnectionReplacement(w http.ResponseWriter, r *http
 
 // GetMCPConnectionCredential handles GET /api/mcp-connection/credential/{credentialId}.
 func (s *Service) GetMCPConnectionCredential(w http.ResponseWriter, r *http.Request, id gatewayapi.CredentialIDPath, params gatewayapi.GetMCPConnectionCredentialParams) {
-	s.respondMCPCredential(w, r, params.XAgentZWorkspaceID, "", id, s.credentialStatus)
+	s.mcpCredential(w, r, params.XAgentZWorkspaceID, "", id)
 }
 
 // GetMCPConnectionReplacement handles GET /api/mcp-connection/{name}/credential/{credentialId}.
 func (s *Service) GetMCPConnectionReplacement(w http.ResponseWriter, r *http.Request, name gatewayapi.MCPConnectionNamePath, id gatewayapi.CredentialIDPath, params gatewayapi.GetMCPConnectionReplacementParams) {
-	s.respondMCPCredential(w, r, params.XAgentZWorkspaceID, name, id, s.credentialStatus)
+	s.mcpCredential(w, r, params.XAgentZWorkspaceID, name, id)
 }
 
 // SubmitMCPConnectionCredential handles PUT /api/mcp-connection/credential/{credentialId}.
 func (s *Service) SubmitMCPConnectionCredential(w http.ResponseWriter, r *http.Request, id gatewayapi.CredentialIDPath, params gatewayapi.SubmitMCPConnectionCredentialParams) {
-	s.submitMCPCredential(w, r, params.XAgentZWorkspaceID, "", id)
+	s.mcpCredential(w, r, params.XAgentZWorkspaceID, "", id)
 }
 
 // SubmitMCPConnectionReplacement handles PUT /api/mcp-connection/{name}/credential/{credentialId}.
 func (s *Service) SubmitMCPConnectionReplacement(w http.ResponseWriter, r *http.Request, name gatewayapi.MCPConnectionNamePath, id gatewayapi.CredentialIDPath, params gatewayapi.SubmitMCPConnectionReplacementParams) {
-	s.submitMCPCredential(w, r, params.XAgentZWorkspaceID, name, id)
+	s.mcpCredential(w, r, params.XAgentZWorkspaceID, name, id)
 }
 
 // CancelMCPConnectionCredential handles POST /api/mcp-connection/credential/{credentialId}/cancel.
 func (s *Service) CancelMCPConnectionCredential(w http.ResponseWriter, r *http.Request, id gatewayapi.CredentialIDPath, params gatewayapi.CancelMCPConnectionCredentialParams) {
-	s.cancelMCPCredential(w, r, params.XAgentZWorkspaceID, "", id)
+	s.mcpCredential(w, r, params.XAgentZWorkspaceID, "", id)
 }
 
 // CancelMCPConnectionReplacement handles POST /api/mcp-connection/{name}/credential/{credentialId}/cancel.
 func (s *Service) CancelMCPConnectionReplacement(w http.ResponseWriter, r *http.Request, name gatewayapi.MCPConnectionNamePath, id gatewayapi.CredentialIDPath, params gatewayapi.CancelMCPConnectionReplacementParams) {
-	s.cancelMCPCredential(w, r, params.XAgentZWorkspaceID, name, id)
+	s.mcpCredential(w, r, params.XAgentZWorkspaceID, name, id)
 }
 
-func (s *Service) submitMCPCredential(w http.ResponseWriter, r *http.Request, workspaceID *string, name string, id uuid.UUID) {
-	r.Body = http.MaxBytesReader(w, r.Body, custody.MaxEnvelope+1<<10)
-	var req gatewayapi.SubmitCredentialRequest
-	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	s.respondMCPCredential(w, r, workspaceID, name, id, func(ctx context.Context, scope credentialScope, id uuid.UUID) (gatewayapi.Credential, *apiutil.APIError) {
-		claims, apiErr := externalWorkspaceClaims(ctx)
-		if apiErr != nil {
-			return gatewayapi.Credential{}, apiErr
-		}
-		return s.submitCredential(ctx, scope, id, claims.UserID, req.Envelope)
-	})
-}
-
-func (s *Service) cancelMCPCredential(w http.ResponseWriter, r *http.Request, workspaceID *string, name string, id uuid.UUID) {
-	s.respondMCPCredential(w, r, workspaceID, name, id, func(ctx context.Context, scope credentialScope, id uuid.UUID) (gatewayapi.Credential, *apiutil.APIError) {
-		claims, apiErr := externalWorkspaceClaims(ctx)
-		if apiErr != nil {
-			return gatewayapi.Credential{}, apiErr
-		}
-		op, err := s.db.queries.GatewayGetCredential(ctx, id)
-		if err != nil {
-			return gatewayapi.Credential{}, apiutil.RequestFailed(err)
-		}
-		if op.ActorID != claims.UserID {
-			op.ActorID = claims.UserID
-			allowed, err := s.mcpCredentialAuthorized(ctx, op)
-			if err != nil {
-				return gatewayapi.Credential{}, apiutil.RequestFailed(err)
-			}
-			if !allowed {
-				return gatewayapi.Credential{}, resourceForbidden(errors.New("credential belongs to another user"))
-			}
-		}
-		return s.cancelCredential(ctx, scope, id)
-	})
-}
-
-// respondMCPCredential serves one credential of the selected scope. An empty
-// name addresses the first credential of a new connection.
-func (s *Service) respondMCPCredential(w http.ResponseWriter, r *http.Request, workspaceID *string, name string, id uuid.UUID, act func(context.Context, credentialScope, uuid.UUID) (gatewayapi.Credential, *apiutil.APIError)) {
+// mcpCredential serves one credential of the selected scope. An empty name
+// addresses the first credential of a new connection.
+func (s *Service) mcpCredential(w http.ResponseWriter, r *http.Request, workspaceID *string, name string, id uuid.UUID) {
+	ctx := r.Context()
 	operation := authorization.OperationCreateMCPConnection
 	if name != "" {
 		operation = authorization.OperationReauthenticateMCPConnection
 	}
-	a, apiErr := s.mcpAccess(r.Context(), ptr.Deref(workspaceID, ""), name, operation)
-	if apiErr == nil && a.installationID == "" {
-		apiErr = errMCPHosted
-	}
+	a, scope, apiErr := s.mcpCredentialAccess(ctx, workspaceID, name, operation)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	scope, err := a.credentialScope(custody.KindMCPConnection)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-		return
-	}
-	op, err := s.db.queries.GatewayGetCredential(r.Context(), id)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-		return
-	}
+	op, apiErr := s.scopedCredential(ctx, scope, id)
 	addressed := op.Purpose == gatewaydb.CredentialPurposeCreate && name == "" ||
 		op.Purpose == gatewaydb.CredentialPurposeReplace && op.ResourceName == name
-	if err != nil || !scope.holds(op) || !addressed {
-		apiutil.WriteError(w, r, credentialNotFound(id))
-		return
+	if apiErr == nil && !addressed {
+		apiErr = credentialNotFound(id)
 	}
-	credential, apiErr := act(r.Context(), scope, id)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	code := http.StatusOK
-	if r.Method != http.MethodGet {
-		code = http.StatusAccepted
+	if r.Method == http.MethodPost && op.ActorID != a.userID {
+		// Canceling another person's value needs the right to save it.
+		author := op
+		author.ActorID = a.userID
+		allowed, err := s.mcpCredentialAuthorized(ctx, author)
+		if err != nil {
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+			return
+		}
+		if !allowed {
+			apiutil.WriteError(w, r, resourceForbidden(errors.New("credential belongs to another user")))
+			return
+		}
 	}
-	apiutil.WriteJSON(w, code, credential)
+	s.serveCredential(w, r, scope, op, a.userID)
 }
 
-// mcpCredentialAuthorized checks the author again, since a value can wait for
+// mcpCredentialAuthorized checks op's author again, since a value can wait for
 // its cluster long after they lost access.
 func (s *Service) mcpCredentialAuthorized(ctx context.Context, op gatewaydb.CredentialOperation) (bool, error) {
-	if op.WorkspaceID.Valid {
-		workspace, err := s.credentialWorkspace(ctx, op)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if workspace.DeletedAt.Valid || workspace.InstallationID.Bytes != op.InstallationID {
-			return false, nil
-		}
-	}
-	effective, err := authorization.New(s.db.queries).Resolve(ctx, authorization.Subject{
-		UserID:         op.ActorID,
-		OrganizationID: op.OrganizationID,
-	})
-	if err != nil {
+	a, live, err := s.credentialAuthor(ctx, op)
+	if err != nil || !live {
 		return false, err
 	}
-	scope := authorization.Scope{
-		OrganizationID: op.OrganizationID,
-		WorkspaceID:    op.WorkspaceID.String,
-	}
-	mayCreate := effective.Allows(scope, authorization.OperationCreateMCPConnection)
+	mayCreate := a.allows(authorization.OperationCreateMCPConnection)
 	if op.Purpose == gatewaydb.CredentialPurposeCreate {
 		return mayCreate, nil
 	}
-	if effective.Allows(scope, authorization.OperationReauthenticateMCPConnection) {
+	if a.allows(authorization.OperationReauthenticateMCPConnection) {
 		return true, nil
 	}
 	if !mayCreate {
 		return false, nil
 	}
-	rows, err := s.mcpCredentials(ctx, mcpOperationAccess(op))
+	rows, err := s.mcpCredentials(ctx, a)
 	if err != nil {
 		return false, err
 	}
@@ -435,7 +354,7 @@ func (s *Service) reserveMCPConnection(ctx context.Context, op gatewaydb.Credent
 	if err != nil {
 		return "", err
 	}
-	staged, err := target.stage(ctx, &pb.MCPConnectionWrite{Change: configurationChange(a, row), SpecJson: data})
+	staged, err := target.Stage(ctx, &pb.MCPConnectionWrite{Change: configurationChange(a, row), SpecJson: data})
 	return s.recordStage(ctx, row, staged, err)
 }
 
@@ -480,22 +399,6 @@ func (s *Service) settledMCPCredential(ctx context.Context, tx pgx.Tx, op gatewa
 		return fmt.Errorf("record MCP credential: %w", err)
 	}
 	return nil
-}
-
-func (s *Service) credentialUnresolved(ctx context.Context, id uuid.UUID) (bool, error) {
-	op, err := s.db.queries.GatewayGetCredential(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read credential: %w", err)
-	}
-	switch op.State {
-	case gatewaydb.CredentialStateReserved, gatewaydb.CredentialStateQueued,
-		gatewaydb.CredentialStateAccepted, gatewaydb.CredentialStateClosing:
-		return true, nil
-	}
-	return false, nil
 }
 
 // withdrawMCPCredential stops the use of a connection's credentials and has the

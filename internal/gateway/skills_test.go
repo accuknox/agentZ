@@ -33,6 +33,7 @@ type skillUploadCase struct {
 	wantField  string
 }
 
+// TestReadSkillUploadDiagnostics maps each upload problem to its code and field.
 func TestReadSkillUploadDiagnostics(t *testing.T) {
 	t.Parallel()
 
@@ -152,6 +153,7 @@ func (q *skillDeleteQueries) ReserveConfiguration(_ context.Context, arg gateway
 	return change, nil
 }
 
+// TestSkillDeleteRequiresDetachment refuses the whole delete while any skill is in use.
 func TestSkillDeleteRequiresDetachment(t *testing.T) {
 	paths := []string{"/api/skill/used", "/api/skill"}
 	for _, path := range paths {

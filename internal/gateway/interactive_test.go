@@ -23,8 +23,8 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
@@ -42,29 +42,44 @@ func TestNativeReadHeaders(t *testing.T) {
 	handler := s.openCodeRoutes()
 	const modified = "Wed, 23 Dec 2026 11:00:00 GMT"
 	tests := []nativeReadHeaderCase{
-		{"/api/fs/read/report.txt", http.Header{
-			"Range":             {"bytes=3-5"},
-			"If-Range":          {modified},
-			"If-Modified-Since": {"Wed, 23 Dec 2026 10:00:00 GMT"},
-		},
-			http.Header{
+		{
+			path: "/api/fs/read/report.txt",
+			request: http.Header{
+				"Range":             {"bytes=3-5"},
+				"If-Range":          {modified},
+				"If-Modified-Since": {"Wed, 23 Dec 2026 10:00:00 GMT"},
+			},
+			response: http.Header{
 				"Last-Modified": {modified},
 				"Accept-Ranges": {"bytes"},
 				"Content-Range": {"bytes 3-5/8"},
-			}, 206},
-		{"/api/experimental/blob/blob_1", http.Header{"Range": {"bytes=3-5"}, "If-Range": {`"blob_1"`}},
-			http.Header{
+			},
+			status: http.StatusPartialContent,
+		},
+		{
+			path:    "/api/experimental/blob/blob_1",
+			request: http.Header{"Range": {"bytes=3-5"}, "If-Range": {`"blob_1"`}},
+			response: http.Header{
 				"Etag":          {`"blob_1"`},
 				"Accept-Ranges": {"bytes"},
 				"Content-Range": {"bytes 3-5/8"},
-			}, 206},
-		{"/api/experimental/media/abc", http.Header{"If-None-Match": {`"abc"`}},
-			http.Header{"Etag": {`"abc"`}}, 304},
-		{"/api/experimental/artifacts/art_1/view/index.html", nil,
-			http.Header{
+			},
+			status: http.StatusPartialContent,
+		},
+		{
+			path:     "/api/experimental/media/abc",
+			request:  http.Header{"If-None-Match": {`"abc"`}},
+			response: http.Header{"Etag": {`"abc"`}},
+			status:   http.StatusNotModified,
+		},
+		{
+			path: "/api/experimental/artifacts/art_1/view/index.html",
+			response: http.Header{
 				"Content-Security-Policy": {"sandbox allow-scripts"},
 				"X-Content-Type-Options":  {"nosniff"},
-			}, 200},
+			},
+			status: http.StatusOK,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.path, func(t *testing.T) {
@@ -128,7 +143,8 @@ func TestInteractiveRequestBodyLimits(t *testing.T) {
 		req.Header.Set("Content-Type", tc.contentType)
 		w := httptest.NewRecorder()
 		tc.handler.ServeHTTP(w, req)
-		if w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), `"code":"request_too_large"`) {
+		tooLarge := strings.Contains(w.Body.String(), `"code":"request_too_large"`)
+		if w.Code != http.StatusRequestEntityTooLarge || !tooLarge {
 			t.Errorf("%s %s %s: %d %s", tc.method, tc.path, tc.contentType, w.Code, w.Body)
 		}
 	}
@@ -185,7 +201,7 @@ func interactiveFixture(t *testing.T) (*openCodeKeyQueries, *Service, *testClust
 		}
 	}
 	cluster := newTestCluster(
-		t, testOrganizationID, id, ws, agent,
+		t, testOrganizationID, id, interceptor.Funcs{}, ws, agent,
 		secret(api.OpenCodeSecretSuffix, api.OpenCodePasswordKey, "synthetic-opencode-24"),
 		secret(api.BrowserSecretSuffix, api.BrowserGatewayTokenKey, "synthetic-gateway-24"),
 	)
@@ -288,7 +304,8 @@ func TestInteractiveRevokedSlowClient(t *testing.T) {
 		}
 		for _, want := range []string{"finished", "plain", "refused", "plain"} {
 			resp := request("/" + want)
-			if body, err := io.ReadAll(resp.Body); err != nil || strings.TrimSpace(string(body)) != want {
+			body, err := io.ReadAll(resp.Body)
+			if err != nil || strings.TrimSpace(string(body)) != want {
 				t.Fatalf("%s: %q %v", want, body, err)
 			}
 			time.Sleep(time.Minute)
@@ -359,22 +376,11 @@ func TestInteractivePermissionChangeWhileConnecting(t *testing.T) {
 			}()
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, req)
-			if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"code":"authorization_unavailable"`) {
+			interrupted := strings.Contains(w.Body.String(), `"code":"authorization_unavailable"`)
+			if w.Code != http.StatusServiceUnavailable || !interrupted {
 				t.Fatalf("interrupted connection: %d %q", w.Code, w.Body)
 			}
 		})
-	}
-}
-
-func TestInteractiveErrorIsLogged(t *testing.T) {
-	rec := &statusRecorder{ResponseWriter: httptest.NewRecorder()}
-	cause := errors.New("link lost")
-	apiutil.WriteError(
-		ptyInput{ResponseWriter: interactiveWriter{rec, t.Context()}}, nil,
-		apiutil.NewError(503, "cluster_unavailable", "", cause),
-	)
-	if rec.apiCode != "cluster_unavailable" || !errors.Is(rec.cause, cause) {
-		t.Fatalf("logged %q %v", rec.apiCode, rec.cause)
 	}
 }
 

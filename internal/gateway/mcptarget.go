@@ -38,32 +38,10 @@ const (
 	mcpSteadyStatusRefresh = 30 * time.Second
 )
 
-type mcpTarget struct {
-	list    func(context.Context, *pb.ListMCPConnectionsRequest) (*pb.MCPConnectionPage, error)
-	stage   func(context.Context, *pb.MCPConnectionWrite) (*pb.MCPConnectionRecord, error)
-	save    func(context.Context, *pb.MCPConnectionWrite) (*pb.MCPConnectionRecord, error)
-	resolve func(context.Context, *pb.ConfigurationChange) (*pb.MCPConnectionRecord, error)
-	remove  func(context.Context, *pb.ConfigurationChange) (*pb.MCPConnectionDeletion, error)
-}
-
-func (s *Service) mcpTarget(a resourceAccess) (mcpTarget, error) {
-	if a.installationID == "" {
-		target := configuration.Target{Reader: s.kube.authorityReader(), Writer: s.kube.client}
-		local := runtime.HostedMCPConnections(target, a.namespace, a.owner)
-		return mcpTarget{local.List, local.Stage, local.Save, local.Resolve, local.Delete}, nil
-	}
-	conn, err := s.clusterConn(a.installationID)
-	if err != nil {
-		return mcpTarget{}, err
-	}
-	remote := pb.NewMCPConnectionsClient(conn)
-	return mcpTarget{
-		list:    remoteCall(remote.List),
-		stage:   remoteCall(remote.Stage),
-		save:    remoteCall(remote.Save),
-		resolve: remoteCall(remote.Resolve),
-		remove:  remoteCall(remote.Delete),
-	}, nil
+func (s *Service) mcpTarget(a resourceAccess) (pb.MCPConnectionsClient, error) {
+	return runtimeClient(s, a, &pb.MCPConnections_ServiceDesc, pb.NewMCPConnectionsClient, func(target configuration.Target) any {
+		return runtime.HostedMCPConnections(target, a.namespace, a.owner)
+	})
 }
 
 func (s *Service) mcpAccess(ctx context.Context, workspaceID, name string, operation authorization.Operation) (resourceAccess, *apiutil.APIError) {
@@ -79,9 +57,10 @@ func (s *Service) requireMCPCreator(ctx context.Context, a resourceAccess, name 
 	}
 	var creator string
 	i := slices.IndexFunc(rows, func(row gatewaydb.GatewayListCredentialsRow) bool { return row.ResourceName == name })
-	if i >= 0 {
+	switch {
+	case i >= 0:
 		creator = rows[i].CreatedBy
-	} else {
+	default:
 		conn, _, err := s.readMCPConnection(ctx, a, name)
 		if err != nil {
 			return configurationError(err)
@@ -96,7 +75,8 @@ func (s *Service) requireMCPCreator(ctx context.Context, a resourceAccess, name 
 
 func decodeMCPConnection(item *pb.MCPConnectionRecord, namespace string) (agentzv1alpha1.MCPConnection, error) {
 	var conn agentzv1alpha1.MCPConnection
-	if err := decodeConfiguration(item, namespace, &conn.ObjectMeta, &conn.Spec, &conn.Status); err != nil {
+	err := decodeConfiguration(item, namespace, &conn.ObjectMeta, &conn.Spec, &conn.Status)
+	if err != nil {
 		return conn, err
 	}
 	for _, name := range item.Tools {
@@ -108,32 +88,29 @@ func decodeMCPConnection(item *pb.MCPConnectionRecord, namespace string) (agentz
 // readMCPConnection returns a live connection with its tools and the sandboxes
 // of its own scope that use it.
 func (s *Service) readMCPConnection(ctx context.Context, a resourceAccess, name string) (agentzv1alpha1.MCPConnection, []string, error) {
-	var found *pb.MCPConnectionRecord
 	target, err := s.mcpTarget(a)
 	if err != nil {
 		return agentzv1alpha1.MCPConnection{}, nil, err
 	}
 	req := &pb.ListMCPConnectionsRequest{Scope: a.configurationScope(), Name: name}
-	for {
-		page, err := target.list(ctx, req)
-		if err != nil {
-			return agentzv1alpha1.MCPConnection{}, nil, err
-		}
-		if len(page.Items) != 1 || page.Items[0].Name != name {
-			return agentzv1alpha1.MCPConnection{}, nil, status.Error(codes.NotFound, "MCP connection not found")
-		}
-		switch {
-		case found == nil:
-			found = page.Items[0]
-		case found.Uid != page.Items[0].Uid:
+	parts, err := listAll(func(token string) (*pb.MCPConnectionPage, error) {
+		req.PageToken = token
+		return target.List(ctx, req)
+	})
+	if err != nil {
+		return agentzv1alpha1.MCPConnection{}, nil, err
+	}
+	// Each page repeats the connection with more of its tools.
+	missing := len(parts) == 0 || slices.ContainsFunc(parts, func(part *pb.MCPConnectionRecord) bool { return part.Name != name })
+	if missing {
+		return agentzv1alpha1.MCPConnection{}, nil, status.Error(codes.NotFound, "MCP connection not found")
+	}
+	found := parts[0]
+	for _, part := range parts[1:] {
+		if part.Uid != found.Uid {
 			return agentzv1alpha1.MCPConnection{}, nil, status.Error(codes.Aborted, "MCP connection was replaced")
-		default:
-			found.Tools = append(found.Tools, page.Items[0].Tools...)
 		}
-		if page.NextPageToken == "" {
-			break
-		}
-		req.PageToken = page.NextPageToken
+		found.Tools = append(found.Tools, part.Tools...)
 	}
 	conn, err := decodeMCPConnection(found, a.namespace)
 	return conn, found.Sandboxes, err
@@ -148,42 +125,30 @@ func (s *Service) listWorkerMCPConnections(ctx context.Context, a resourceAccess
 		return nil, err
 	}
 	req := &pb.ListMCPConnectionsRequest{Scope: a.configurationScope()}
-	var records []*pb.MCPConnectionRecord
-	for {
-		page, err := target.list(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		records = append(records, page.Items...)
-		if page.NextPageToken == "" {
-			break
-		}
-		req.PageToken = page.NextPageToken
+	records, err := listAll(func(token string) (*pb.MCPConnectionPage, error) {
+		req.PageToken = token
+		return target.List(ctx, req)
+	})
+	if err != nil {
+		return nil, err
 	}
 	rows, err := s.mcpCredentials(ctx, a)
 	if err != nil {
 		return nil, err
 	}
 	pending := pendingCredentials(rows)
-
 	included := func(name string) bool {
 		_, ok := selected[name]
 		return selected == nil || ok
 	}
-	conns := make([]agentzv1alpha1.MCPConnection, 0, len(records))
-	toolCounts := make([]int64, 0, len(records))
+	records = slices.DeleteFunc(records, func(record *pb.MCPConnectionRecord) bool { return !included(record.Name) })
+	conns := make([]agentzv1alpha1.MCPConnection, len(records))
 	users := make([]string, 0, 2*(len(records)+len(pending)))
-	for _, record := range records {
-		if !included(record.Name) {
-			continue
-		}
-		conn, err := decodeMCPConnection(record, a.namespace)
-		if err != nil {
+	for i, record := range records {
+		if conns[i], err = decodeMCPConnection(record, a.namespace); err != nil {
 			return nil, err
 		}
-		conns = append(conns, conn)
-		toolCounts = append(toolCounts, record.ToolCount)
-		users = append(users, conn.Spec.CreatedByUserID, conn.Spec.LastModifiedByUserID)
+		users = append(users, conns[i].Spec.CreatedByUserID, conns[i].Spec.LastModifiedByUserID)
 	}
 	for _, row := range pending {
 		users = append(users, row.CreatedBy, row.ActorID)
@@ -192,7 +157,6 @@ func (s *Service) listWorkerMCPConnections(ctx context.Context, a resourceAccess
 	if err != nil {
 		return nil, err
 	}
-
 	items := make([]gatewayapi.MCPConnectionSummary, 0, len(conns)+len(pending))
 	observe := gatewaydb.ObserveConfigurationsParams{
 		OrganizationID: a.organizationID,
@@ -202,7 +166,7 @@ func (s *Service) listWorkerMCPConnections(ctx context.Context, a resourceAccess
 	}
 	for i, conn := range conns {
 		item := s.mcpConnectionSummary(a, conn, actors)
-		item.ToolCount = toolCounts[i]
+		item.ToolCount = records[i].ToolCount
 		resourceID := conn.Annotations[configuration.ResourceID]
 		if row, ok := pending[resourceID]; ok {
 			item.Credential = new(mcpCredentialView(row))
@@ -314,7 +278,7 @@ func (s *Service) saveMCPConnection(ctx context.Context, a resourceAccess, name 
 		write.CredentialRevision = id.String()
 	}
 	if a.installationID != "" {
-		_, err := target.list(ctx, &pb.ListMCPConnectionsRequest{Scope: a.configurationScope(), Name: name})
+		_, err := target.List(ctx, &pb.ListMCPConnectionsRequest{Scope: a.configurationScope(), Name: name})
 		if err != nil {
 			return zero, configurationError(err)
 		}
@@ -335,22 +299,23 @@ func (s *Service) saveMCPConnection(ctx context.Context, a resourceAccess, name 
 		return zero, apiErr
 	}
 	row, item, apiErr := submitConfiguration(ctx, s, a, row, fresh || repeatable, configurationWriter[*pb.MCPConnectionRecord]{
-		stage: withChange(write, &write.Change, target.stage),
+		stage: withChange(write, &write.Change, target.Stage),
 		save: func(ctx context.Context, change *pb.ConfigurationChange) (*pb.MCPConnectionRecord, error) {
 			write.Change = change
 			if credential == nil {
-				return target.save(ctx, write)
+				return target.Save(ctx, write)
 			}
 			var item *pb.MCPConnectionRecord
 			err := s.putMCPCredential(ctx, a, *credential)
 			if err == nil {
-				item, err = target.save(ctx, write)
+				item, err = target.Save(ctx, write)
 			}
 			if err == nil || configurationError(err).Status >= http.StatusInternalServerError {
 				return item, err
 			}
 			item, closed := s.resolveMCPConnection(ctx, a, target, change)
-			if closed == nil || configurationError(closed).Status >= http.StatusInternalServerError {
+			refused := closed != nil && configurationError(closed).Status < http.StatusInternalServerError
+			if !refused {
 				return item, closed
 			}
 			return nil, err
@@ -416,9 +381,10 @@ func sameMCPCredential(a, b []byte) (bool, error) {
 // resolveMCPConnection has the target decide an uncertain save. When that closes
 // a Hosted save, it removes the credential before it reports the refusal. A
 // failed removal leaves the save undecided, so the repair job tries again.
-func (s *Service) resolveMCPConnection(ctx context.Context, a resourceAccess, target mcpTarget, change *pb.ConfigurationChange) (*pb.MCPConnectionRecord, error) {
-	item, err := target.resolve(ctx, change)
-	if err == nil || a.installationID != "" || configurationError(err).Status >= http.StatusInternalServerError {
+func (s *Service) resolveMCPConnection(ctx context.Context, a resourceAccess, target pb.MCPConnectionsClient, change *pb.ConfigurationChange) (*pb.MCPConnectionRecord, error) {
+	item, err := target.Resolve(ctx, change)
+	nothingToRemove := err == nil || a.installationID != ""
+	if nothingToRemove || configurationError(err).Status >= http.StatusInternalServerError {
 		return item, err
 	}
 	id, parseErr := uuid.Parse(change.OperationId)
@@ -482,7 +448,7 @@ func (s *Service) removeMCPConnection(ctx context.Context, a resourceAccess, row
 	if err != nil {
 		return configurationError(err)
 	}
-	deletion, err := target.remove(ctx, configurationChange(a, row))
+	deletion, err := target.Delete(ctx, configurationChange(a, row))
 	if err != nil {
 		return s.failedConfiguration(ctx, row, err)
 	}
@@ -493,13 +459,13 @@ func (s *Service) removeMCPConnection(ctx context.Context, a resourceAccess, row
 }
 
 // awaitMCPRemoval gives a normal cleanup a moment to finish, because the name
-// stays reserved until it does. The repair job finishes a slower one.
+// stays reserved until it does. The repair job finishes a slower one. The wait
+// bounds the retries, not an attempt, which would fail mid-call otherwise.
 func (s *Service) awaitMCPRemoval(ctx context.Context, a resourceAccess, row gatewaydb.ConfigurationChange) *apiutil.APIError {
-	ctx, cancel := context.WithTimeout(ctx, mcpRemovalWait)
-	defer cancel()
+	deadline := time.Now().Add(mcpRemovalWait)
 	for {
 		apiErr := s.removeMCPConnection(ctx, a, row)
-		if apiErr == nil || apiErr.Status != http.StatusServiceUnavailable {
+		if apiErr == nil || apiErr.Status != http.StatusServiceUnavailable || time.Now().After(deadline) {
 			return apiErr
 		}
 		select {

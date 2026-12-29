@@ -7,8 +7,10 @@ import { Info } from "lucide-react"
 import { LoadingButton } from "@/components/interior/loading-button"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import { RelativeDateTime } from "@/components/ui/table"
 import { DisabledReason } from "@/components/ui/tooltip"
 import type { ClusterFeature } from "@/lib/gateway/client"
+import { cn } from "@/lib/utils"
 
 /** Names of the runtime services that actions in the UI depend on. */
 export type Feature =
@@ -112,6 +114,42 @@ export function UnsupportedReason({
   feature: Feature
 }) {
   return useUnsupported(feature) ?? children
+}
+
+/** Lists what a cluster last confirmed while its live configuration cannot be read. */
+export function ConfirmedSummaries({
+  children,
+  className,
+  feature,
+  note,
+  reason,
+  summaries,
+}: {
+  /** Shown below the list, such as its pagination. */
+  children?: ReactNode
+  className?: string
+  feature: Feature
+  note: string
+  reason: ReactNode
+  summaries: { name: string; confirmed_at: string; state?: ReactNode }[]
+}) {
+  return (
+    <section className={cn("flex flex-col gap-4", className)}>
+      <p className="text-sm text-muted-foreground" role="status">
+        <UnsupportedReason feature={feature}>{reason}</UnsupportedReason> {note}
+      </p>
+      <ul className="divide-y">
+        {summaries.map((item) => (
+          <li key={item.name} className="flex items-center gap-4 py-3 text-sm">
+            <span className="min-w-0 flex-1 truncate font-medium">{item.name}</span>
+            {item.state}
+            <RelativeDateTime value={item.confirmed_at} />
+          </li>
+        ))}
+      </ul>
+      {children}
+    </section>
+  )
 }
 
 export function FeaturesNotice({

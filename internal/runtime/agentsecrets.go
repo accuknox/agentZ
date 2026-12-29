@@ -207,7 +207,8 @@ func (a *agentSecrets) activate(ctx context.Context, d custody.Descriptor, usabl
 		if err != nil || secret.Spec.Revision == revision {
 			return err
 		}
-		if secret.Spec.Revision != expectedRevision(d) || secret.Annotations[configuration.Decision] == closedDecision(d) {
+		closed := secret.Annotations[configuration.Decision] == closedDecision(d)
+		if closed || secret.Spec.Revision != expectedRevision(d) {
 			return errConflict
 		}
 		if err := usable(); err != nil {
@@ -327,7 +328,8 @@ func (a *agentSecrets) bound(ctx context.Context, d custody.Descriptor) (*agentz
 func (a *agentSecrets) agent(ctx context.Context, namespace, name string, uid types.UID) (*agentzv1alpha1.Agent, error) {
 	agent := &agentzv1alpha1.Agent{}
 	err := a.reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, agent)
-	if apierrors.IsNotFound(err) || err == nil && (agent.UID != uid || !agent.DeletionTimestamp.IsZero()) {
+	replaced := err == nil && (agent.UID != uid || !agent.DeletionTimestamp.IsZero())
+	if apierrors.IsNotFound(err) || replaced {
 		return nil, errResourceGone
 	}
 	return agent, err

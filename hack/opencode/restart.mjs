@@ -236,7 +236,6 @@ try {
     await wait(() => calls.some((c) => c.boot === 3))
     assert.deepEqual(calls.at(-1).names.sort(), local.sort())
     // Exercise the upstream credential response only in the disposable home.
-
     const markerKey = crypto.randomUUID()
     const create = await request("credential", {
       integrationID: "lab",

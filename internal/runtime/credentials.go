@@ -15,7 +15,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/custody"
-	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/runtime/runtimepb"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -23,6 +22,7 @@ import (
 // refusal is a final answer that only a person can change.
 type refusal runtimepb.CredentialRefusal
 
+// Error names the refusal.
 func (r refusal) Error() string { return runtimepb.CredentialRefusal(r).String() }
 
 const (
@@ -57,12 +57,8 @@ type credentialServer struct {
 	kinds  map[custody.Kind]credentialKind
 }
 
-func newCredentialServer(cfg Config) *credentialServer {
+func newCredentialServer(cfg Config, target scopedTarget) *credentialServer {
 	keys := custody.NewKeyring(cfg.OpenBao)
-	target := scopedTarget{
-		Target:       configuration.Target{Reader: cfg.APIReader, Writer: cfg.Client},
-		destinations: cfg.Destinations,
-	}
 	return &credentialServer{
 		client: cfg.Client,
 		reader: cfg.APIReader,
@@ -253,7 +249,8 @@ func (c *credentialServer) resolve(ctx context.Context, raw []byte) (custody.Des
 		return d, nil, "", err
 	}
 	identity := installation.Spec.Identity
-	if d.Organization != identity.OrganizationID || d.Installation.String() != identity.InstallationID {
+	foreign := d.Organization != identity.OrganizationID || d.Installation.String() != identity.InstallationID
+	if foreign {
 		return d, nil, "", status.Error(codes.PermissionDenied, "the credential belongs to another installation")
 	}
 	kind, ok := c.kinds[d.Kind]

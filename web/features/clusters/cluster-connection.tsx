@@ -33,15 +33,11 @@ export function ClusterConnection({ cluster }: { cluster: Cluster }) {
     readinessStatus = readiness.state === "ready" ? "succeeded" : "failed"
   }
   const warnings = new Set<string>()
-  if (
-    enrollment?.state === "active" &&
-    availability.message &&
-    (availability.code === "offline" ||
-      availability.code === "incompatible" ||
-      (availability.code === "not_ready" && !failures.length))
-  ) {
-    warnings.add(availability.message)
-  }
+  const { code, message } = availability
+  // Failed checks explain a cluster that is not ready more precisely.
+  const unexplained =
+    code === "offline" || code === "incompatible" || (code === "not_ready" && !failures.length)
+  if (enrollment?.state === "active" && message && unexplained) warnings.add(message)
   if (connection.guidance) warnings.add(connection.guidance)
   for (const check of failures) warnings.add(check.message)
   for (const feature of features) {

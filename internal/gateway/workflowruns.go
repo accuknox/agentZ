@@ -186,8 +186,7 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 		return
 	}
 	timeoutSeconds := ptr.Deref(timeout, defaultRunTimeoutSeconds)
-	auth, _ := requestAuthState(r.Context())
-	if auth.installationID != "" {
+	if access, placed := placedAccess(r.Context()); placed {
 		req := &pb.StartRunRequest{
 			WorkflowName:    workflowName,
 			RequestKey:      cmp.Or(key, rand.Text()),
@@ -195,7 +194,7 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 			TimeoutSeconds:  timeoutSeconds,
 			WebhookApiKeyId: apiKeyID,
 		}
-		s.startPlacedDirectRun(w, r, auth.placedAccess(), agentName, req, key != "", conversation)
+		s.startPlacedDirectRun(w, r, access, agentName, req, key != "", conversation)
 		return
 	}
 	if key != "" {
@@ -281,8 +280,8 @@ func (s *Service) ListWorkflowWebhookTriggers(w http.ResponseWriter, r *http.Req
 	}
 
 	workflowName := ptr.Deref(params.WorkflowName, "")
-	if auth, _ := requestAuthState(r.Context()); auth.installationID != "" {
-		items, err := s.placedWebhookTriggers(r.Context(), auth.placedAccess(), agentName, workflowName)
+	if access, placed := placedAccess(r.Context()); placed {
+		items, err := s.placedWebhookTriggers(r.Context(), access, agentName, workflowName)
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
@@ -328,8 +327,8 @@ func (s *Service) ListWorkflowRuns(w http.ResponseWriter, r *http.Request, agent
 		return
 	}
 
-	if auth, _ := requestAuthState(r.Context()); auth.installationID != "" {
-		s.writePlacedRuns(w, r, auth.placedAccess(), agentName, workflowName, params, limit, offset)
+	if access, placed := placedAccess(r.Context()); placed {
+		s.writePlacedRuns(w, r, access, agentName, workflowName, params, limit, offset)
 		return
 	}
 	destinations, err := s.workflowDestinations(r.Context(), agentName)
@@ -375,8 +374,8 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agen
 			return nil, apiErr
 		}
 		runNames := ptr.Deref(req.RunNames, nil)
-		if auth, _ := requestAuthState(r.Context()); auth.installationID != "" {
-			return s.watchPlacedRuns(auth.placedAccess(), agentName, workflowName, runNames), nil
+		if access, placed := placedAccess(r.Context()); placed {
+			return s.watchPlacedRuns(access, agentName, workflowName, runNames), nil
 		}
 		// Watch before listing so no change slips in between.
 		watched := s.kube.resolver.runs.watch(r.Context(), ns, func(run *agentzv1alpha1.WorkflowRun) bool {
@@ -466,8 +465,8 @@ func (s *Service) watchedWorkflowRuns(ctx context.Context, ns, agentName, workfl
 
 // GetWorkflowRun handles GET /api/workflow/{agentName}/{workflowName}/run/{runName}.
 func (s *Service) GetWorkflowRun(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
-	if auth, _ := requestAuthState(r.Context()); auth.installationID != "" {
-		run, apiErr := s.readPlacedRun(r.Context(), auth.placedAccess(), agentName, workflowName, runName, false)
+	if access, placed := placedAccess(r.Context()); placed {
+		run, apiErr := s.readPlacedRun(r.Context(), access, agentName, workflowName, runName, false)
 		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
@@ -502,8 +501,8 @@ func (s *Service) GetWorkflowRun(w http.ResponseWriter, r *http.Request, agentNa
 
 // GetWorkflowRunDefinition handles GET /api/workflow/{agentName}/{workflowName}/run/{runName}/definition.
 func (s *Service) GetWorkflowRunDefinition(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
-	if auth, _ := requestAuthState(r.Context()); auth.installationID != "" {
-		definition, apiErr := s.placedRunDefinition(r.Context(), auth.placedAccess(), agentName, workflowName, runName)
+	if access, placed := placedAccess(r.Context()); placed {
+		definition, apiErr := s.placedRunDefinition(r.Context(), access, agentName, workflowName, runName)
 		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
@@ -552,15 +551,8 @@ func (s *Service) resolveCanceledBy(ctx context.Context, details []gatewayapi.Wo
 
 // DeleteWorkflowRun handles DELETE /api/workflow/{agentName}/{workflowName}/run/{runName}.
 func (s *Service) DeleteWorkflowRun(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
-	if auth, _ := requestAuthState(r.Context()); auth.installationID != "" {
-		access := auth.placedAccess()
-		run, apiErr := s.readPlacedRun(r.Context(), access, agentName, workflowName, runName, false)
-		if apiErr != nil {
-			apiutil.WriteError(w, r, apiErr)
-			return
-		}
-		complete, apiErr := s.stopPlacedRun(r.Context(), access, run, nil)
-		writeStopped(w, r, complete, apiErr)
+	if onCustomerCluster(r.Context()) {
+		s.stopPlacedRunRequest(w, r, agentName, workflowName, runName, nil)
 		return
 	}
 	ns, err := tenantNamespace(r.Context())
@@ -590,14 +582,7 @@ func (s *Service) CancelWorkflowRun(w http.ResponseWriter, r *http.Request, agen
 		userID = auth.actorID
 	}
 	if auth.installationID != "" {
-		access := auth.placedAccess()
-		run, apiErr := s.readPlacedRun(r.Context(), access, agentName, workflowName, runName, false)
-		if apiErr != nil {
-			apiutil.WriteError(w, r, apiErr)
-			return
-		}
-		complete, apiErr := s.stopPlacedRun(r.Context(), access, run, &userID)
-		writeStopped(w, r, complete, apiErr)
+		s.stopPlacedRunRequest(w, r, agentName, workflowName, runName, &userID)
 		return
 	}
 	ns, err := tenantNamespace(r.Context())
@@ -629,6 +614,19 @@ func (s *Service) CancelWorkflowRun(w http.ResponseWriter, r *http.Request, agen
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// stopPlacedRunRequest deletes a run on a customer cluster, or cancels it
+// when canceledBy is set.
+func (s *Service) stopPlacedRunRequest(w http.ResponseWriter, r *http.Request, agentName, workflowName, runName string, canceledBy *string) {
+	access, _ := placedAccess(r.Context())
+	run, apiErr := s.readPlacedRun(r.Context(), access, agentName, workflowName, runName, false)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	complete, apiErr := s.stopPlacedRun(r.Context(), access, run, canceledBy)
+	writeStopped(w, r, complete, apiErr)
 }
 
 func (s *Service) getWorkflowRun(ctx context.Context, namespace, agent, workflowName, name string) (*agentzv1alpha1.WorkflowRun, error) {

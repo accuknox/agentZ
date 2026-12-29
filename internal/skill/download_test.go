@@ -53,7 +53,8 @@ func TestDownloadManifestOverlap(t *testing.T) {
 	}
 	dir := t.TempDir()
 	path, target := filepath.Join(dir, "manifest.json"), filepath.Join(dir, "skills")
-	if err := errors.Join(os.WriteFile(path, raw, 0o600), os.MkdirAll(filepath.Join(target, "previous"), 0o755)); err != nil {
+	err = errors.Join(os.WriteFile(path, raw, 0o600), os.MkdirAll(filepath.Join(target, "previous"), 0o755))
+	if err != nil {
 		t.Fatal(err)
 	}
 

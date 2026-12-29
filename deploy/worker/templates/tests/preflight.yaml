@@ -67,11 +67,4 @@ spec:
     - name: invitation
       secret:
         secretName: {{ .Values.controlPlane.invitationSecretName }}
-  {{- with .Values.global.controlPlane.nodeSelector }}
-  nodeSelector:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-  {{- with .Values.global.controlPlane.tolerations }}
-  tolerations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
+  {{- toYaml (pick .Values.global.controlPlane "nodeSelector" "tolerations") | nindent 2 }}

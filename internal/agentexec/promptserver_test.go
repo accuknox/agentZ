@@ -85,10 +85,11 @@ func newPromptServer(t *testing.T) *promptServer {
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	client, err := gatewayapi.NewClientWithResponses(server.URL, gatewayapi.WithRequestEditorFn(func(_ context.Context, r *http.Request) error {
+	direct := gatewayapi.WithRequestEditorFn(func(_ context.Context, r *http.Request) error {
 		r.URL.Path = strings.TrimPrefix(r.URL.Path, "/api/opencode/agent")
 		return nil
-	}))
+	})
+	client, err := gatewayapi.NewClientWithResponses(server.URL, direct)
 	if err != nil {
 		t.Fatal(err)
 	}

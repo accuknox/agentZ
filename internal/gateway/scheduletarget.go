@@ -177,14 +177,15 @@ func (s *Service) placedSchedules(ctx context.Context, a resourceAccess, agents 
 			gone = append(gone, item.row.ID)
 			continue
 		}
-		if item.live != nil {
+		switch {
+		case item.live != nil:
 			summary, err := scheduleSummary(item.live)
 			if err != nil {
 				return nil, err
 			}
 			observed.Uids = append(observed.Uids, item.row.KubernetesUid)
 			observed.Observations = append(observed.Observations, string(summary))
-		} else {
+		default:
 			item.lastObserved = &agentzv1alpha1.WorkflowSchedule{}
 			if err := json.Unmarshal(item.row.Observation, item.lastObserved); err != nil {
 				return nil, fmt.Errorf("decode summary of schedule %q: %w", item.row.Name, err)
@@ -212,28 +213,23 @@ func (s *Service) readPlacedSchedules(ctx context.Context, a resourceAccess) (ma
 	}
 	ctx, cancel := context.WithTimeout(ctx, scheduleListTimeout)
 	defer cancel()
-	schedules := map[string]*agentzv1alpha1.WorkflowSchedule{}
 	req := &pb.ListSchedulesRequest{Scope: a.configurationScope()}
-	for {
-		page, err := client.List(ctx, req)
+	items, err := listAll(func(token string) (*pb.SchedulePage, error) {
+		req.PageToken = token
+		return client.List(ctx, req)
+	})
+	if err != nil {
+		return nil, err
+	}
+	schedules := make(map[string]*agentzv1alpha1.WorkflowSchedule, len(items))
+	for _, item := range items {
+		obj, err := decodeSchedule(item)
 		if err != nil {
 			return nil, err
 		}
-		for _, item := range page.Items {
-			obj, err := decodeSchedule(item)
-			if err != nil {
-				return nil, err
-			}
-			schedules[item.Uid] = obj
-		}
-		if page.NextPageToken == "" {
-			return schedules, nil
-		}
-		if page.NextPageToken == req.PageToken {
-			return nil, status.Error(codes.Unavailable, "Schedule list did not advance")
-		}
-		req.PageToken = page.NextPageToken
+		schedules[item.Uid] = obj
 	}
+	return schedules, nil
 }
 
 // placedSchedule finds one schedule the caller can see.
@@ -248,12 +244,16 @@ func (s *Service) placedSchedule(ctx context.Context, a resourceAccess, agent, w
 	if i < 0 {
 		return placedSchedule{}, scheduleNotFound(name)
 	}
-	if delivery := schedules[i].object().Spec.Delivery; delivery != nil {
-		if err := s.authorizeWorkflowDelivery(ctx, a, agent, delivery); errors.Is(err, pgx.ErrNoRows) {
-			return placedSchedule{}, scheduleNotFound(name)
-		} else if err != nil {
-			return placedSchedule{}, apiutil.RequestFailed(err)
-		}
+	delivery := schedules[i].object().Spec.Delivery
+	if delivery == nil {
+		return schedules[i], nil
+	}
+	err = s.authorizeWorkflowDelivery(ctx, a, agent, delivery)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return placedSchedule{}, scheduleNotFound(name)
+	}
+	if err != nil {
+		return placedSchedule{}, apiutil.RequestFailed(err)
 	}
 	return schedules[i], nil
 }
@@ -304,7 +304,7 @@ type scheduleEdit struct {
 
 func (s *Service) savePlacedSchedule(ctx context.Context, a resourceAccess, edit scheduleEdit) (gatewayapi.WorkflowSchedule, *apiutil.APIError) {
 	var none gatewayapi.WorkflowSchedule
-	if apiErr := s.configurationReady(ctx, a); apiErr != nil {
+	if _, apiErr := s.readyCluster(ctx, a); apiErr != nil {
 		return none, apiErr
 	}
 	ref, apiErr := s.agentRef(ctx, a, edit.agent)
@@ -335,7 +335,7 @@ func (s *Service) savePlacedSchedule(ctx context.Context, a resourceAccess, edit
 			write.Change = change
 			return s.stageSchedule(ctx, client, write)
 		},
-		save:    withChange(write, &write.Change, remoteCall(client.Save)),
+		save:    withChange(write, &write.Change, client.Save),
 		resolve: remoteCall(client.Resolve),
 	})
 	if apiErr != nil {
@@ -356,9 +356,8 @@ func (s *Service) stageSchedule(ctx context.Context, client pb.WorkflowSchedules
 	if err != nil {
 		return nil, err
 	}
-	bound, err := s.db.queries.GatewayBindWorkflowSchedule(
-		ctx, gatewaydb.GatewayBindWorkflowScheduleParams{ID: id, KubernetesUid: item.Uid},
-	)
+	bind := gatewaydb.GatewayBindWorkflowScheduleParams{ID: id, KubernetesUid: item.Uid}
+	bound, err := s.db.queries.GatewayBindWorkflowSchedule(ctx, bind)
 	if err == nil && bound == 0 {
 		// Deletion overtook Stage. If the worker is unreachable its controller
 		// will collect the abandoned reservation.
@@ -400,7 +399,8 @@ func (s *Service) reserveSchedule(ctx context.Context, a resourceAccess, edit sc
 	}
 	err = pgx.BeginFunc(ctx, s.db.pool, func(tx pgx.Tx) error {
 		q := gatewaydb.New(tx)
-		if _, err := workflow.LockDefinitions(ctx, tx, a.namespace, edit.agent, []string{edit.workflow}); err != nil {
+		_, err := workflow.LockDefinitions(ctx, tx, a.namespace, edit.agent, []string{edit.workflow})
+		if err != nil {
 			return workflow.MapMutationError(err)
 		}
 		row, err := q.GatewayLockWorkflowScheduleName(ctx, gatewaydb.GatewayLockWorkflowScheduleNameParams{

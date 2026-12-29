@@ -45,8 +45,8 @@ func (c *Connector) dispatch(stream grpc.ServerStream, call *linkpb.Call) error 
 		return undelivered(codes.FailedPrecondition, incompatible, upgradeGuidance("this feature", true))
 	}
 	if operation.Contract != call.Contract {
-		return undelivered(codes.FailedPrecondition, incompatible,
-			upgradeGuidance(runtimepb.Label(operation.Service), operation.Contract < call.Contract))
+		guidance := upgradeGuidance(runtimepb.Label(operation.Service), operation.Contract < call.Contract)
+		return undelivered(codes.FailedPrecondition, incompatible, guidance)
 	}
 	handler := c.handlers[method]
 	if handler == nil {

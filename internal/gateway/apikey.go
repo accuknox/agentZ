@@ -22,6 +22,7 @@ import (
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	workflowdb "github.com/accuknox/agentz/internal/gateway/workflow/db"
+	"github.com/accuknox/agentz/internal/native"
 )
 
 const (
@@ -169,12 +170,10 @@ func (s *Service) apiKeyScope(ctx context.Context, key gatewaydb.GatewayGetAPIKe
 	if err != nil {
 		return apiKeyScope{}, fmt.Errorf("resolve api key scope: %w", err)
 	}
-	workspace, err := s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
-		ID:             scope.WorkspaceID,
-		OrganizationID: scope.OrganizationID,
-	})
-	if err != nil {
-		return apiKeyScope{}, fmt.Errorf("resolve api key workspace: %w", err)
+	placement := resourceAccess{organizationID: scope.OrganizationID, workspaceID: scope.WorkspaceID}
+	workspace, apiErr := s.configurationPlacement(ctx, &placement)
+	if apiErr != nil {
+		return apiKeyScope{}, fmt.Errorf("resolve api key workspace: %w", apiErr)
 	}
 	if scope.RevokedAt.Valid {
 		reason := strings.TrimSpace(scope.RevokedReason.String)
@@ -183,18 +182,12 @@ func (s *Service) apiKeyScope(ctx context.Context, key gatewaydb.GatewayGetAPIKe
 		}
 		return apiKeyScope{}, fmt.Errorf("api key scope revoked: %s", reason)
 	}
-	result := apiKeyScope{
+	return apiKeyScope{
 		GatewayGetAPIKeyScopeByKeyRow: scope,
 		TenantNamespace:               workspace.Namespace,
-	}
-	if workspace.InstallationID.Valid {
-		if workspace.DeletedAt.Valid || workspace.State != gatewaydb.WorkspaceStateReady || workspace.WorkerUid.String == "" {
-			return apiKeyScope{}, errors.New("self-hosted workspace is unavailable")
-		}
-		result.installationID = uuid.UUID(workspace.InstallationID.Bytes).String()
-		result.workspaceUID = types.UID(workspace.WorkerUid.String)
-	}
-	return result, nil
+		installationID:                placement.installationID,
+		workspaceUID:                  placement.owner.UID,
+	}, nil
 }
 
 func (s *Service) resolveAPIKeyTargets(ctx context.Context, key gatewaydb.GatewayGetAPIKeyByHashRow, targetType gatewaydb.ApiKeyTargetType) (apiKeyScope, []gatewaydb.GatewayListAPIKeyTargetsRow, error) {
@@ -344,7 +337,7 @@ type openCodeTicketResponse struct {
 
 // recordOpenCodeTicket remembers the key that requested a ticket. OpenCode clients open
 // terminals with single-use tickets, since browsers cannot set headers on WebSocket upgrades.
-func (s *Service) recordOpenCodeTicket(ctx context.Context, resp *http.Response, route *opencodeRouteMatch, auth requestAuth, agentName string) error {
+func (s *Service) recordOpenCodeTicket(ctx context.Context, resp *http.Response, route *native.Match, auth requestAuth, agentName string) error {
 	body, err := decodeOpenCodeResponse[openCodeTicketResponse](resp)
 	if err != nil {
 		return err
@@ -367,7 +360,7 @@ func (s *Service) recordOpenCodeTicket(ctx context.Context, resp *http.Response,
 // openCodeTicket returns the route and ticket of a terminal upgrade that
 // carries a ticket instead of a credential. Upgrades with a credential, like
 // the AgentZ web app's, authenticate with it as usual.
-func openCodeTicket(r *http.Request) (*opencodeRouteMatch, string, bool) {
+func openCodeTicket(r *http.Request) (*native.Match, string, bool) {
 	ticket := r.URL.Query().Get("ticket")
 	upgrade := r.Method == http.MethodGet && strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
 	credential := r.Header.Get("Authorization") != "" || strings.Contains(r.Header.Get("Sec-WebSocket-Protocol"), "agentz.bearer.")
@@ -378,7 +371,7 @@ func openCodeTicket(r *http.Request) (*opencodeRouteMatch, string, bool) {
 	if agentName := chi.URLParam(r, "agentName"); agentName != "" {
 		path = strings.TrimPrefix(path, opencodePrefix+"/"+agentName)
 	}
-	route, _ := matchOpenCodeRoute(r.Method, path)
+	route, _ := native.Resolve(r.Method, path)
 	if route == nil {
 		return nil, "", false
 	}

@@ -135,6 +135,7 @@ type stepFiles struct {
 	reader client.Reader
 }
 
+// ResolveWorkflow binds the files of a workflow run to its current incarnation.
 func (s *stepFiles) ResolveWorkflow(ctx context.Context, req *pb.WorkflowFileSource) (*pb.WorkflowFileBinding, error) {
 	_, binding, err := workflowStepParent(ctx, s.reader, req.GetAgent(), req.GetName())
 	return binding, err

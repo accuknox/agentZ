@@ -138,7 +138,8 @@ func projectSpan(resource *resourcepb.Resource, span *tracepb.Span, events []eve
 		}
 		// The generated type drops inspected content and unknown provider fields.
 		var evaluations []gatewayapi.GuardrailRuntimeEvaluation
-		if json.Unmarshal([]byte(attr.GetValue().GetStringValue()), &evaluations) == nil && len(evaluations) > 0 {
+		raw := []byte(attr.GetValue().GetStringValue())
+		if json.Unmarshal(raw, &evaluations) == nil && len(evaluations) > 0 {
 			attrs = appendJSON(attrs, attrGuardrailEvaluations, evaluations)
 		}
 	}
@@ -247,6 +248,9 @@ func toolResults(input []byte, visit func(protocol string, ordinal int64, block 
 	}
 }
 
+// skeletonBlock is a tool result without its value.
+type skeletonBlock map[string]any
+
 type skeletonResult struct {
 	size int
 	fill func()
@@ -257,21 +261,20 @@ type skeletonResult struct {
 // one become placeholders. Earlier requests have already reported them.
 func inputSkeleton(input []byte) any {
 	// A block without its value is counted but not correlated.
-	type block map[string]any
-	var content, items, messages []block
+	var content, items, messages []skeletonBlock
 	var results []skeletonResult
 	toolResults(input, func(protocol string, _ int64, value gjson.Result) {
-		var shell block
+		var shell skeletonBlock
 		var idKey, valueKey string
 		switch protocol {
 		case "messages":
-			shell, idKey, valueKey = block{"type": "tool_result"}, "tool_use_id", "content"
+			shell, idKey, valueKey = skeletonBlock{"type": "tool_result"}, "tool_use_id", "content"
 			content = append(content, shell)
 		case "responses":
-			shell, idKey, valueKey = block{"type": "function_call_output"}, "call_id", "output"
+			shell, idKey, valueKey = skeletonBlock{"type": "function_call_output"}, "call_id", "output"
 			items = append(items, shell)
 		case "chat":
-			shell, idKey, valueKey = block{"role": "tool"}, "tool_call_id", "content"
+			shell, idKey, valueKey = skeletonBlock{"role": "tool"}, "tool_call_id", "content"
 			messages = append(messages, shell)
 		}
 		id := value.Get(idKey).String()
@@ -300,7 +303,7 @@ func inputSkeleton(input []byte) any {
 		return nil
 	}
 	if len(content) > 0 {
-		messages = append(messages, block{"role": "user", "content": content})
+		messages = append(messages, skeletonBlock{"role": "user", "content": content})
 	}
 	return map[string]any{"messages": messages, "input": items}
 }

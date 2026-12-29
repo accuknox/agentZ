@@ -30,11 +30,6 @@ type conversations struct {
 	reader client.Reader
 }
 
-// NewConversations serves chat on the execution cluster.
-func NewConversations(reader client.Reader, local agentexec.Local) pb.ConversationsServer {
-	return &conversations{reader: reader, local: local}
-}
-
 // target names the conversation in ref and verifies that it belongs here.
 func (s *conversations) target(ctx context.Context, ref *pb.ConversationRef) (agentexec.Target, *api.Agent, error) {
 	id := ref.GetSessionId()
@@ -76,12 +71,13 @@ func conversationError(err error) error {
 	}
 }
 
+// Inspect reports how far a conversation is closed and whether its steps run.
 func (s *conversations) Inspect(ctx context.Context, ref *pb.ConversationRef) (*pb.ConversationState, error) {
 	t, agent, err := s.target(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
-	closed, _, _, err := s.local.Disposition(ctx, t)
+	closed, _, err := s.local.Disposition(ctx, t)
 	if err != nil {
 		return nil, conversationError(err)
 	}
@@ -95,12 +91,13 @@ func (s *conversations) Inspect(ctx context.Context, ref *pb.ConversationRef) (*
 	}, nil
 }
 
+// Ready wakes the agent and reports whether the conversation accepts input.
 func (s *conversations) Ready(ctx context.Context, req *pb.ConversationReady) (*pb.ConversationReadiness, error) {
 	t, _, err := s.target(ctx, req.GetConversation())
 	if err != nil {
 		return nil, err
 	}
-	closed, _, _, err := s.local.Disposition(ctx, t)
+	closed, _, err := s.local.Disposition(ctx, t)
 	if err != nil {
 		return nil, conversationError(err)
 	}
@@ -120,6 +117,7 @@ func (s *conversations) Ready(ctx context.Context, req *pb.ConversationReady) (*
 	return out, nil
 }
 
+// Admit dispatches one input once its target is verified.
 func (s *conversations) Admit(stream pb.Conversations_AdmitServer) error {
 	ctx := stream.Context()
 	first, err := stream.Recv()
@@ -145,7 +143,11 @@ func (s *conversations) Admit(stream pb.Conversations_AdmitServer) error {
 		input.Delivery = gatewayapi.OpencodeSessionInboxDeliverySteer
 	}
 	input.ID, err = uuid.Parse(first.Id)
-	if err != nil || json.Unmarshal(first.ActorJson, &input.Actor) != nil || !first.Synthetic && !first.Hold && input.Actor.Id != first.Conversation.GetAgent().GetScope().GetActorId() {
+	if err == nil {
+		err = json.Unmarshal(first.ActorJson, &input.Actor)
+	}
+	actor := first.Conversation.GetAgent().GetScope().GetActorId()
+	if err != nil || !first.Synthetic && !first.Hold && input.Actor.Id != actor {
 		return cmp.Or(<-checked, status.Error(codes.InvalidArgument, "invalid input identity"))
 	}
 	body := first.ContentJson
@@ -157,7 +159,8 @@ func (s *conversations) Admit(stream pb.Conversations_AdmitServer) error {
 		if err != nil {
 			return err
 		}
-		if chunk.Conversation != nil || len(chunk.ContentJson) == 0 || len(body)+len(chunk.ContentJson) > 16<<20 {
+		tooLarge := len(body)+len(chunk.ContentJson) > 16<<20
+		if chunk.Conversation != nil || len(chunk.ContentJson) == 0 || tooLarge {
 			return cmp.Or(<-checked, status.Error(codes.InvalidArgument, "invalid conversation input"))
 		}
 		body = append(body, chunk.ContentJson...)
@@ -189,6 +192,7 @@ func (s *conversations) Admit(stream pb.Conversations_AdmitServer) error {
 	return stream.SendAndClose(&pb.Admission{Status: int32(code)})
 }
 
+// Close ends every dispatch through req.Through and reports whether they settled.
 func (s *conversations) Close(ctx context.Context, req *pb.ConversationStop) (*pb.ConversationSettlement, error) {
 	t, _, err := s.target(ctx, req.GetConversation())
 	if err != nil {
@@ -198,6 +202,7 @@ func (s *conversations) Close(ctx context.Context, req *pb.ConversationStop) (*p
 	return &pb.ConversationSettlement{Settled: settled}, conversationError(err)
 }
 
+// Interrupt aborts the turn of a closed dispatch, never a later one.
 func (s *conversations) Interrupt(ctx context.Context, req *pb.ConversationStop) (*pb.ConversationSettlement, error) {
 	t, _, err := s.target(ctx, req.GetConversation())
 	if err != nil {
@@ -207,6 +212,8 @@ func (s *conversations) Interrupt(ctx context.Context, req *pb.ConversationStop)
 	return &pb.ConversationSettlement{Interrupted: interrupted, Settled: settled}, conversationError(err)
 }
 
+// Retire deletes a conversation with its steps, attachments and the
+// schedules and runs that deliver to it.
 func (s *conversations) Retire(ctx context.Context, ref *pb.ConversationRef) (*pb.ConversationSettlement, error) {
 	t, agent, err := s.target(ctx, ref)
 	if err != nil {
@@ -217,8 +224,8 @@ func (s *conversations) Retire(ctx context.Context, ref *pb.ConversationRef) (*p
 		return nil, conversationError(err)
 	}
 	bound := func(name string, d *api.WorkflowDelivery) bool {
-		return name == t.Agent && d != nil && d.AgentUID == t.AgentUID && d.WorkspaceUID == ref.Agent.Scope.Workspace.Uid &&
-			d.SessionID == t.Session && d.Generation == t.Generation
+		owned := name == t.Agent && d != nil && d.AgentUID == t.AgentUID && d.WorkspaceUID == ref.Agent.Scope.Workspace.Uid
+		return owned && d.SessionID == t.Session && d.Generation == t.Generation
 	}
 	var schedules api.WorkflowScheduleList
 	if err := s.reader.List(ctx, &schedules, client.InNamespace(t.Namespace)); err != nil {
@@ -232,7 +239,7 @@ func (s *conversations) Retire(ctx context.Context, ref *pb.ConversationRef) (*p
 			}
 		}
 	}
-	_, _, pending, err := s.local.Disposition(ctx, t)
+	_, pending, err := s.local.Disposition(ctx, t)
 	if err != nil {
 		return nil, conversationError(err)
 	}

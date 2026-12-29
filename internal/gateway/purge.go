@@ -25,6 +25,7 @@ type deleteAgentArgs struct {
 	InstallationID string `json:"installation_id,omitempty"`
 }
 
+// Kind identifies the job that deletes one agent.
 func (deleteAgentArgs) Kind() string { return "delete_agent" }
 
 type deleteAgentWorker struct {
@@ -49,7 +50,8 @@ func (w *deleteAgentWorker) preparePurge(ctx context.Context, job *river.Job[del
 		return gatewaydb.Agent{}, err
 	}
 	pending, err := s.deleteAgentResources(ctx, agent)
-	if err != nil && job.Args.InstallationID != "" && configurationError(err).Status >= http.StatusInternalServerError {
+	workerFailed := err != nil && job.Args.InstallationID != ""
+	if workerFailed && configurationError(err).Status >= http.StatusInternalServerError {
 		// The cluster is away. The deletion stays pending and keeps its slot.
 		return gatewaydb.Agent{}, river.JobSnooze(15 * time.Second)
 	}
@@ -62,6 +64,7 @@ func (w *deleteAgentWorker) preparePurge(ctx context.Context, job *river.Job[del
 	return agent, nil
 }
 
+// Work removes an agent from its target, then purges its records.
 func (w *deleteAgentWorker) Work(ctx context.Context, job *river.Job[deleteAgentArgs]) error {
 	abandoned, err := w.service.installationAbandoned(ctx, job.Args.InstallationID)
 	if err != nil || abandoned {

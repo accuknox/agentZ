@@ -379,7 +379,8 @@ func (s Flows) write(ctx context.Context, path string, flow Flow, version int) (
 	if err != nil {
 		return 0, fmt.Errorf("encode sign-in: %w", err)
 	}
-	if _, err := s.KV.Put(ctx, path, map[string]any{flowField: string(raw)}, baoapi.WithCheckAndSet(version)); err != nil {
+	_, err = s.KV.Put(ctx, path, map[string]any{flowField: string(raw)}, baoapi.WithCheckAndSet(version))
+	if err != nil {
 		return 0, storageError(err)
 	}
 	return version + 1, nil

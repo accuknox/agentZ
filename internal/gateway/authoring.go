@@ -74,9 +74,9 @@ func (s *Service) authoringRoutes(router chi.Router, wrapper gatewayapi.ServerIn
 func (s *Service) callAuthor(w http.ResponseWriter, r *http.Request, op pb.Operation) {
 	auth, ok := requestAuthState(r.Context())
 	workspace := r.Header.Get("X-AgentZ-Workspace-ID")
-	foreign := !ok || auth.workerAgent == nil || auth.workspaceType != api.WorkspaceTypeGeneral ||
-		len(r.Header.Values(installationHeader)) != 0 || (workspace != "" && workspace != auth.workspaceID)
-	if foreign {
+	own := ok && auth.workerAgent != nil && auth.workspaceType == api.WorkspaceTypeGeneral
+	redirected := len(r.Header.Values(installationHeader)) != 0 || workspace != "" && workspace != auth.workspaceID
+	if !own || redirected {
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("authoring requires the agent's own workspace")))
 		return
 	}
@@ -109,16 +109,16 @@ func (s *Service) callAuthor(w http.ResponseWriter, r *http.Request, op pb.Opera
 		return
 	}
 	response, err := s.worker.authoring.Call(r.Context(), call, body)
+	if status.Code(err) == codes.InvalidArgument {
+		apiutil.WriteError(w, r, apiutil.BadRequest("Reduce the tool input and try again", err))
+		return
+	}
 	if err != nil {
 		message := "The reply was lost. Keep your input and check what was saved before retrying when the worker reconnects."
 		code := "authoring_unresolved"
 		if link.Undelivered(err) {
 			code = "authoring_unavailable"
 			message = "This tool needs a connection to the control plane. Keep your input and retry when the worker reconnects. Local steps can still run."
-		}
-		if status.Code(err) == codes.InvalidArgument {
-			apiutil.WriteError(w, r, apiutil.BadRequest("Reduce the tool input and try again", err))
-			return
 		}
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, code, message, err))
 		return
@@ -128,11 +128,11 @@ func (s *Service) callAuthor(w http.ResponseWriter, r *http.Request, op pb.Opera
 		return
 	}
 	// A pod or its permissions may have changed while the CP was saving.
-	s.workerAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	reply := func(w http.ResponseWriter, r *http.Request) {
 		now, ok := requestAuthState(r.Context())
-		changed := !ok || now.workerAgent == nil || now.workerAgent.UID != auth.workerAgent.UID ||
-			now.workspaceUID != auth.workspaceUID || now.workspaceID != auth.workspaceID || now.organizationID != auth.organizationID
-		if changed {
+		sameAgent := ok && now.workerAgent != nil && now.workerAgent.UID == auth.workerAgent.UID
+		sameWorkspace := now.workspaceUID == auth.workspaceUID && now.workspaceID == auth.workspaceID && now.organizationID == auth.organizationID
+		if !sameAgent || !sameWorkspace {
 			apiutil.WriteError(w, r, resourceForbidden(errors.New("agent identity changed")))
 			return
 		}
@@ -146,7 +146,8 @@ func (s *Service) callAuthor(w http.ResponseWriter, r *http.Request, op pb.Opera
 		if len(response.Body) > 0 {
 			_, _ = w.Write(response.Body)
 		}
-	})).ServeHTTP(w, r)
+	}
+	s.workerAuth(http.HandlerFunc(reply)).ServeHTTP(w, r)
 }
 
 type authorKey struct{}
@@ -173,7 +174,8 @@ func authorError(err error) *apiutil.APIError {
 func (s *Service) authorizeAuthor(r *http.Request) (requestAuth, error) {
 	principal, ok := r.Context().Value(authorKey{}).(gatewaydb.GatewayAuthorizeWorkerAgentParams)
 	name, _, allowed := agentRequestAccess(r)
-	if !ok || !allowed || name != principal.AgentName || principal.WorkspaceUid == "" || principal.AgentUid == "" {
+	bound := name == principal.AgentName && principal.WorkspaceUid != "" && principal.AgentUid != ""
+	if !ok || !allowed || !bound {
 		return requestAuth{}, resourceForbidden(errBadRequest)
 	}
 	row, err := s.db.queries.GatewayAuthorizeWorkerAgent(r.Context(), principal)
@@ -197,8 +199,13 @@ type authorResponse struct {
 	reply  pb.AuthorReply
 }
 
-func (out *authorResponse) Header() http.Header  { return out.header }
+// Header returns the reply's headers.
+func (out *authorResponse) Header() http.Header { return out.header }
+
+// WriteHeader records the reply's status.
 func (out *authorResponse) WriteHeader(code int) { out.reply.Status = int32(code) }
+
+// Write appends to the reply until link.AuthorReplyLimit.
 func (out *authorResponse) Write(data []byte) (int, error) {
 	if len(out.reply.Body)+len(data) > link.AuthorReplyLimit {
 		out.reply.Status = http.StatusRequestEntityTooLarge
@@ -214,9 +221,12 @@ func (s *Service) authorHandler() link.AuthorHandler {
 	router.Use(s.validateAPI())
 	s.authoringRoutes(router, gatewayapi.ServerInterfaceWrapper{
 		Handler: s,
-		HandlerMiddlewares: []gatewayapi.MiddlewareFunc{requireExplicitCapability, s.tenantRequestWithAuth(
-			s.authorizeAuthor,
-		), requirePlacedRoute, requireAgentBoundAccess(s)},
+		HandlerMiddlewares: []gatewayapi.MiddlewareFunc{
+			requireExplicitCapability,
+			s.tenantRequestWithAuth(s.authorizeAuthor),
+			requirePlacedRoute,
+			requireAgentBoundAccess(s),
+		},
 		ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			apiutil.WriteError(w, r, apiutil.BadRequest("Invalid tool arguments", err))
 		},
@@ -243,7 +253,8 @@ func (s *Service) authorHandler() link.AuthorHandler {
 			apiutil.WriteError(out, req, authorError(err))
 		}
 		if out.reply.Status == http.StatusTooManyRequests {
-			if seconds, err := strconv.ParseUint(out.header.Get("Retry-After"), 10, 32); err == nil {
+			retryAfter := out.header.Get("Retry-After")
+			if seconds, err := strconv.ParseUint(retryAfter, 10, 32); err == nil {
 				out.reply.RetryAfterSeconds = uint32(seconds)
 			}
 		}

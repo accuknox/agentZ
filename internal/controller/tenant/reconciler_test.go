@@ -21,7 +21,9 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-func TestTenantCreatedBeforeAdmissionIsReady(t *testing.T) {
+// TestTenantWithoutDashboardQuotaIsDegraded refuses a Tenant that bypassed
+// admission defaulting.
+func TestTenantWithoutDashboardQuotaIsDegraded(t *testing.T) {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
 	tenant := &agentzv1alpha1.Tenant{
@@ -33,12 +35,13 @@ func TestTenantCreatedBeforeAdmissionIsReady(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant).WithStatusSubresource(tenant).Build()
 	r := &Reconciler{Client: c, Direct: c, Scheme: scheme}
 	if _, err := r.reconcileSpec(t.Context(), tenant); err == nil {
-		t.Fatal("expected a missing quota to block bootstrap")
+		t.Fatal("a Tenant without dashboard limits was reconciled")
 	}
 	if err := c.Get(t.Context(), client.ObjectKeyFromObject(tenant), tenant); err != nil {
 		t.Fatal(err)
 	}
-	if !apimeta.IsStatusConditionTrue(tenant.Status.Conditions, agentzv1alpha1.TenantConditionDegraded) {
+	degraded := apimeta.IsStatusConditionTrue(tenant.Status.Conditions, agentzv1alpha1.TenantConditionDegraded)
+	if !degraded {
 		t.Fatalf("missing degraded condition: %v", tenant.Status.Conditions)
 	}
 }

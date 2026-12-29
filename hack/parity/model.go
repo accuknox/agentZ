@@ -82,7 +82,8 @@ func complete(w http.ResponseWriter, r *http.Request) {
 		switch msg.Role {
 		case "user":
 			text := string(msg.Content)
-			if strings.Contains(text, "AZ44-WORKFLOW") && strings.Contains(text, "Frozen workflow JSON:") {
+			frozen := strings.Contains(text, "AZ44-WORKFLOW") && strings.Contains(text, "Frozen workflow JSON:")
+			if frozen {
 				workflow, calls = true, 0
 			}
 			chat = strings.Contains(text, "AZ25-DAG")
@@ -92,36 +93,31 @@ func complete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var tool, args string
-	if workflow {
-		switch calls {
-		case 0:
-			tool, args = "set_workflowrun_status", `{"mode":"node","node_name":"check","phase":"Running","message":"Starting producer"}`
-		case 1:
-			tool, args = "run_steps", batch
-		case 2:
-			tool, args = "set_workflowrun_status", `{"mode":"node","node_name":"check","phase":"Succeeded","message":"Steps complete"}`
-		case 3:
-			tool, args = "set_workflowrun_status", `{"mode":"run","phase":"Succeeded","message":"See produce output source.txt"}`
-		}
-	} else if chat {
+	switch {
+	case workflow && calls == 0:
+		tool, args = "set_workflowrun_status", `{"mode":"node","node_name":"check","phase":"Running","message":"Starting producer"}`
+	case workflow && calls == 1, !workflow && chat:
 		tool, args = "run_steps", batch
+	case workflow && calls == 2:
+		tool, args = "set_workflowrun_status", `{"mode":"node","node_name":"check","phase":"Succeeded","message":"Steps complete"}`
+	case workflow && calls == 3:
+		tool, args = "set_workflowrun_status", `{"mode":"run","phase":"Succeeded","message":"See produce output source.txt"}`
 	}
 	msg := object{"role": "assistant", "content": "Synthetic local response."}
 	reason := "stop"
-	if tool != "" {
-		for _, t := range req.Tools {
-			if strings.HasSuffix(t.Function.Name, tool) {
-				call := object{
-					"index":    0,
-					"id":       fmt.Sprintf("call_25_%d", calls),
-					"type":     "function",
-					"function": object{"name": t.Function.Name, "arguments": args},
-				}
-				msg = object{"role": "assistant", "tool_calls": []object{call}}
-				reason = "tool_calls"
-				break
-			}
+	for _, t := range req.Tools {
+		if tool == "" || !strings.HasSuffix(t.Function.Name, tool) {
+			continue
 		}
+		call := object{
+			"index":    0,
+			"id":       fmt.Sprintf("call_25_%d", calls),
+			"type":     "function",
+			"function": object{"name": t.Function.Name, "arguments": args},
+		}
+		msg = object{"role": "assistant", "tool_calls": []object{call}}
+		reason = "tool_calls"
+		break
 	}
 	chunk := func(kind, key string, d object, finish any) []byte {
 		b, _ := json.Marshal(object{
@@ -136,10 +132,9 @@ func complete(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Stream {
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(
-			w, "data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", chunk("chat.completion.chunk", "delta", msg, nil),
-			chunk("chat.completion.chunk", "delta", object{}, reason),
-		)
+		first := chunk("chat.completion.chunk", "delta", msg, nil)
+		last := chunk("chat.completion.chunk", "delta", object{}, reason)
+		fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", first, last)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

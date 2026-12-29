@@ -12,7 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
-	pb "github.com/accuknox/agentz/internal/link/linkpb"
+	"github.com/accuknox/agentz/internal/link/linkpb"
 )
 
 const (
@@ -26,7 +26,7 @@ const (
 
 // AuthorHandler executes a reviewed tool operation for the installation and
 // enrollment authenticated by the gateway.
-type AuthorHandler func(ctx context.Context, installation, enrollment uuid.UUID, call *pb.AuthorCall, body []byte) (*pb.AuthorReply, error)
+type AuthorHandler func(ctx context.Context, installation, enrollment uuid.UUID, call *linkpb.AuthorCall, body []byte) (*linkpb.AuthorReply, error)
 
 // Authoring connects the worker's authenticated tools to its connector. Calls
 // are never queued for replay across a session change.
@@ -36,9 +36,9 @@ type Authoring struct {
 
 type authorAttempt struct {
 	ctx   context.Context
-	call  *pb.AuthorCall
+	call  *linkpb.AuthorCall
 	body  []byte
-	reply chan *pb.AuthorReply
+	reply chan *linkpb.AuthorReply
 }
 
 // NewAuthoring creates an unbuffered handoff to the current session.
@@ -47,7 +47,7 @@ func NewAuthoring() *Authoring {
 }
 
 // Call distinguishes a missing connector from a lost response after handoff.
-func (a *Authoring) Call(ctx context.Context, call *pb.AuthorCall, body []byte) (*pb.AuthorReply, error) {
+func (a *Authoring) Call(ctx context.Context, call *linkpb.AuthorCall, body []byte) (*linkpb.AuthorReply, error) {
 	if a == nil {
 		return nil, errDisconnected
 	}
@@ -61,7 +61,7 @@ func (a *Authoring) Call(ctx context.Context, call *pb.AuthorCall, body []byte) 
 		ctx:   ctx,
 		call:  call,
 		body:  body,
-		reply: make(chan *pb.AuthorReply, 1),
+		reply: make(chan *linkpb.AuthorReply, 1),
 	}
 	select {
 	case a.calls <- attempt:
@@ -92,21 +92,21 @@ func (s *workerSession) authoring() error {
 	}
 }
 
-func (s *workerSession) author(attempt authorAttempt) *pb.AuthorReply {
+func (s *workerSession) author(attempt authorAttempt) *linkpb.AuthorReply {
 	ctx, cancel := context.WithCancel(attempt.ctx)
 	defer cancel()
 	defer context.AfterFunc(s.ctx, cancel)()
 	attempt.call.Generation = s.generation
-	remote, err := s.lanes[pb.Lane_LANE_BULK].client.Author(ctx)
+	remote, err := s.lanes[linkpb.Lane_LANE_BULK].client.Author(ctx)
 	if err != nil {
 		return nil
 	}
-	err = remote.Send(&pb.AuthorRequest{Call: attempt.call, Last: len(attempt.body) == 0})
+	err = remote.Send(&linkpb.AuthorRequest{Call: attempt.call, Last: len(attempt.body) == 0})
 	for len(attempt.body) > 0 && err == nil {
 		n := min(len(attempt.body), MaxMessage)
 		chunk := attempt.body[:n]
 		attempt.body = attempt.body[n:]
-		err = remote.Send(&pb.AuthorRequest{Body: chunk, Last: len(attempt.body) == 0})
+		err = remote.Send(&linkpb.AuthorRequest{Body: chunk, Last: len(attempt.body) == 0})
 	}
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil
@@ -114,7 +114,7 @@ func (s *workerSession) author(attempt authorAttempt) *pb.AuthorReply {
 	if err := remote.CloseSend(); err != nil {
 		return nil
 	}
-	response := new(pb.AuthorReply)
+	response := new(linkpb.AuthorReply)
 	for {
 		frame, err := remote.Recv()
 		if err != nil {
@@ -138,14 +138,15 @@ func (s *workerSession) author(attempt authorAttempt) *pb.AuthorReply {
 
 // Author accepts one bounded call on the bulk lane. Even when a load balancer
 // picks another replica, PostgreSQL fences the active generation.
-func (g *Gateway) Author(stream grpc.BidiStreamingServer[pb.AuthorRequest, pb.AuthorReply]) error {
+func (g *Gateway) Author(stream grpc.BidiStreamingServer[linkpb.AuthorRequest, linkpb.AuthorReply]) error {
 	ctx, cancel, peer, err := authenticated(stream.Context())
 	if err != nil {
 		return err
 	}
 	defer cancel()
 	// Recv blocks on the stream's own deadline, even when the identity expires.
-	if deadline, ok := stream.Context().Deadline(); !ok || time.Until(deadline) > 2*authorTimeout {
+	deadline, bounded := stream.Context().Deadline()
+	if !bounded || time.Until(deadline) > 2*authorTimeout {
 		return status.Error(codes.InvalidArgument, "A bounded tool deadline is required")
 	}
 	ctx, stop := context.WithTimeout(ctx, authorTimeout)
@@ -167,7 +168,10 @@ func (g *Gateway) Author(stream grpc.BidiStreamingServer[pb.AuthorRequest, pb.Au
 		if err != nil {
 			return err
 		}
-		if frame.Call != nil || len(frame.Body) == 0 || len(frame.Body) > MaxMessage || (!frame.Last && len(frame.Body) != MaxMessage) || len(body)+len(frame.Body) > authorRequestLimit {
+		size := len(frame.Body)
+		// Only the last chunk can be shorter than a full message.
+		chunk := size > 0 && size <= MaxMessage && (frame.Last || size == MaxMessage)
+		if frame.Call != nil || !chunk || len(body)+size > authorRequestLimit {
 			return status.Error(codes.InvalidArgument, "Invalid tool input")
 		}
 		body = append(body, frame.Body...)
@@ -181,7 +185,7 @@ func (g *Gateway) Author(stream grpc.BidiStreamingServer[pb.AuthorRequest, pb.Au
 		return status.Error(codes.ResourceExhausted, "Tool response is too large")
 	}
 	for len(reply.Body) > MaxMessage {
-		if err := stream.Send(&pb.AuthorReply{Body: reply.Body[:MaxMessage]}); err != nil {
+		if err := stream.Send(&linkpb.AuthorReply{Body: reply.Body[:MaxMessage]}); err != nil {
 			return err
 		}
 		reply.Body = reply.Body[MaxMessage:]

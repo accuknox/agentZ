@@ -11,7 +11,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/accuknox/agentz/internal/runtime/configuration"
 	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	"github.com/accuknox/agentz/internal/steps"
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -20,14 +19,7 @@ import (
 func TestStepReceiptSurvivesLostReply(t *testing.T) {
 	ctx := t.Context()
 	ns := api.ScopeNamespace(api.ResourceScopeWorkspace, "one")
-	agent := &api.Agent{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:   ns,
-			Name:        "helper",
-			UID:         "agent-1",
-			Annotations: map[string]string{configuration.ResourceID: "resource-1"},
-		},
-	}
+	agent := scopedAgent(ns)
 	agent.OwnerReferences = []metav1.OwnerReference{{Controller: new(true), Kind: "Workspace", Name: ns, UID: "one"}}
 	run := &api.StepRun{
 		ObjectMeta: metav1.ObjectMeta{
@@ -53,7 +45,7 @@ func TestStepReceiptSurvivesLostReply(t *testing.T) {
 	wf.Annotations[steps.AuthorAnnotation] = "alice"
 	wf.Annotations[steps.InputAnnotation] = input
 	run.Status.Receipts = map[string]api.ChatStepReceipt{
-		id: {State: "Pending", Message: uuid.NewString()},
+		id: {State: api.ChatStepPending, Message: uuid.NewString()},
 	}
 	f := newAgentFixture(t, 2, agent, run, wf)
 	service := stepExecution{cfg: Config{Client: f.client, APIReader: f.client}}
@@ -77,7 +69,8 @@ func TestStepReceiptSurvivesLostReply(t *testing.T) {
 		return results[0]
 	}
 	first := claim()
-	if first.ActorId != "alice" || first.InputId != input || len(first.StepIds) != 1 || first.StepIds[0] != id || !proto.Equal(first, claim()) {
+	attributed := first.ActorId == "alice" && first.InputId == input && len(first.StepIds) == 1
+	if !attributed || first.StepIds[0] != id || !proto.Equal(first, claim()) {
 		t.Fatalf("unstable receipt: %v", first)
 	}
 	ack := &pb.StepAcknowledgement{Receipt: first.Receipt}
@@ -95,7 +88,7 @@ func TestStepReceiptSurvivesLostReply(t *testing.T) {
 		t.Fatal("acknowledged result remains pending")
 	}
 	conversation := conversations{reader: f.client, local: f.local}
-	checkState := func(want string) {
+	checkState := func(want api.ChatStepReceiptState) {
 		t.Helper()
 		current, err := conversationStepRun(ctx, f.client, ack.Receipt.Conversation)
 		if err != nil {
@@ -105,13 +98,12 @@ func TestStepReceiptSurvivesLostReply(t *testing.T) {
 			t.Fatalf("want %s: %+v", want, current)
 		}
 	}
-	checkState("Queued")
+	checkState(api.ChatStepQueued)
 	for range 2 {
 		err := conversation.confirmStepAdmission(ctx, ack.Receipt.Conversation, first.StepIds)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	checkState("Received")
-
+	checkState(api.ChatStepReceived)
 }

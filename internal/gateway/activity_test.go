@@ -30,6 +30,7 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/native"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -198,7 +199,8 @@ func TestWakeAgentRenewalFailure(t *testing.T) {
 	svc, _, _ := readinessService(t, newReadinessUpstream(t), hibernatingAgent(agentzv1alpha1.ReasonAsleep))
 	failNextLeaseUpdate(svc)
 	res := wakeEndpoint(t, svc)
-	if res.Code != http.StatusBadGateway || !strings.Contains(res.Body.String(), apiutil.AgentUnreachableCode) {
+	unreachable := strings.Contains(res.Body.String(), apiutil.AgentUnreachableCode)
+	if res.Code != http.StatusBadGateway || !unreachable {
 		t.Fatalf("failed wake: %d %s", res.Code, res.Body)
 	}
 	if res := wakeEndpoint(t, svc); res.Code != http.StatusNoContent || !woken(t, svc) {
@@ -322,16 +324,6 @@ func TestStoppingAgentGetsNoWork(t *testing.T) {
 	}
 }
 
-// frameConn replays client bytes.
-type frameConn struct {
-	net.Conn
-	r io.Reader
-}
-
-func (c frameConn) Read(p []byte) (int, error) {
-	return c.r.Read(p)
-}
-
 func clientFrame(opcode byte, payload []byte) []byte {
 	frame := []byte{0x80 | opcode, 0x80 | byte(len(payload))}
 	if len(payload) >= 126 {
@@ -358,8 +350,8 @@ func TestTerminalInputWakesAgent(t *testing.T) {
 			wakes++
 			return nil
 		}
-		conn := &ptyFrames{Conn: frameConn{r: reader(bytes.NewReader(stream))}, wake: wake}
-		forwarded, err := io.ReadAll(conn)
+		input := &native.TerminalInput{Reader: reader(bytes.NewReader(stream)), Wake: wake}
+		forwarded, err := io.ReadAll(input)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -369,11 +361,8 @@ func TestTerminalInputWakesAgent(t *testing.T) {
 	}
 
 	wakeErr := errors.New("Agent is unavailable")
-	conn := &ptyFrames{
-		Conn: frameConn{r: bytes.NewReader(frames[0])},
-		wake: func() error { return wakeErr },
-	}
-	forwarded, err := io.ReadAll(conn)
+	input := &native.TerminalInput{Reader: bytes.NewReader(frames[0]), Wake: func() error { return wakeErr }}
+	forwarded, err := io.ReadAll(input)
 	if len(forwarded) != 0 || !errors.Is(err, wakeErr) {
 		t.Fatalf("read = %q, %v, want no input and %v", forwarded, err, wakeErr)
 	}
@@ -547,10 +536,12 @@ func TestQueuedPromptWaitsForAgent(t *testing.T) {
 				t.Fatal(err)
 			}
 			markAsleep(t, svc, false)
-			if err := svc.deliverChatInput(ctx, queries.input); !errors.Is(err, agentexec.ErrConflict) {
+			err = svc.deliverChatInput(ctx, queries.input)
+			if !errors.Is(err, agentexec.ErrConflict) {
 				t.Fatalf("delivery to a replacement Agent: %v", err)
 			}
-			if upstream.prompt.Load() != nil || queries.input.State != string(gatewayapi.ChatInputStateQueued) {
+			queued := queries.input.State == string(gatewayapi.ChatInputStateQueued)
+			if upstream.prompt.Load() != nil || !queued {
 				t.Fatal("the replacement Agent received the original Agent's input")
 			}
 			if err := agents.Update(readinessAgent(agentzv1alpha1.ConditionTypeReady)); err != nil {
@@ -625,7 +616,8 @@ func TestPendingPromptAfterRevocation(t *testing.T) {
 	if err := svc.deliverChatInput(ctx, failed); err != nil {
 		t.Fatal(err)
 	}
-	if failed.State != "failed" || failed.MessageID == "" || failed.Error != authorLostAccess || queries.input.Revision != failed.Revision {
+	kept := failed.Error == authorLostAccess && queries.input.Revision == failed.Revision
+	if failed.State != "failed" || failed.MessageID == "" || !kept {
 		t.Fatal("polling a revoked in-flight prompt must leave the failure and its revision intact")
 	}
 }

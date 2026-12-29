@@ -237,7 +237,8 @@ func TestCustomerSecretRoutes(t *testing.T) {
 			request.Header.Set("X-AgentZ-Workspace-ID", testWorkspaceID)
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, request)
-			if response.Code != test.status || !strings.Contains(response.Body.String(), test.code) {
+			matched := strings.Contains(response.Body.String(), test.code)
+			if response.Code != test.status || !matched {
 				t.Fatalf("status = %d, want %d %s: %s", response.Code, test.status, test.code, response.Body)
 			}
 			if strings.Contains(response.Body.String(), marker) {

@@ -335,7 +335,8 @@ func TestSubmitStepsReleasesRegisteredBatches(t *testing.T) {
 					return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
 				},
 			})
-			if code, body := g.do(t, http.MethodPost, "batches", threeSteps); code < http.StatusInternalServerError {
+			code, body := g.do(t, http.MethodPost, "batches", threeSteps)
+			if code < http.StatusInternalServerError {
 				t.Fatalf("submit without registration = %d %s", code, body)
 			}
 			var batches wfv1.WorkflowList
@@ -353,18 +354,20 @@ func TestSubmitStepsReleasesRegisteredBatches(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			code, body := g.do(t, http.MethodPost, "batches", threeSteps)
+			code, body = g.do(t, http.MethodPost, "batches", threeSteps)
 			if err := g.k8s.List(t.Context(), &batches); err != nil || len(batches.Items) != 1 {
 				t.Fatalf("batches after replay = %d %v", len(batches.Items), err)
 			}
 			wf := &batches.Items[0]
 			if ended {
-				if code != http.StatusConflict || wf.Labels[agentzv1alpha1.ArgoInstanceIDLabel] != "" || !steps.Settled(wf) {
+				labeled := wf.Labels[agentzv1alpha1.ArgoInstanceIDLabel] != ""
+				if code != http.StatusConflict || labeled || !steps.Settled(wf) {
 					t.Fatalf("replay on an ended run = %d %s, labels %v", code, body, wf.Labels)
 				}
 				return
 			}
-			if code != http.StatusOK || steps.Held(wf) || !slices.Contains(g.run(t).Status.Batches, wf.UID) {
+			unaccepted := code != http.StatusOK || steps.Held(wf)
+			if unaccepted || !slices.Contains(g.run(t).Status.Batches, wf.UID) {
 				t.Fatalf("replay = %d %s, labels %v, registered %v", code, body, wf.Labels, g.run(t).Status.Batches)
 			}
 		})

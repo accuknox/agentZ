@@ -23,15 +23,6 @@ import (
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-func guardrailCredentialScope(a resourceAccess) (credentialScope, *apiutil.APIError) {
-	scope, err := a.credentialScope(custody.KindGuardrailConnection)
-	if err != nil {
-		return scope, apiutil.Conflict("This provider is on Hosted, which does not use encrypted submissions",
-			errors.New("encrypted guardrail credential submitted for Hosted"))
-	}
-	return scope, nil
-}
-
 // PrepareGuardrailConnectionCredential authorizes a new connection with its credential.
 func (s *Service) PrepareGuardrailConnectionCredential(w http.ResponseWriter, r *http.Request, params gatewayapi.PrepareGuardrailConnectionCredentialParams) {
 	s.prepareGuardrailCredential(w, r, params.XAgentZWorkspaceID, authorization.OperationCreateGuardrailConnection, "", "")
@@ -70,9 +61,9 @@ func (s *Service) prepareGuardrailCredential(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Service) guardrailCredentialIntent(ctx context.Context, access resourceAccess, req gatewayapi.PrepareGuardrailConnectionCredentialRequest, revision string) (credentialIntent, *apiutil.APIError) {
-	scope, apiErr := guardrailCredentialScope(access)
-	if apiErr != nil {
-		return credentialIntent{}, apiErr
+	scope, err := access.credentialScope(custody.KindGuardrailConnection)
+	if err != nil {
+		return credentialIntent{}, credentialStoreError(err)
 	}
 	cfg := runtime.GuardrailCredentialConfiguration{
 		Name:        req.Name,
@@ -85,7 +76,7 @@ func (s *Service) guardrailCredentialIntent(ctx context.Context, access resource
 		Generation:  1,
 	}
 	// The cluster also refuses its own protected services.
-	err := guardrails.ValidateConnection(api.GuardrailConnectionSpec{
+	err = guardrails.ValidateConnection(api.GuardrailConnectionSpec{
 		DisplayName: cfg.DisplayName,
 		Provider:    cfg.Provider,
 		Endpoint:    cfg.Endpoint,
@@ -117,15 +108,15 @@ func (s *Service) guardrailCredentialIntent(ctx context.Context, access resource
 		return intent, configurationConflict()
 	}
 	current, err := s.db.queries.GatewayFindCredential(ctx, scope.named(req.Name))
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return intent, apiutil.RequestFailed(fmt.Errorf("read active guardrail credential: %w", err))
-	}
-	if err == nil {
+	switch {
+	case err == nil:
 		if current.ResourceID != intent.resourceID || current.ResourceUid != intent.resourceUID {
 			return intent, configurationConflict()
 		}
 		intent.purpose = gatewaydb.CredentialPurposeReplace
-	} else {
+	case !errors.Is(err, pgx.ErrNoRows):
+		return intent, apiutil.RequestFailed(fmt.Errorf("read active guardrail credential: %w", err))
+	default:
 		saved, err := s.db.queries.GatewayGuardrailConnectionIdentity(ctx, gatewaydb.GatewayGuardrailConnectionIdentityParams{
 			OrganizationID: access.organizationID,
 			InstallationID: access.installationID,
@@ -136,7 +127,8 @@ func (s *Service) guardrailCredentialIntent(ctx context.Context, access resource
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return intent, apiutil.RequestFailed(fmt.Errorf("read guardrail connection: %w", err))
 		}
-		if saved.Outcome != "saved" || saved.ResourceID != intent.resourceID.String() || saved.Uid != intent.resourceUID {
+		same := saved.ResourceID == intent.resourceID.String() && saved.Uid == intent.resourceUID
+		if saved.Outcome != "saved" || !same {
 			return intent, configurationConflict()
 		}
 	}
@@ -156,18 +148,14 @@ func (s *Service) guardrailCredential(w http.ResponseWriter, r *http.Request, wo
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	scope, apiErr := guardrailCredentialScope(access)
+	scope, err := access.credentialScope(custody.KindGuardrailConnection)
+	if err != nil {
+		apiutil.WriteError(w, r, credentialStoreError(err))
+		return
+	}
+	op, apiErr := s.scopedCredential(r.Context(), scope, id)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	op, err := s.db.queries.GatewayGetCredential(r.Context(), id)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !scope.holds(op) {
-		apiutil.WriteError(w, r, credentialNotFound(id))
-		return
-	}
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("read guardrail credential: %w", err)))
 		return
 	}
 	cfg, err := runtime.ParseGuardrailConfiguration(op.Configuration)
@@ -179,7 +167,7 @@ func (s *Service) guardrailCredential(w http.ResponseWriter, r *http.Request, wo
 		apiutil.WriteError(w, r, credentialNotFound(id))
 		return
 	}
-	s.serveCredential(w, r, scope, id, access.userID)
+	s.serveCredential(w, r, scope, op, access.userID)
 }
 
 // SubmitGuardrailConnectionCredential saves the encrypted credential of a new connection.

@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"google.golang.org/grpc"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/accuknox/agentz/internal/agentexec"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
@@ -80,7 +81,8 @@ func TestStopSurvivesUnreachableAgent(t *testing.T) {
 	upstream := newReadinessUpstream(t)
 	svc, q, agents := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeReady))
 	q.input = chatInputRow(t, gatewaydb.ChatInputOriginUser)
-	if _, err := svc.admitChatInput(t.Context(), resourceAccess{namespace: testWorkspaceNS}, q.input, false); err != nil {
+	_, err := svc.admitChatInput(t.Context(), resourceAccess{namespace: testWorkspaceNS}, q.input, false)
+	if err != nil {
 		t.Fatal(err)
 	}
 	queries := &stopQueries{readinessQueries: q}
@@ -94,7 +96,7 @@ func TestStopSurvivesUnreachableAgent(t *testing.T) {
 		t.Fatalf("Stop on an unreachable agent = %d %s, saved %v", res.Code, res.Body, queries.stopping)
 	}
 	batch := []*wfv1.Workflow{{ObjectMeta: metav1.ObjectMeta{Name: "late", UID: "late"}}}
-	err := svc.execution().Register(t.Context(), chatTarget(testWorkspaceNS, q.input), q.input.DispatchID, batch)
+	err = svc.execution().Register(t.Context(), chatTarget(testWorkspaceNS, q.input), q.input.DispatchID, batch)
 	if !errors.Is(err, agentexec.ErrClosed) {
 		t.Fatalf("late step while the agent is unreachable: %v", err)
 	}
@@ -178,7 +180,7 @@ func TestStopRemoteWhileDisconnected(t *testing.T) {
 	agent := readinessAgent(agentzv1alpha1.ConditionTypeReady)
 	agent.Namespace = ns
 	agent.Status.Conditions = nil
-	cluster := newTestCluster(t, testOrganizationID, id, ws, agent)
+	cluster := newTestCluster(t, testOrganizationID, id, interceptor.Funcs{}, ws, agent)
 	cluster.offline = true
 	first.clusters = testClusters{id: cluster}
 	access := resourceAccess{
@@ -191,7 +193,8 @@ func TestStopRemoteWhileDisconnected(t *testing.T) {
 	access.owner.UID = ws.UID
 	res := httptest.NewRecorder()
 	first.stopRemoteSession(res, httptest.NewRequestWithContext(ctx, "POST", "/", nil), access, agent.Name, readinessSessionID)
-	if res.Code != http.StatusServiceUnavailable || !strings.Contains(res.Body.String(), stopPendingCode) || !saved.stopping || saved.saved.StopActor != testUserID {
+	pending := res.Code == http.StatusServiceUnavailable && strings.Contains(res.Body.String(), stopPendingCode)
+	if !pending || !saved.stopping || saved.saved.StopActor != testUserID {
 		t.Fatalf("Stop refused offline: %d %s %+v", res.Code, res.Body, saved.saved)
 	}
 	second, _, _ := readinessService(t, newReadinessUpstream(t), readinessAgent(agentzv1alpha1.ConditionTypeReady))
@@ -210,7 +213,8 @@ func TestStopRemoteWhileDisconnected(t *testing.T) {
 		t.Fatalf("repair did not deliver original closure: %v %v", state, err)
 	}
 	saved.uid = "replacement"
-	if _, err := second.settleRemoteStop(ctx, access, saved.saved); !errors.Is(err, agentexec.ErrConflict) {
+	_, err = second.settleRemoteStop(ctx, access, saved.saved)
+	if !errors.Is(err, agentexec.ErrConflict) {
 		t.Fatalf("Stop crossed agent replacement: %v", err)
 	}
 	saved.input = gatewaydb.ChatInput{
@@ -218,7 +222,8 @@ func TestStopRemoteWhileDisconnected(t *testing.T) {
 		DispatchID: saved.saved.StopThrough + 1,
 		AgentUid:   saved.saved.StopAgentUid,
 	}
-	if _, err := second.holdChatInput(ctx, access, agent.Name, readinessSessionID, &saved.saved); !errors.Is(err, agentexec.ErrConflict) {
+	_, err = second.holdChatInput(ctx, access, agent.Name, readinessSessionID, &saved.saved)
+	if !errors.Is(err, agentexec.ErrConflict) {
 		t.Fatalf("held a later input: %v", err)
 	}
 }
@@ -281,7 +286,8 @@ func newStopPoll(t *testing.T) (*Service, *stopPoll, func() gatewayapi.ChatInput
 		w := httptest.NewRecorder()
 		s.ListChatInputs(w, httptest.NewRequestWithContext(ctx, "GET", "/", nil), readinessAgentName, readinessSessionID)
 		var result gatewayapi.ChatInputs
-		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Remote == nil || len(result.Items) != 1 {
+		decoded := w.Code == http.StatusOK && json.Unmarshal(w.Body.Bytes(), &result) == nil
+		if !decoded || result.Remote == nil || len(result.Items) != 1 {
 			t.Fatalf("poll: %d %s", w.Code, w.Body)
 		}
 		return result
@@ -303,11 +309,14 @@ func TestListChatInputsDuringRemoteStop(t *testing.T) {
 		return q.saved.StopThrough
 	}
 	result := poll()
-	if !result.Stopping || result.Remote.StoppedAt != nil || !result.Remote.Active || result.Items[0].State != "queued" {
+	active := result.Remote.StoppedAt == nil && result.Remote.Active
+	if !result.Stopping || !active || result.Items[0].State != "queued" {
 		t.Fatalf("settlement during Inspect: stopping=%v remote=%+v draft=%s", result.Stopping, result.Remote, result.Items[0].State)
 	}
 	q.inspect = func() int64 { return q.saved.StopThrough }
-	if result := poll(); result.Stopping || result.Remote.StoppedAt == nil || result.Remote.Active || result.Items[0].State != "recovered" {
+	result = poll()
+	stopped := result.Remote.StoppedAt != nil && !result.Remote.Active
+	if result.Stopping || !stopped || result.Items[0].State != "recovered" {
 		t.Fatalf("after settlement: stopping=%v remote=%+v draft=%s", result.Stopping, result.Remote, result.Items[0].State)
 	}
 }

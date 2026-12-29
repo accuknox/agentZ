@@ -107,7 +107,8 @@ func (s *Service) requestAgentDeletion(ctx context.Context, access resourceAcces
 			if err != nil {
 				return err
 			}
-			capabilities, err := effective.AgentCapabilities(access.scope(), authorization.Agent{Name: name, OwnerUserID: owner.OwnerUserID})
+			owned := authorization.Agent{Name: name, OwnerUserID: owner.OwnerUserID}
+			capabilities, err := effective.AgentCapabilities(access.scope(), owned)
 			if err != nil {
 				return err
 			}
@@ -334,7 +335,7 @@ func (s *Service) deleteAgentResources(ctx context.Context, agent gatewaydb.Agen
 	}
 	call, cancel := context.WithTimeout(ctx, agentCallTimeout)
 	defer cancel()
-	deletion, err := target.remove(call, &pb.AgentRef{
+	deletion, err := target.Delete(call, &pb.AgentRef{
 		Scope:      access.configurationScope(),
 		Name:       agent.AgentName,
 		Uid:        agent.KubernetesUid,

@@ -12,7 +12,7 @@
 !internal/controller/agent/prompts/
 !internal/gateway/prompts/
 !internal/agentexec/workflow-notification.md
-!internal/observer/archive.sql
+!internal/observer/archivedb/migrations/*.sql
 !internal/launcher/codex_prompt.gen.md
 !internal/**/db/migrations/*.sql
 **/*_test.go

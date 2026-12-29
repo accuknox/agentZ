@@ -64,7 +64,8 @@ func TestMetadataUpdatePreservesStoredDefaults(t *testing.T) {
 	if !apiequality.Semantic.DeepEqual(old.Spec, updated.Spec) {
 		t.Fatal("metadata update changed the stored spec")
 	}
-	if _, err := NewValidator(nil, networkpolicy.Destinations{}).ValidateUpdate(ctx, old, updated); err != nil {
+	_, err = NewValidator(nil, networkpolicy.Destinations{}).ValidateUpdate(ctx, old, updated)
+	if err != nil {
 		t.Fatalf("finalizer removal: %v", err)
 	}
 }

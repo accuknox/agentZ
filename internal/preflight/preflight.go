@@ -368,8 +368,10 @@ func (r *runner) probe(name string) metav1.ObjectMeta {
 // operator is missing have none.
 func (r *runner) cleanup(ctx context.Context) error {
 	cluster := metav1.ObjectMeta{Name: r.cfg.Namespace}
-	for _, obj := range []client.Object{&kueue.ClusterQueue{ObjectMeta: cluster}, &kueue.ResourceFlavor{ObjectMeta: cluster}} {
-		if err := r.Delete(ctx, obj); client.IgnoreNotFound(err) != nil && !apimeta.IsNoMatchError(err) {
+	queues := []client.Object{&kueue.ClusterQueue{ObjectMeta: cluster}, &kueue.ResourceFlavor{ObjectMeta: cluster}}
+	for _, obj := range queues {
+		err := r.Delete(ctx, obj)
+		if client.IgnoreNotFound(err) != nil && !apimeta.IsNoMatchError(err) {
 			return fmt.Errorf("delete %T: %w", obj, err)
 		}
 	}
@@ -381,12 +383,13 @@ func (r *runner) cleanup(ctx context.Context) error {
 		&corev1.Pod{}, &corev1.PersistentVolumeClaim{}, &corev1.Secret{}, &ciliumv2.CiliumNetworkPolicy{}, &kueue.LocalQueue{},
 	}
 	for _, kind := range kinds {
-		var opts []client.DeleteAllOfOption
-		var list []client.ListOption
+		deleteOpts := []client.DeleteAllOfOption{inNamespace, background}
+		listOpts := []client.ListOption{inNamespace}
 		if _, ok := kind.(*corev1.Secret); ok {
-			opts, list = append(opts, probes), append(list, probes)
+			deleteOpts = append(deleteOpts, probes)
+			listOpts = append(listOpts, probes)
 		}
-		err := r.DeleteAllOf(ctx, kind, append(opts, inNamespace, background)...)
+		err := r.DeleteAllOf(ctx, kind, deleteOpts...)
 		if apimeta.IsNoMatchError(err) {
 			continue
 		}
@@ -400,7 +403,7 @@ func (r *runner) cleanup(ctx context.Context) error {
 		remaining := &metav1.PartialObjectMetadataList{}
 		remaining.SetGroupVersionKind(gvk)
 		err = wait.PollUntilContextTimeout(ctx, time.Second, cleanupTimeout, true, func(ctx context.Context) (bool, error) {
-			err := r.List(ctx, remaining, append(list, inNamespace)...)
+			err := r.List(ctx, remaining, listOpts...)
 			return len(remaining.Items) == 0, err
 		})
 		if err != nil {

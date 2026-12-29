@@ -138,7 +138,7 @@ func (u *Updater) check(ctx context.Context) (outcome, error) {
 		if err != nil || running {
 			return outcome{}, err
 		}
-		if !u.attempted(last) {
+		if !attempted(last) {
 			return actionRequired(
 				"An upgrade started outside of automatic updates did not finish. The cluster's administrator must complete it first",
 			)
@@ -150,12 +150,14 @@ func (u *Updater) check(ctx context.Context) (outcome, error) {
 	}
 
 	installed := last
-	if last.Info.Status == common.StatusFailed {
-		retry, err := u.retryable(last, version)
+	switch last.Info.Status {
+	case common.StatusDeployed:
+	case common.StatusFailed:
+		again, err := u.retryable(last, version)
 		if err != nil {
 			return outcome{}, err
 		}
-		if !retry {
+		if !again {
 			return failed(last.Chart.Metadata.Version)
 		}
 		deployed, err := u.Helm.Releases.Deployed(u.Release)
@@ -165,7 +167,7 @@ func (u *Updater) check(ctx context.Context) (outcome, error) {
 		if installed, err = asRelease(deployed); err != nil {
 			return outcome{}, err
 		}
-	} else if last.Info.Status != common.StatusDeployed {
+	default:
 		return outcome{}, fmt.Errorf("release %s is %s in Helm", u.Release, last.Info.Status)
 	}
 
@@ -197,7 +199,10 @@ func (u *Updater) check(ctx context.Context) (outcome, error) {
 		return result, fmt.Errorf("download the authorized release: %w", err)
 	}
 	if chart.Name() != chartName || chart.Metadata.Version != version {
-		return actionRequired("The authorized digest identifies %s %s. Expected worker version %s", chart.Name(), chart.Metadata.Version, version)
+		return actionRequired(
+			"The authorized digest identifies %s %s. Expected worker version %s",
+			chart.Name(), chart.Metadata.Version, version,
+		)
 	}
 	// An empty range would match every version.
 	unattended := chart.Metadata.Annotations[fromAnnotation]
@@ -236,10 +241,10 @@ func notRunning(version string) (outcome, error) {
 // Interruptions are retried a few times. A real failure waits until the
 // administrator authorizes another release.
 func (u *Updater) retryable(last *release.Release, target string) (bool, error) {
-	version := last.Chart.Metadata.Version
-	if !u.attempted(last) {
+	if !attempted(last) {
 		return false, nil
 	}
+	version := last.Chart.Metadata.Version
 	if version != target {
 		return true, nil
 	}
@@ -287,7 +292,8 @@ func (u *Updater) upgrade(ctx context.Context, chart *chartv2.Chart, revision in
 	upgrade.Labels = map[string]string{attemptLabel: u.attempt(revision + 1)}
 	if _, err := upgrade.RunWithContext(ctx, u.Release, chart, map[string]any{}); err != nil {
 		last, lastErr := u.last()
-		if lastErr == nil && last.Version > revision && last.Labels[attemptLabel] != u.attempt(last.Version) {
+		newer := lastErr == nil && last.Version > revision
+		if newer && last.Labels[attemptLabel] != u.attempt(last.Version) {
 			slog.InfoContext(ctx, "another upgrade started first")
 			return outcome{}, nil
 		}
@@ -318,6 +324,7 @@ type revisionDriver struct {
 	revision int
 }
 
+// Create stores rel only if it is the revision the check decided on.
 func (d revisionDriver) Create(key string, rel helmrelease.Releaser) error {
 	created, err := asRelease(rel)
 	if err != nil {
@@ -342,13 +349,13 @@ func (d revisionDriver) Delete(key string) (helmrelease.Releaser, error) {
 func (u *Updater) attempt(revision int) string { return fmt.Sprintf("%d.%s", revision, u.PodUID) }
 
 // attempted reports whether an Updater, and not an administrator, created rel.
-func (u *Updater) attempted(rel *release.Release) bool {
+func attempted(rel *release.Release) bool {
 	return strings.HasPrefix(rel.Labels[attemptLabel], fmt.Sprintf("%d.", rel.Version))
 }
 
 // running reports whether someone may still be working on a pending release.
 func (u *Updater) running(ctx context.Context, rel *release.Release) (bool, error) {
-	if !u.attempted(rel) {
+	if !attempted(rel) {
 		return time.Since(rel.Info.LastDeployed) < manualUpgrade, nil
 	}
 	var pods corev1.PodList
@@ -356,7 +363,8 @@ func (u *Updater) running(ctx context.Context, rel *release.Release) (bool, erro
 		return false, fmt.Errorf("list update pods: %w", err)
 	}
 	for _, pod := range pods.Items {
-		if rel.Labels[attemptLabel] == fmt.Sprintf("%d.%s", rel.Version, pod.UID) && !finished(&pod) {
+		attempt := fmt.Sprintf("%d.%s", rel.Version, pod.UID)
+		if rel.Labels[attemptLabel] == attempt && !finished(&pod) {
 			return true, nil
 		}
 	}
@@ -452,7 +460,8 @@ func (u *Updater) rollout(ctx context.Context) (string, error) {
 			continue
 		}
 		want, status := *dep.Spec.Replicas, dep.Status
-		if status.ObservedGeneration < dep.Generation || status.UpdatedReplicas < want || status.AvailableReplicas < want || status.Replicas > want {
+		stale := status.ObservedGeneration < dep.Generation || status.UpdatedReplicas < want
+		if stale || status.AvailableReplicas < want || status.Replicas > want {
 			return dep.Name, nil
 		}
 	}

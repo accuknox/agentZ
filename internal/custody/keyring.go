@@ -85,7 +85,8 @@ func (k *Keyring) Ensure(ctx context.Context, installation, replace string) (jos
 	if err != nil {
 		return jose.JSONWebKey{}, nil, err
 	}
-	if slices.ContainsFunc(keys, func(key storedKey) bool { return key.closed == installation }) {
+	closed := slices.ContainsFunc(keys, func(key storedKey) bool { return key.closed == installation })
+	if closed {
 		return jose.JSONWebKey{}, nil, ErrKeyUnavailable
 	}
 	last := len(keys) - 1
@@ -121,7 +122,8 @@ func (k *Keyring) Prove(ctx context.Context, organization string, installation u
 		return "", err
 	}
 	var challenge Challenge
-	if err := jsonv2.Unmarshal(plaintext, &challenge, jsonv2.RejectUnknownMembers(true)); err != nil {
+	err = jsonv2.Unmarshal(plaintext, &challenge, jsonv2.RejectUnknownMembers(true))
+	if err != nil {
 		return "", ErrInvalidEnvelope
 	}
 	addressed := challenge.Organization == organization && challenge.Installation == installation && challenge.KeyID == keyID
@@ -161,7 +163,8 @@ func (k *Keyring) Close(ctx context.Context, installation string) error {
 			}
 		}
 		// A concurrent Ensure may take this generation first, so look again.
-		if _, err := k.add(ctx, len(keys)+1, map[string]any{"key_id": "", "closed": installation}); err != nil {
+		marker := map[string]any{"key_id": "", "closed": installation}
+		if _, err := k.add(ctx, len(keys)+1, marker); err != nil {
 			return err
 		}
 	}

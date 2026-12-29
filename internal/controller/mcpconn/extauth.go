@@ -147,7 +147,7 @@ func (r *ExtAuthRuntimeReconciler) runtimeNeeded(ctx context.Context, ns string)
 		return false, err
 	}
 	for _, sandbox := range sandboxes.Items {
-		if !configuration.Staged(&sandbox) && sandbox.DeletionTimestamp.IsZero() {
+		if configuration.Live(&sandbox) {
 			return true, nil
 		}
 	}
@@ -156,7 +156,7 @@ func (r *ExtAuthRuntimeReconciler) runtimeNeeded(ctx context.Context, ns string)
 		return false, fmt.Errorf("list mcp connections for ext auth runtime: %w", err)
 	}
 	for i := range connections.Items {
-		if !configuration.Staged(&connections.Items[i]) && connections.Items[i].DeletionTimestamp.IsZero() {
+		if configuration.Live(&connections.Items[i]) {
 			return true, nil
 		}
 	}
@@ -169,7 +169,8 @@ func (r *ExtAuthRuntimeReconciler) runtimeNeeded(ctx context.Context, ns string)
 		if !configuration.Live(provider) {
 			continue
 		}
-		if inference.Compatible(provider.Spec) != nil || provider.Spec.Kind.IsSubscription() || r.DelegationNamespace != "" {
+		brokered := inference.Compatible(provider.Spec) != nil || provider.Spec.Kind.IsSubscription()
+		if brokered || r.DelegationNamespace != "" {
 			return true, nil
 		}
 	}
@@ -306,16 +307,11 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 	if r.DelegationNamespace != "" {
 		args = append(args, "--delegation-enabled")
 	}
-	if r.Destinations.Private {
-		protected, err := networkpolicy.APIServerAddrs(ctx, r.APIReader)
-		if err != nil {
-			return err
-		}
-		args = append(args, "--private-destinations")
-		for _, addr := range protected {
-			args = append(args, "--protected-address", addr.String())
-		}
+	private, err := r.Destinations.Args(ctx, r.APIReader)
+	if err != nil {
+		return err
 	}
+	args = append(args, private...)
 	return r.apply(ctx, deployment, labels, ownerRefs, func() {
 		templateAnnotations := maps.Clone(deployment.Spec.Template.Annotations)
 		container := corev1.Container{
@@ -515,7 +511,8 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthOpenBao(ctx context.Context, 
 	var paths []string
 	for _, p := range providers.Items {
 		cfg := inference.Compatible(p.Spec)
-		if cfg != nil && cfg.AuthMode == agentzv1alpha1.CompatibleProviderAuthModeAPIKey && p.Spec.CredentialRevision != "" && configuration.Live(&p) {
+		keyed := cfg != nil && cfg.AuthMode == agentzv1alpha1.CompatibleProviderAuthModeAPIKey
+		if keyed && p.Spec.CredentialRevision != "" && configuration.Live(&p) {
 			paths = append(paths, inference.CredentialPath(ns, p.Name, p.Spec.Kind, p.Spec.CredentialRevision))
 		}
 	}

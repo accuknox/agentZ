@@ -19,11 +19,7 @@ func (l Local) Ready(ctx context.Context, target Target, queue, checkSession boo
 	if err != nil {
 		return false, err
 	}
-	return Ready(ctx, client, target.Agent, target.Session, queue, checkSession)
-}
-
-// Ready checks the native session using an already resolved client.
-func Ready(ctx context.Context, client gatewayapi.ClientWithResponsesInterface, agent, id string, queue, checkSession bool) (bool, error) {
+	agent, id := target.Agent, target.Session
 	var pendingPermissions, pendingForms, running bool
 	var session *gatewayapi.SessionGetResp
 	checks, checkCtx := errgroup.WithContext(ctx)
@@ -87,8 +83,7 @@ func Ready(ctx context.Context, client gatewayapi.ClientWithResponsesInterface, 
 			return false, nil
 		}
 		outcome := session.JSON200.Data.Outcome
-		failed := outcome != nil && *outcome == gatewayapi.OpencodeSessionInfoOutcomeFailed
-		if failed {
+		if outcome != nil && *outcome == gatewayapi.OpencodeSessionInfoOutcomeFailed {
 			return true, ErrPreviousRun
 		}
 	}

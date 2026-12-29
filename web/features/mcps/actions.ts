@@ -22,8 +22,6 @@ import {
   type Credential,
   type PreparedCredential,
   type Error as GatewayError,
-  type McpConnectionAuthLocation,
-  type McpConnectionOAuthAuth,
 } from "@/lib/gateway/client"
 import {
   zCredentialPurpose,
@@ -34,22 +32,23 @@ import {
   zStartMcpConnectionReauthorizationRequestWritable,
   zSubmitCredentialRequest,
 } from "@/lib/gateway/client/zod.gen"
-import { defaultMcpAuthLocation, mcpFormSchema, type McpFormInput } from "@/lib/validation/mcp"
+import { mcpFormSchema, type McpFormInput } from "@/lib/validation/mcp"
 import { mcpsTag } from "@/data/cache"
 import type { FormState } from "@/data/types"
 import type { ManualClient } from "@/features/credentials/use-provider-sign-in"
 import { mcpOAuthCallbackURL } from "@/lib/mcp-oauth-callback-url"
 import type { GatewayScope } from "@/lib/gateway/call"
-import type { McpReplacement, McpServerSettings } from "./sealing"
+import {
+  serverSettings,
+  type McpReplacement,
+  type McpServerSettings,
+  type McpSignInSettings,
+} from "./sealing"
 
 export type McpResult =
   | { error: GatewayError }
   | { success: true }
   | { status: "oauth_pending"; oauth: { flowId: string; url: string } }
-
-export type McpSignInSettings = Omit<McpServerSettings, "location"> & {
-  auth: McpConnectionOAuthAuth
-}
 
 /** Starts a provider sign-in where the connection will run. */
 export async function startMcpSignInAction(
@@ -101,28 +100,14 @@ export async function submitScopedMcpFormAction(
     return { error: { code: "oauth_required", message: "Sign in to the provider first." } }
   }
   const token = values.auth_mode === "bearer" ? values.bearer_token : undefined
-  let location: McpConnectionAuthLocation = defaultMcpAuthLocation
-  if (values.bearer_location_header_name) {
-    const prefix = values.bearer_location_header_prefix
-    location = {
-      header: {
-        name: values.bearer_location_header_name,
-        ...(prefix !== undefined && { prefix }),
-      },
-    }
-  }
+  const { name, endpoint, location } = serverSettings(values)
   const call = serverCall(scope.workspaceId, scope.organizationId, scope.installationId)
   const result = await createMcpConnection({
     ...call,
     headers: { ...call.headers, "Idempotency-Key": operation },
     body: {
-      name: values.name,
-      endpoint: {
-        url: values.endpoint_url,
-        timeout: values.endpoint_timeout,
-        insecure_skip_verify: false,
-        headers: Object.fromEntries(values.extra_headers.map(({ key, value }) => [key, value])),
-      },
+      name,
+      endpoint,
       auth: token ? { bearer: { location } } : {},
       credentials: token ? { bearer: { token } } : {},
     },

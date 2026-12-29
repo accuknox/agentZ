@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	baoapi "github.com/openbao/openbao/api/v2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // ReceiptField is the member of a stored credential that holds its receipt.
@@ -219,6 +221,35 @@ func Retire(ctx context.Context, kv *baoapi.KVv2, path string) error {
 	}
 	receipt := Receipt{Binding: Binding{Operation: revision}, Outcome: OutcomeAccepted}
 	return retire(ctx, kv, path, metadata.CurrentVersion, receipt)
+}
+
+// supersededAnnotation lists replaced credential revisions that are still
+// stored, separated by spaces. The spec cannot hold them: changing it would roll
+// out a policy or raise the generation that delegated routes are bound to.
+const supersededAnnotation = "agentz.accuknox.com/superseded-credentials"
+
+// Superseded returns the replaced credential revisions obj still stores.
+func Superseded(obj metav1.Object) []string {
+	return strings.Fields(obj.GetAnnotations()[supersededAnnotation])
+}
+
+// Supersede remembers a replaced revision until ForgetSuperseded drops them all.
+func Supersede(obj metav1.Object, revision string) {
+	revisions := Superseded(obj)
+	if revision == "" || slices.Contains(revisions, revision) {
+		return
+	}
+	annotations := obj.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[supersededAnnotation] = strings.Join(append(revisions, revision), " ")
+	obj.SetAnnotations(annotations)
+}
+
+// ForgetSuperseded records that no replaced revision is stored.
+func ForgetSuperseded(obj metav1.Object) {
+	delete(obj.GetAnnotations(), supersededAnnotation)
 }
 
 // Remover returns how a controller removes the secret at a revision's path. On

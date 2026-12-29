@@ -65,9 +65,8 @@ cilium install --version 1.19.5 \
 cilium status --wait
 ```
 
-This disables automatic retries for traffic that passes through Cilium's HTTP proxy. A tool may
-already have changed data or a model request may already have incurred a charge when the response
-fails. Repeating that request can repeat the effect.
+This turns off automatic retries in Cilium's HTTP proxy. When a response fails, the tool call or
+model request may already have taken effect, and a retry would repeat it.
 
 Read more: <https://docs.cilium.io/en/stable/gettingstarted/k8s-install-default/>
 
@@ -796,9 +795,9 @@ YAML
 3. Install SPIRE. You cannot change the trust domain after a customer cluster joins.
 
 The [SPIRE Helm values](../../deploy/helm/spire-values.yaml) create a dedicated root CA in the
-`spire` namespace. cert-manager renews its ten-year certificate using the same key. SPIRE requests
-a 21-day intermediate CA from cert-manager and uses it to sign gateway and worker identities.
-Workers keep trusting the same root when SPIRE rotates the intermediate.
+`spire` namespace. cert-manager renews its ten-year certificate using the same key. SPIRE requests a
+21-day intermediate CA from cert-manager and uses it to sign gateway and worker identities. Workers
+keep trusting the same root when SPIRE rotates the intermediate.
 
 ```bash
 helm upgrade --install spire-crds spire-crds --namespace spire --version 0.6.1 \
@@ -810,8 +809,8 @@ helm upgrade --install spire spire --namespace spire --version 0.31.2 \
 kubectl wait -n spire --for=condition=Ready certificate/spire-server issuer/spire-server-ca --timeout=180s
 ```
 
-Back up the `spire-server-ca-keys` Secret securely alongside the SPIRE database. Losing the root
-key can require re-enrolling every customer cluster.
+Back up the `spire-server-ca-keys` Secret securely alongside the SPIRE database. Losing the root key
+can require re-enrolling every customer cluster.
 
 4. In `agentz-values.yaml`, add the following under `gateway` and rerun the
    [AgentZ Helm command](#install-agentz):

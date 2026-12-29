@@ -1,23 +1,15 @@
 "use client"
 
-import { useRouter } from "next/navigation"
-import { useEffect } from "react"
-import type { listWorkspaceRemovals } from "@/data/cleanup"
-
 import { RemovalTable } from "@/components/removal-table"
-type Deletions = Awaited<ReturnType<typeof listWorkspaceRemovals>>
+import type { listWorkspaceRemovals } from "@/data/retirement"
+import { useRefreshWhile } from "@/hooks/use-refresh-while"
 
-export function WorkspaceRemovals({ rows }: { rows: Deletions }) {
-  const router = useRouter()
-  const waiting = rows.some((row) => row.phase !== "abandoned")
-  useEffect(() => {
-    if (!waiting) return
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") router.refresh()
-    }, 10000)
-    return () => window.clearInterval(timer)
-  }, [router, waiting])
-
+export function WorkspaceRemovals({
+  rows,
+}: {
+  rows: Awaited<ReturnType<typeof listWorkspaceRemovals>>
+}) {
+  useRefreshWhile(rows.some((row) => row.phase !== "abandoned"))
   return (
     <RemovalTable
       title="Workspace deletions"

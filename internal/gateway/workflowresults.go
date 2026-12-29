@@ -30,6 +30,7 @@ import (
 
 type pendingResultsArgs struct{}
 
+// Kind identifies the sweep that collects results workers still hold.
 func (pendingResultsArgs) Kind() string { return "pending_worker_results" }
 
 type resultSource struct {
@@ -78,7 +79,9 @@ func (s *Service) receivePendingResults(ctx context.Context, _ *river.Job[pendin
 							ctx, "receive worker results", slog.String("installation", next.InstallationID.String()),
 							slog.Any("err", err),
 						)
-					} else if more {
+						continue
+					}
+					if more {
 						next.repeat = true
 						queue <- next
 					}
@@ -108,7 +111,8 @@ func (s *Service) receiveWorkflowResults(ctx context.Context, installation uuid.
 	receipts.SetLimit(4)
 	for _, item := range page.Results {
 		var result results.Completion
-		if item.Etag == "" || len(item.ResultJson) > results.MaxBytes || json.Unmarshal(item.ResultJson, &result) != nil {
+		malformed := item.Etag == "" || len(item.ResultJson) > results.MaxBytes
+		if malformed || json.Unmarshal(item.ResultJson, &result) != nil {
 			failed = errors.New("invalid pending workflow result")
 			continue
 		}
@@ -225,12 +229,14 @@ func (s *Service) commitWorkflowResult(ctx context.Context, installation uuid.UU
 			Outcome:        string(outcome),
 		})
 	}
-	return retry.OnError(retry.DefaultRetry, func(err error) bool {
+	conflicted := func(err error) bool {
 		conflict, ok := errors.AsType[*pgconn.PgError](err)
 		return ok && (conflict.Code == "40001" || conflict.Code == "40P01")
-	}, func() error {
+	}
+	commit := func() error {
 		return pgx.BeginTxFunc(ctx, s.db.pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, record)
-	})
+	}
+	return retry.OnError(retry.DefaultRetry, conflicted, commit)
 }
 
 func workflowResultAllowed(ctx context.Context, q *gatewaydb.Queries, installation uuid.UUID, c *results.Completion, scheduleUID string) (bool, error) {
@@ -241,20 +247,20 @@ func workflowResultAllowed(ctx context.Context, q *gatewaydb.Queries, installati
 		InstallationID: installation,
 		RunUid:         string(run.UID),
 	})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
 	if err == nil {
 		var original api.WorkflowDelivery
-		disagrees := existing.WorkspaceID != c.WorkspaceID || existing.AgentName != run.Spec.AgentName || existing.WorkflowName != run.Spec.WorkflowName ||
-			existing.RunName != run.Name || existing.ScheduleUid != scheduleUID || json.Unmarshal(
-			existing.Delivery, &original,
-		) != nil || original != *d
-		if disagrees {
+		decodeErr := json.Unmarshal(existing.Delivery, &original)
+		sameAgent := existing.WorkspaceID == c.WorkspaceID && existing.AgentName == run.Spec.AgentName
+		sameRun := existing.WorkflowName == run.Spec.WorkflowName && existing.RunName == run.Name && existing.ScheduleUid == scheduleUID
+		if !sameAgent || !sameRun || decodeErr != nil || original != *d {
 			return false, errors.New("workflow result disagrees with the admitted run")
 		}
 		if existing.DeleteRequested {
 			return false, nil
 		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
 	}
 	target, err := q.GatewayLockWorkflowDestination(ctx, gatewaydb.GatewayLockWorkflowDestinationParams{
 		InstallationID: installation,
@@ -270,7 +276,8 @@ func workflowResultAllowed(ctx context.Context, q *gatewaydb.Queries, installati
 	if err != nil {
 		return false, err
 	}
-	if target.Generation != d.Generation || target.CreatedAt.Time.UnixMicro() != d.SessionCreatedAt || target.KubernetesUid != d.AgentUID {
+	sameSession := target.Generation == d.Generation && target.CreatedAt.Time.UnixMicro() == d.SessionCreatedAt
+	if !sameSession || target.KubernetesUid != d.AgentUID {
 		return false, nil
 	}
 	if scheduleUID != "" {
@@ -284,10 +291,10 @@ func workflowResultAllowed(ctx context.Context, q *gatewaydb.Queries, installati
 		if err != nil {
 			return false, fmt.Errorf("confirm workflow schedule: %w", err)
 		}
-		stale := schedule.InstallationID != installation || schedule.OrganizationID != org || schedule.AgentName != run.Spec.AgentName ||
-			schedule.WorkflowName != run.Spec.WorkflowName || schedule.Name != run.Spec.ScheduleRef.Name ||
-			schedule.Restriction == "delete" || schedule.DeletedAt.Valid
-		if stale {
+		sameScope := schedule.InstallationID == installation && schedule.OrganizationID == org && schedule.AgentName == run.Spec.AgentName
+		sameSchedule := schedule.WorkflowName == run.Spec.WorkflowName && schedule.Name == run.Spec.ScheduleRef.Name
+		retired := schedule.Restriction == "delete" || schedule.DeletedAt.Valid
+		if !sameScope || !sameSchedule || retired {
 			return false, nil
 		}
 	}
@@ -305,10 +312,11 @@ func workflowResultAllowed(ctx context.Context, q *gatewaydb.Queries, installati
 	if err != nil {
 		return false, err
 	}
-	return resolveAgentUseAccess(ctx, q, resourceAccess{
+	actor := resourceAccess{
 		organizationID: org,
 		workspaceID:    c.WorkspaceID,
 		userID:         d.ActorID,
 		effective:      effective,
-	}, run.Spec.AgentName)
+	}
+	return resolveAgentUseAccess(ctx, q, actor, run.Spec.AgentName)
 }

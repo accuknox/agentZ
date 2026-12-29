@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/custody"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
@@ -131,6 +132,22 @@ func (s *Service) listCredentials(ctx context.Context, scope credentialScope, pe
 	return rows, nil
 }
 
+func (a resourceAccess) credentialScope(kind custody.Kind) (credentialScope, error) {
+	if a.installationID == "" {
+		return credentialScope{}, errHostedCredential
+	}
+	id, err := uuid.Parse(a.installationID)
+	if err != nil {
+		return credentialScope{}, fmt.Errorf("parse installation ID: %w", err)
+	}
+	return credentialScope{
+		installationID: id,
+		organizationID: a.organizationID,
+		workspaceID:    a.workspaceID,
+		kind:           kind,
+	}, nil
+}
+
 func (s *Service) credentialWorkspace(ctx context.Context, op gatewaydb.CredentialOperation) (gatewaydb.Workspace, error) {
 	workspace, err := s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
 		ID:             op.WorkspaceID.String,
@@ -140,6 +157,37 @@ func (s *Service) credentialWorkspace(ctx context.Context, op gatewaydb.Credenti
 		return workspace, fmt.Errorf("read workspace: %w", err)
 	}
 	return workspace, nil
+}
+
+// credentialAuthor returns what op's author may do now, since a value can wait
+// for its cluster long after they lost access. It reports false once op's
+// workspace was deleted or moved to another cluster.
+func (s *Service) credentialAuthor(ctx context.Context, op gatewaydb.CredentialOperation) (resourceAccess, bool, error) {
+	a := resourceAccess{
+		installationID: op.InstallationID.String(),
+		userID:         op.ActorID,
+		organizationID: op.OrganizationID,
+		workspaceID:    op.WorkspaceID.String,
+	}
+	if op.WorkspaceID.Valid {
+		workspace, err := s.credentialWorkspace(ctx, op)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return a, false, nil
+		}
+		if err != nil {
+			return a, false, err
+		}
+		if workspace.DeletedAt.Valid || workspace.InstallationID.Bytes != op.InstallationID {
+			return a, false, nil
+		}
+		a.namespace = workspace.Namespace
+	}
+	effective, err := authorization.New(s.db.queries).Resolve(ctx, authorization.Subject{
+		UserID:         op.ActorID,
+		OrganizationID: op.OrganizationID,
+	})
+	a.effective = effective
+	return a, err == nil, err
 }
 
 // credentialIntent is a request to give a resource a new credential.
@@ -171,6 +219,8 @@ var (
 	errCredentialReused = apiutil.Conflict(
 		"This request ID was already used for something else", errors.New("credential operation was reused"),
 	)
+	errHostedCredential = apiutil.Conflict("Hosted does not use encrypted submissions",
+		errors.New("encrypted credential submitted for Hosted"))
 	errKeyNotApproved = apiutil.NewError(http.StatusConflict, "encryption_key_not_approved",
 		"An organization superadmin must approve this cluster's encryption key before you can save credentials",
 		errors.New("installation has no approved recipient key"))
@@ -268,7 +318,8 @@ func (s *Service) reserveCredential(ctx context.Context, intent credentialIntent
 	}
 	if intent.purpose == gatewaydb.CredentialPurposeReplace {
 		current, err := s.db.queries.GatewayFindCredential(ctx, intent.named(intent.resourceName))
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && current.State != gatewaydb.CredentialStateActive {
+		inactive := err == nil && current.State != gatewaydb.CredentialStateActive
+		if errors.Is(err, pgx.ErrNoRows) || inactive {
 			return op, apiutil.NotFound("There is no active credential to replace", errors.New("credential is not active"))
 		}
 		if err != nil {
@@ -490,7 +541,8 @@ func (s *Service) submitCredential(ctx context.Context, scope credentialScope, i
 		if err != nil {
 			return fmt.Errorf("measure queued credentials: %w", err)
 		}
-		if usage.Operations >= maxQueuedCredentials || usage.Bytes+int64(len(envelope)) > maxQueuedCredentialBytes {
+		full := usage.Operations >= maxQueuedCredentials || usage.Bytes+int64(len(envelope)) > maxQueuedCredentialBytes
+		if full {
 			return apiutil.NewError(http.StatusConflict, "credential_queue_full",
 				"Too many credentials are waiting for this cluster. Reconnect it, or cancel some of them",
 				errors.New("credential queue is full"))
@@ -511,16 +563,16 @@ func (s *Service) submitCredential(ctx context.Context, scope credentialScope, i
 	return credentialView(op), nil
 }
 
-// credentialStatus returns the recorded progress of one credential.
-func (s *Service) credentialStatus(ctx context.Context, scope credentialScope, id uuid.UUID) (gatewayapi.Credential, *apiutil.APIError) {
+// scopedCredential reads a credential of scope. Any other is not found.
+func (s *Service) scopedCredential(ctx context.Context, scope credentialScope, id uuid.UUID) (gatewaydb.CredentialOperation, *apiutil.APIError) {
 	op, err := s.db.queries.GatewayGetCredential(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !scope.holds(op) {
-		return gatewayapi.Credential{}, credentialNotFound(id)
+		return op, credentialNotFound(id)
 	}
 	if err != nil {
-		return gatewayapi.Credential{}, apiutil.RequestFailed(fmt.Errorf("read credential: %w", err))
+		return op, apiutil.RequestFailed(fmt.Errorf("read credential: %w", err))
 	}
-	return credentialView(op), nil
+	return op, nil
 }
 
 // cancelCredential records the decision to discard a value. The cluster
@@ -553,24 +605,23 @@ func (s *Service) cancelCredential(ctx context.Context, scope credentialScope, i
 	return credentialView(op), nil
 }
 
-// serveCredential reads, submits or cancels a credential that the caller has
-// already been authorized for.
-func (s *Service) serveCredential(w http.ResponseWriter, r *http.Request, scope credentialScope, id uuid.UUID, actorID string) {
-	var credential gatewayapi.Credential
+// serveCredential reads, submits or cancels op, which the caller has already
+// been authorized for.
+func (s *Service) serveCredential(w http.ResponseWriter, r *http.Request, scope credentialScope, op gatewaydb.CredentialOperation, actorID string) {
+	credential := credentialView(op)
 	var apiErr *apiutil.APIError
 	code := http.StatusAccepted
 	switch r.Method {
 	case http.MethodGet:
 		code = http.StatusOK
-		credential, apiErr = s.credentialStatus(r.Context(), scope, id)
 	case http.MethodPut:
 		r.Body = http.MaxBytesReader(w, r.Body, custody.MaxEnvelope+1<<10)
 		var req gatewayapi.SubmitCredentialRequest
 		if apiErr = apiutil.DecodeJSONBody(r, &req, false); apiErr == nil {
-			credential, apiErr = s.submitCredential(r.Context(), scope, id, actorID, req.Envelope)
+			credential, apiErr = s.submitCredential(r.Context(), scope, op.ID, actorID, req.Envelope)
 		}
 	case http.MethodPost:
-		credential, apiErr = s.cancelCredential(r.Context(), scope, id)
+		credential, apiErr = s.cancelCredential(r.Context(), scope, op.ID)
 	}
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -653,6 +704,22 @@ func lockCredential(ctx context.Context, q *gatewaydb.Queries, scope credentialS
 	return op, nil
 }
 
+func (s *Service) credentialUnresolved(ctx context.Context, id uuid.UUID) (bool, error) {
+	op, err := s.db.queries.GatewayGetCredential(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read credential: %w", err)
+	}
+	switch op.State {
+	case gatewaydb.CredentialStateReserved, gatewaydb.CredentialStateQueued,
+		gatewaydb.CredentialStateAccepted, gatewaydb.CredentialStateClosing:
+		return true, nil
+	}
+	return false, nil
+}
+
 func credentialNotFound(id uuid.UUID) *apiutil.APIError {
 	return apiutil.NotFound("Credential was not found", fmt.Errorf("credential %s was not found", id))
 }
@@ -670,11 +737,7 @@ func credentialStoreError(err error) *apiutil.APIError {
 		}
 		return errCredentialReused
 	}
-	_, ok := errors.AsType[interface {
-		error
-		GRPCStatus() *status.Status
-	}](err)
-	if ok {
+	if _, ok := status.FromError(err); ok {
 		return clusterCallError(err)
 	}
 	return apiutil.RequestFailed(err)
@@ -1043,7 +1106,8 @@ func pendingCredentials(rows []gatewaydb.GatewayListCredentialsRow) map[string]g
 	for _, row := range rows {
 		id := row.ResourceID.String()
 		_, exists := pending[id]
-		if row.State == gatewaydb.CredentialStateRemoving || !exists && row.State != gatewaydb.CredentialStateActive {
+		firstPending := !exists && row.State != gatewaydb.CredentialStateActive
+		if row.State == gatewaydb.CredentialStateRemoving || firstPending {
 			pending[id] = row
 		}
 	}

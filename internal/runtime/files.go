@@ -37,12 +37,6 @@ const (
 	agentDialLimit = 2 * time.Second
 )
 
-// AgentFiles runs operations on the home of an agent. It returns the HTTP
-// response of the agent's filesystem server, or a gRPC status when none came.
-type AgentFiles interface {
-	Do(ctx context.Context, req *pb.AgentFileRequest, body io.Reader) (*http.Response, error)
-}
-
 type fileRoute struct {
 	method, path string
 	transfer     bool
@@ -130,11 +124,10 @@ func (f LocalFiles) send(ctx context.Context, agt *api.Agent, route fileRoute, r
 		}
 	}
 	headers := map[string]string{
-		"Range":         req.GetConditions().GetRange(),
-		"If-Range":      req.GetConditions().GetIfRange(),
-		"If-Match":      req.GetConditions().GetIfMatch(),
-		"If-None-Match": req.GetConditions().GetIfNoneMatch(),
-
+		"Range":                    req.GetConditions().GetRange(),
+		"If-Range":                 req.GetConditions().GetIfRange(),
+		"If-Match":                 req.GetConditions().GetIfMatch(),
+		"If-None-Match":            req.GetConditions().GetIfNoneMatch(),
 		"X-Agentz-Skill-Decisions": req.SkillDecisions,
 	}
 	for name, value := range headers {
@@ -274,7 +267,8 @@ func (s *agentFiles) serve(stream fileStream, transfer bool) error {
 // RemoteFiles reaches agents through the runtime at the other end of Conn.
 type RemoteFiles struct{ Conn grpc.ClientConnInterface }
 
-// Do runs req on the cluster of the agent it names.
+// Do runs req on the cluster of the agent it names. It returns the HTTP
+// response of the agent's filesystem server, or a gRPC status when none came.
 func (f RemoteFiles) Do(ctx context.Context, req *pb.AgentFileRequest, body io.Reader) (*http.Response, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	runtime := pb.NewAgentFilesClient(f.Conn)
@@ -431,6 +425,7 @@ type chunkReader struct {
 	rest []byte
 }
 
+// Read copies the chunks that next returns.
 func (r *chunkReader) Read(p []byte) (int, error) {
 	for len(r.rest) == 0 {
 		data, err := r.next()

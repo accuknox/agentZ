@@ -52,25 +52,21 @@ func (s *Service) agentSecretScope(ctx context.Context, name string) (credential
 	if !ok || auth.claims == nil {
 		return credentialScope{}, apiutil.RequestFailed(errors.New("missing request authentication"))
 	}
-	if auth.installationID == "" {
-		return credentialScope{}, apiutil.Conflict("This agent runs on Hosted, which does not use encrypted submissions",
-			errors.New("encrypted secret submitted for a hosted agent"))
+	a := resourceAccess{
+		installationID: auth.installationID,
+		organizationID: auth.claims.OrganizationID,
+		workspaceID:    auth.workspaceID,
 	}
-	installationID, err := uuid.Parse(auth.installationID)
+	scope, err := a.credentialScope(custody.KindAgentSecret)
 	if err != nil {
-		return credentialScope{}, apiutil.RequestFailed(fmt.Errorf("parse installation ID: %w", err))
+		return scope, credentialStoreError(err)
 	}
 	uid, apiErr := s.secretAgentUID(ctx, auth.tenantNamespace, name)
 	if apiErr != nil {
 		return credentialScope{}, apiErr
 	}
-	return credentialScope{
-		installationID: installationID,
-		organizationID: auth.claims.OrganizationID,
-		workspaceID:    auth.workspaceID,
-		kind:           custody.KindAgentSecret,
-		agentUID:       string(uid),
-	}, nil
+	scope.agentUID = string(uid)
+	return scope, nil
 }
 
 // PrepareSecretCredential handles POST /api/secret/{agentName}/credential.
@@ -195,62 +191,47 @@ func (s *Service) allowSecretHosts(ctx context.Context, scope credentialScope, i
 
 // SubmitSecretCredential handles PUT /api/secret/{agentName}/credential/{credentialId}.
 func (s *Service) SubmitSecretCredential(w http.ResponseWriter, r *http.Request, name gatewayapi.AgentNamePath, id gatewayapi.CredentialIDPath) {
+	s.secretCredential(w, r, name, id)
+}
+
+// GetSecretCredential handles GET /api/secret/{agentName}/credential/{credentialId}.
+func (s *Service) GetSecretCredential(w http.ResponseWriter, r *http.Request, name gatewayapi.AgentNamePath, id gatewayapi.CredentialIDPath) {
+	s.secretCredential(w, r, name, id)
+}
+
+// CancelSecretCredential handles POST /api/secret/{agentName}/credential/{credentialId}/cancel.
+func (s *Service) CancelSecretCredential(w http.ResponseWriter, r *http.Request, name gatewayapi.AgentNamePath, id gatewayapi.CredentialIDPath) {
+	s.secretCredential(w, r, name, id)
+}
+
+func (s *Service) secretCredential(w http.ResponseWriter, r *http.Request, name string, id uuid.UUID) {
 	claims, apiErr := externalWorkspaceClaims(r.Context())
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, custody.MaxEnvelope+1<<10)
-	var req gatewayapi.SubmitCredentialRequest
-	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	s.respondCredential(w, r, name, func(ctx context.Context, scope credentialScope) (gatewayapi.Credential, *apiutil.APIError) {
-		return s.submitCredential(ctx, scope, id, claims.UserID, req.Envelope)
-	}, http.StatusAccepted)
-}
-
-// GetSecretCredential handles GET /api/secret/{agentName}/credential/{credentialId}.
-func (s *Service) GetSecretCredential(w http.ResponseWriter, r *http.Request, name gatewayapi.AgentNamePath, id gatewayapi.CredentialIDPath) {
-	s.respondCredential(w, r, name, func(ctx context.Context, scope credentialScope) (gatewayapi.Credential, *apiutil.APIError) {
-		return s.credentialStatus(ctx, scope, id)
-	}, http.StatusOK)
-}
-
-// CancelSecretCredential handles POST /api/secret/{agentName}/credential/{credentialId}/cancel.
-func (s *Service) CancelSecretCredential(w http.ResponseWriter, r *http.Request, name gatewayapi.AgentNamePath, id gatewayapi.CredentialIDPath) {
-	s.respondCredential(w, r, name, func(ctx context.Context, scope credentialScope) (gatewayapi.Credential, *apiutil.APIError) {
-		return s.cancelCredential(ctx, scope, id)
-	}, http.StatusAccepted)
-}
-
-func (s *Service) respondCredential(w http.ResponseWriter, r *http.Request, name string, act func(context.Context, credentialScope) (gatewayapi.Credential, *apiutil.APIError), code int) {
 	scope, apiErr := s.agentSecretScope(r.Context(), name)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	credential, apiErr := act(r.Context(), scope)
+	op, apiErr := s.scopedCredential(r.Context(), scope, id)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	apiutil.WriteJSON(w, code, credential)
+	s.serveCredential(w, r, scope, op, claims.UserID)
 }
 
-// agentSecretAuthorized checks the author again, since a value can wait for
+// agentSecretAuthorized checks op's author again, since a value can wait for
 // its cluster long after they lost access.
 func (s *Service) agentSecretAuthorized(ctx context.Context, op gatewaydb.CredentialOperation) (bool, error) {
-	workspace, err := s.credentialWorkspace(ctx, op)
-	if err != nil {
+	a, live, err := s.credentialAuthor(ctx, op)
+	if err != nil || !live || !op.WorkspaceID.Valid {
 		return false, err
 	}
-	if workspace.DeletedAt.Valid || workspace.InstallationID.Bytes != op.InstallationID {
-		return false, nil
-	}
 	agent, err := s.db.queries.GatewayGetAgentForDeletion(ctx, gatewaydb.GatewayGetAgentForDeletionParams{
-		TenantNamespace: workspace.Namespace,
+		TenantNamespace: a.namespace,
 		AgentName:       op.AgentName,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -262,21 +243,8 @@ func (s *Service) agentSecretAuthorized(ctx context.Context, op gatewaydb.Creden
 	if agent.DeletingAt.Valid || agent.KubernetesUid != op.AgentUid {
 		return false, nil
 	}
-	effective, err := authorization.New(s.db.queries).Resolve(ctx, authorization.Subject{
-		UserID:         op.ActorID,
-		OrganizationID: op.OrganizationID,
-	})
-	if err != nil {
-		return false, err
-	}
-	access := resourceAccess{
-		userID:         op.ActorID,
-		organizationID: op.OrganizationID,
-		workspaceID:    op.WorkspaceID.String,
-		operation:      authorization.OperationWriteSharedSecret,
-		effective:      effective,
-	}
-	return s.agentOperationAllowed(ctx, access, op.AgentName, authorization.OperationWriteSharedSecret)
+	a.operation = authorization.OperationWriteSharedSecret
+	return s.agentOperationAllowed(ctx, a, op.AgentName, a.operation)
 }
 
 func (s *Service) reserveAgentSecret(ctx context.Context, op gatewaydb.CredentialOperation) (string, error) {
@@ -500,8 +468,7 @@ func (s *Service) deleteCustomerSecrets(ctx context.Context, name string, keys [
 			resources = append(resources, row.ResourceID)
 		}
 	}
-	err = s.withdrawCredentials(ctx, scope, "", "", resources...)
-	if err != nil {
+	if err := s.withdrawCredentials(ctx, scope, "", "", resources...); err != nil {
 		return credentialStoreError(err)
 	}
 	return nil

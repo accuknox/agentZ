@@ -39,7 +39,8 @@ func TestOnlyTheSkillsJobHoldsTheBucketCredential(t *testing.T) {
 			continue
 		}
 		for _, source := range volume.Projected.Sources {
-			if token := source.ServiceAccountToken; token != nil && token.Audience != "agentz-gateway" {
+			token := source.ServiceAccountToken
+			if token != nil && token.Audience != "agentz-gateway" {
 				t.Fatalf("volume %s holds a token for %q", volume.Name, token.Audience)
 			}
 		}
@@ -49,7 +50,8 @@ func TestOnlyTheSkillsJobHoldsTheBucketCredential(t *testing.T) {
 			t.Fatalf("%s reads whole Secrets into its environment", container.Name)
 		}
 		for _, env := range container.Env {
-			if env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil && env.ValueFrom.SecretKeyRef.Name == skill.BucketSecretName {
+			secret := env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil
+			if secret && env.ValueFrom.SecretKeyRef.Name == skill.BucketSecretName {
 				t.Fatalf("%s reads the bucket credential as %s", container.Name, env.Name)
 			}
 		}

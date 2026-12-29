@@ -107,8 +107,9 @@ func capturedValue(content *pb.ObservationDetail, value *pb.ObservedValue) []byt
 	case *pb.ObservedValue_ToolCallId:
 		data = toolArguments(content.OutputMessages, part.ToolCallId)
 	case *pb.ObservedValue_ToolResult:
+		want := part.ToolResult
 		toolResults(content.InputMessages, func(protocol string, ordinal int64, block gjson.Result) {
-			if protocol != part.ToolResult.GetProtocol() || ordinal != part.ToolResult.GetOrdinal() {
+			if protocol != want.GetProtocol() || ordinal != want.GetOrdinal() {
 				return
 			}
 			key := "content"

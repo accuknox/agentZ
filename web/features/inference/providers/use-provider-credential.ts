@@ -1,7 +1,11 @@
 import * as React from "react"
 import { hashKey } from "@tanstack/react-query"
 import { useCredentialStatus } from "@/features/credentials/use-credential-status"
-import { useSealedSubmission } from "@/features/credentials/use-sealed-submission"
+import {
+  useSealedSubmission,
+  type SealedActions,
+  type SealedInput,
+} from "@/features/credentials/use-sealed-submission"
 import { browserCall, unwrap, type GatewayScope } from "@/lib/gateway/call"
 import {
   cancelInferenceProviderCredential,
@@ -56,7 +60,8 @@ export function useProviderCredential(scope: GatewayScope, provider?: InferenceP
     }
   )
   const credential = unresolved ? latest : undefined
-  const seal = useSealedSubmission<InferenceProviderWriteDiscriminatorWritable>({
+  const save = useSealedSubmission<InferenceProviderWriteDiscriminatorWritable>()
+  const actions: SealedActions<InferenceProviderWriteDiscriminatorWritable> = {
     async prepare(id, settings) {
       const call = browserCall(scope)
       let resourceVersion = provider?.resource_version
@@ -92,7 +97,9 @@ export function useProviderCredential(scope: GatewayScope, provider?: InferenceP
         : await submitInferenceProviderCredential({ ...call, path: { credentialId }, body })
       return error ? { error } : { credential: data }
     },
-  })
+  }
+  const seal = (input: SealedInput<InferenceProviderWriteDiscriminatorWritable>) =>
+    save(actions, input)
   function setSubmitted(submitted: Credential) {
     setSubmission({ target, credential: submitted })
     // The list shows a new provider while it waits.

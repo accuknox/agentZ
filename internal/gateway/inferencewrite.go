@@ -91,7 +91,8 @@ func (s *Service) saveProvider(w http.ResponseWriter, r *http.Request, a resourc
 			prepare = func(ctx context.Context, obj *api.InferenceProvider) error {
 				if !stored {
 					path := inference.CredentialPath(obj.Namespace, obj.Name, obj.Spec.Kind, id.String())
-					if _, err := s.baoKV.Put(ctx, path, record, baoapi.WithCheckAndSet(0)); err != nil {
+					_, err := s.baoKV.Put(ctx, path, record, baoapi.WithCheckAndSet(0))
+					if err != nil {
 						return status.Error(codes.Unavailable, "Could not store the provider credential")
 					}
 					stored = true
@@ -101,9 +102,9 @@ func (s *Service) saveProvider(w http.ResponseWriter, r *http.Request, a resourc
 			}
 		}
 	}
-	result, e := s.saveInference(ctx, a, name, id, revision, req, prepare)
-	if e != nil {
-		s.rejectResource(w, r, a, name, e)
+	result, apiErr := s.saveInference(ctx, a, name, id, revision, req, prepare)
+	if apiErr != nil {
+		s.rejectResource(w, r, a, name, apiErr)
 		return
 	}
 	if err := decodeInference(result, a.namespace, &p.ObjectMeta, &p.Spec, &p.Status); err != nil {
@@ -138,12 +139,13 @@ func (s *Service) savePool(w http.ResponseWriter, r *http.Request, a resourceAcc
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	result, e := s.saveInference(r.Context(), a, name, id, revision, &pb.InferenceWrite{Kind: inferencePool, SpecJson: spec}, nil)
-	if e != nil {
-		s.rejectResource(w, r, a, name, e)
+	result, apiErr := s.saveInference(r.Context(), a, name, id, revision, &pb.InferenceWrite{Kind: inferencePool, SpecJson: spec}, nil)
+	if apiErr != nil {
+		s.rejectResource(w, r, a, name, apiErr)
 		return
 	}
-	if err := decodeInference(result, a.namespace, &pool.ObjectMeta, &pool.Spec, &pool.Status); err != nil {
+	err = decodeInference(result, a.namespace, &pool.ObjectMeta, &pool.Spec, &pool.Status)
+	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
@@ -160,7 +162,7 @@ func (s *Service) refreshCompatibleModels(w http.ResponseWriter, r *http.Request
 		apiutil.WriteError(w, r, configurationError(err))
 		return
 	}
-	result, err := t.discover(r.Context(), &pb.DiscoverModelsRequest{
+	result, err := t.Discover(r.Context(), &pb.DiscoverModelsRequest{
 		Scope:    a.configurationScope(),
 		Name:     p.Name,
 		Revision: configuration.Revision(p),

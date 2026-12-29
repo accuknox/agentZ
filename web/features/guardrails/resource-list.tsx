@@ -39,7 +39,7 @@ import {
 import { AdministrationState } from "@/components/administration"
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { FeatureButton, UnsupportedReason } from "@/components/cluster-features"
+import { FeatureButton } from "@/components/cluster-features"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -58,9 +58,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Status, statuses } from "@/components/status"
-import { RelativeDateTime } from "@/components/ui/table"
+import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog"
 import { CredentialProgress } from "@/features/credentials/credential-progress"
-import type { GuardrailSummary } from "@/lib/gateway/client"
 import { GuardrailProviderIcon, guardrailProviderLabels } from "./provider-shared"
 import { hasSettled } from "./pending"
 import { useAttempt } from "@/hooks/use-attempt"
@@ -475,87 +474,30 @@ function CancelCredential({
   onClose: () => void
 }) {
   const router = useRouter()
-  const [pending, startTransition] = useTransition()
-  const [error, setError] = useState("")
-  const creates = !connection.revision
+  const keeps = connection.revision
+    ? "The provider keeps the credentials it already uses."
+    : "The provider is not created."
   return (
-    <Dialog open onOpenChange={(open) => open || pending || onClose()}>
-      <DialogContent>
-        <DialogHeader className="min-w-0">
-          <DialogTitle className="pr-6 leading-snug break-words">
-            Cancel the saved credentials for {connection.displayName}?
-          </DialogTitle>
-          <DialogDescription>
-            {creates
-              ? "The provider is not created."
-              : "The provider keeps the credentials it already uses."}{" "}
-            If {scope.cluster?.name} already uses the saved credentials, they stay in use.
-          </DialogDescription>
-        </DialogHeader>
-        {error ? (
-          <Alert variant="destructive">
-            <CircleAlert aria-hidden="true" />
-            <AlertTitle>Could not cancel</AlertTitle>
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : null}
-        <DialogFooter>
-          <Button disabled={pending} onClick={onClose} type="button" variant="outline">
-            Keep
-          </Button>
-          <Button
-            disabled={pending}
-            onClick={() =>
-              startTransition(async () => {
-                const result = await cancelGuardrailCredentialAction(
-                  scope,
-                  creates ? undefined : connection.name,
-                  connection.credential?.id ?? ""
-                ).catch(() => undefined)
-                if (!result || result.error) {
-                  setError(result?.error.message ?? "The response was lost. Try again.")
-                  return
-                }
-                toast.success("Cancellation requested")
-                router.refresh()
-                onClose()
-              })
-            }
-            type="button"
-            variant="destructive"
-          >
-            Cancel credentials
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-/** Shows what the cluster last confirmed while its live configuration is unavailable. */
-export function GuardrailSummaries({
-  clusterName,
-  summaries,
-}: {
-  clusterName: string
-  summaries: GuardrailSummary[]
-}) {
-  return (
-    <section className="space-y-4 px-4 md:px-6">
-      <p className="text-sm text-muted-foreground" role="status">
-        <UnsupportedReason feature="Guardrails">{clusterName} cannot be reached.</UnsupportedReason>{" "}
-        It keeps enforcing its own policies. This is the status it last confirmed.
-      </p>
-      <ul className="divide-y">
-        {summaries.map((item) => (
-          <li key={item.name} className="flex items-center gap-4 py-3 text-sm">
-            <span className="min-w-0 flex-1 truncate font-medium">{item.name}</span>
-            <span>{item.state}</span>
-            <RelativeDateTime value={item.confirmed_at} />
-          </li>
-        ))}
-      </ul>
-    </section>
+    <ConfirmDeleteDialog
+      open
+      onOpenChange={(open) => open || onClose()}
+      title={`Cancel the saved credentials for ${connection.displayName}?`}
+      description={`${keeps} If ${scope.cluster?.name} already uses the saved credentials, they stay in use.`}
+      action={async () => {
+        const result = await cancelGuardrailCredentialAction(
+          scope,
+          connection.revision ? connection.name : undefined,
+          connection.credential?.id ?? ""
+        ).catch(() => undefined)
+        if (!result)
+          return { error: { code: "response_lost", message: "The response was lost. Try again." } }
+        if (result.error) return { error: result.error }
+        router.refresh()
+        return { success: true }
+      }}
+      confirm="Discard credentials"
+      success="Cancellation requested"
+    />
   )
 }
 

@@ -226,8 +226,9 @@ export async function getWorkspaceCreation(orgSlug: string) {
 
 /** What a new workspace on a customer cluster can inherit, by resource type. */
 export async function getClusterInheritance(orgSlug: string, clusterId: string) {
+  const failed = (error = "This cluster could not be read.") => ({ kind: "error" as const, error })
   const scope = await resolveOrganizationSlug(orgSlug)
-  if (scope.kind !== "ready" || !scope.organization.superadmin) return
+  if (scope.kind !== "ready" || !scope.organization.superadmin) return failed()
   const call = serverCall(undefined, scope.organization.id)
   const load = async (resourceType: InheritedResourceType) => {
     const result = await listClusterInheritedResources({
@@ -257,6 +258,7 @@ export async function getClusterInheritance(orgSlug: string, clusterId: string) 
       load("inference_provider"),
     ])
     return {
+      kind: "ready" as const,
       options: {
         guardrail_connections,
         guardrail_policies,
@@ -267,7 +269,7 @@ export async function getClusterInheritance(orgSlug: string, clusterId: string) 
       },
     }
   } catch (error) {
-    return { error: error instanceof Error ? error.message : "This cluster could not be read." }
+    return failed(error instanceof Error ? error.message : undefined)
   }
 }
 

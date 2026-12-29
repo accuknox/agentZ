@@ -264,7 +264,8 @@ func TestRunTick(t *testing.T) {
 				t.Fatalf("run = %+v, %v", run.Spec, getErr)
 			}
 			want := time.Unix(29712345*60, 0).UTC().Format(time.RFC3339)
-			if got := run.Annotations[agentzv1alpha1.WorkflowRunAnnotationScheduledFor]; got != want {
+			got := run.Annotations[agentzv1alpha1.WorkflowRunAnnotationScheduledFor]
+			if got != want {
 				t.Fatalf("scheduled for %q, want %q", got, want)
 			}
 		})

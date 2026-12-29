@@ -38,7 +38,8 @@ func TestHTTPClientReachesOnlyAllowedServers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := oauth.Do(oauth.NewHTTPClient(test.allowed), req); err == nil || strings.Contains(err.Error(), test.url) {
+		_, err = oauth.Do(oauth.NewHTTPClient(test.allowed), req)
+		if err == nil || strings.Contains(err.Error(), test.url) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

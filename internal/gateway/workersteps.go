@@ -42,9 +42,9 @@ func (s *Service) receiveLocalSteps(ctx context.Context, target stepTarget, ids 
 			return nil, resourceForbidden(errors.New("step belongs to another participant"))
 		}
 		current := run.Status.Receipts[id]
-		claim := api.ChatStepReceipt{State: "Receiving", Message: message, Call: call}
+		claim := api.ChatStepReceipt{State: api.ChatStepReceiving, Message: message, Call: call}
 		switch {
-		case current.State == "" || current.State == "Pending":
+		case current.State == "" || current.State == api.ChatStepPending:
 			changed = true
 			run.Status.Receipts[id] = claim
 		case current != claim:
@@ -94,7 +94,7 @@ func (s *Service) deliverLocalSteps(ctx context.Context, cached *api.StepRun) er
 		Session:     run.Spec.SessionID,
 		Generation:  run.Spec.Generation,
 	}
-	through, _, _, err := s.execution().Disposition(ctx, target)
+	through, _, err := s.execution().Disposition(ctx, target)
 	if err != nil {
 		return err
 	}
@@ -108,7 +108,7 @@ func (s *Service) deliverLocalSteps(ctx context.Context, cached *api.StepRun) er
 	claims := map[string]gatewaydb.ChatStepDeliveryState{}
 	for id, receipt := range run.Status.Receipts {
 		claims[id] = gatewaydb.ChatStepDeliveryStateReceived
-		if receipt.State == "Receiving" {
+		if receipt.State == api.ChatStepReceiving {
 			claims[id] = gatewaydb.ChatStepDeliveryStateReceiving
 		}
 	}
@@ -134,7 +134,7 @@ func (s *Service) deliverLocalSteps(ctx context.Context, cached *api.StepRun) er
 	plan := planHandOff(status.Steps, submitters, claims)
 	for _, ids := range plan.suppressed {
 		for _, id := range ids {
-			run.Status.Receipts[id] = api.ChatStepReceipt{State: "Suppressed"}
+			run.Status.Receipts[id] = api.ChatStepReceipt{State: api.ChatStepSuppressed}
 		}
 	}
 	for _, group := range plan.continued {
@@ -145,7 +145,7 @@ func (s *Service) deliverLocalSteps(ctx context.Context, cached *api.StepRun) er
 			if deliveries[input] == "" {
 				deliveries[input] = uuid.NewString()
 			}
-			run.Status.Receipts[id] = api.ChatStepReceipt{State: "Pending", Message: deliveries[input]}
+			run.Status.Receipts[id] = api.ChatStepReceipt{State: api.ChatStepPending, Message: deliveries[input]}
 		}
 	}
 	if !maps.Equal(before.Status.Receipts, run.Status.Receipts) {
@@ -155,7 +155,7 @@ func (s *Service) deliverLocalSteps(ctx context.Context, cached *api.StepRun) er
 		}
 	}
 	for _, receipt := range run.Status.Receipts {
-		if receipt.State == "Receiving" {
+		if receipt.State == api.ChatStepReceiving {
 			return nil
 		}
 	}
@@ -173,7 +173,7 @@ func (s *Service) deliverLocalSteps(ctx context.Context, cached *api.StepRun) er
 func (s *Service) confirmLocalReceipts(ctx context.Context, target agentexec.Target, run *api.StepRun) error {
 	calls := map[toolCall][]string{}
 	for id, r := range run.Status.Receipts {
-		if r.State == "Receiving" {
+		if r.State == api.ChatStepReceiving {
 			k := toolCall{message: r.Message, id: r.Call}
 			calls[k] = append(calls[k], id)
 		}
@@ -187,11 +187,11 @@ func (s *Service) confirmLocalReceipts(ctx context.Context, target agentexec.Tar
 	}
 	return confirmToolReceipts(ctx, native, target.Agent, target.Session, calls, func(_ toolCall, ids, received []string) error {
 		for _, id := range ids {
-			if slices.Contains(received, id) {
-				run.Status.Receipts[id] = api.ChatStepReceipt{State: "Received"}
-			} else {
+			if !slices.Contains(received, id) {
 				delete(run.Status.Receipts, id)
+				continue
 			}
+			run.Status.Receipts[id] = api.ChatStepReceipt{State: api.ChatStepReceived}
 		}
 		return nil
 	})

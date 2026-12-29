@@ -151,7 +151,8 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, run *agentzv1alpha1.Wo
 func (r *Reconciler) checkWorkerDestination(ctx context.Context, run *agentzv1alpha1.WorkflowRun, ws *agentzv1alpha1.Workspace) error {
 	d := run.Spec.Delivery
 	var agent agentzv1alpha1.Agent
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: run.Namespace, Name: run.Spec.AgentName}, &agent); err != nil {
+	key := client.ObjectKey{Namespace: run.Namespace, Name: run.Spec.AgentName}
+	if err := r.APIReader.Get(ctx, key, &agent); err != nil {
 		if apierrors.IsNotFound(err) {
 			return agentexec.ErrConflict
 		}
@@ -162,7 +163,7 @@ func (r *Reconciler) checkWorkerDestination(ctx context.Context, run *agentzv1al
 	if stale {
 		return agentexec.ErrConflict
 	}
-	closed, _, _, err := r.Agents.Disposition(ctx, agentexec.Target{
+	closed, _, err := r.Agents.Disposition(ctx, agentexec.Target{
 		Namespace:   run.Namespace,
 		WorkspaceID: ws.Spec.WorkspaceID,
 		Agent:       run.Spec.AgentName,
@@ -177,7 +178,8 @@ func (r *Reconciler) checkWorkerDestination(ctx context.Context, run *agentzv1al
 }
 
 func (r *Reconciler) saveResult(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
-	if r.Results == nil || run.Spec.Delivery == nil || apimeta.IsStatusConditionTrue(run.Status.Conditions, results.Saved) {
+	saved := apimeta.IsStatusConditionTrue(run.Status.Conditions, results.Saved)
+	if r.Results == nil || run.Spec.Delivery == nil || saved {
 		return nil
 	}
 	if err := r.Results.Save(ctx, run); err != nil {
@@ -308,7 +310,8 @@ func (r *Reconciler) reconcileStatus(ctx context.Context, run *agentzv1alpha1.Wo
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("sync terminal workflow run status: %w", err)
 		}
-		if r.Results != nil && run.Spec.Delivery != nil && !apimeta.IsStatusConditionTrue(run.Status.Conditions, results.Saved) {
+		saved := apimeta.IsStatusConditionTrue(run.Status.Conditions, results.Saved)
+		if r.Results != nil && run.Spec.Delivery != nil && !saved {
 			if run.Status.SessionID != "" {
 				result, err := r.waitForSession(ctx, run)
 				if err != nil || !result.IsZero() {

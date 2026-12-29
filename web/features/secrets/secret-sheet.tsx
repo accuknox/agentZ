@@ -24,7 +24,8 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { SecretHostsField } from "./secret-hosts-field"
-import type { SecretSealing } from "./sealing"
+import type { PrepareSecretInput } from "./actions"
+import { secretActions, type SecretSealing } from "./sealing"
 
 type SecretFormInput = z.input<typeof secretFormInputSchema>
 type SecretFormValues = z.output<typeof secretFormInputSchema>
@@ -67,23 +68,14 @@ export function SecretSheet({
     reValidateMode: "onChange",
     defaultValues: defaultFormValues,
   })
-  const saveSealed = useSealedSubmission({
-    prepare: (id, settings: { key: string; hosts: string[] }) =>
-      sealing
-        ? sealing.prepareAction(agentName, id, { purpose: "create", ...settings })
-        : Promise.reject(new Error("This agent does not use encrypted secrets")),
-    submit: (id, envelope) =>
-      sealing
-        ? sealing.submitAction(agentName, id, envelope)
-        : Promise.reject(new Error("This agent does not use encrypted secrets")),
-  })
+  const saveSealed = useSealedSubmission<PrepareSecretInput>()
 
   async function save(
     state: PutSecretFormState,
     { key, hosts, value }: SecretFormValues
   ): Promise<PutSecretFormState> {
     if (sealing) {
-      const result = await saveSealed({
+      const result = await saveSealed(secretActions(sealing, agentName), {
         credential: { value },
         expected: {
           configuration: { agent: agentName, hosts, key },
@@ -92,7 +84,7 @@ export function SecretSheet({
           purpose: "create",
           workspaceId: sealing.workspaceId,
         },
-        settings: { hosts, key },
+        settings: { purpose: "create", hosts, key },
       })
       return result.error ? { error: result.error } : { success: true, warning: result.warning }
     }

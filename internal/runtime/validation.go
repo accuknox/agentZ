@@ -11,6 +11,20 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// apiError explains what the API server refused. invalid explains a refused
+// configuration that admission gave no field details for.
+func apiError(err error, invalid string) error {
+	switch {
+	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
+		return admissionError(err, invalid)
+	case apierrors.IsNotFound(err):
+		return status.Error(codes.NotFound, "The resource no longer exists")
+	case apierrors.IsConflict(err):
+		return status.Error(codes.Aborted, "The resource changed during the request")
+	}
+	return err
+}
+
 func admissionError(err error, fallback string) error {
 	var rejected apierrors.APIStatus
 	if !errors.As(err, &rejected) || rejected.Status().Details == nil {

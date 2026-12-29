@@ -4,7 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
@@ -163,7 +168,8 @@ func TestStopRacesTwoBatches(t *testing.T) {
 			}
 			race.Go(func() {
 				<-start
-				if _, err := lab.runtime().Close(t.Context(), in.Target, in.DispatchID); err != nil {
+				_, err := lab.runtime().Close(t.Context(), in.Target, in.DispatchID)
+				if err != nil {
 					t.Errorf("close: %v", err)
 				}
 			})
@@ -184,7 +190,8 @@ func TestStopRacesTwoBatches(t *testing.T) {
 				}
 				lab.clean(name)
 			}
-			if settled, err := lab.runtime().Close(t.Context(), in.Target, in.DispatchID); !settled || err != nil {
+			settled, err = lab.runtime().Close(t.Context(), in.Target, in.DispatchID)
+			if !settled || err != nil {
 				t.Fatalf("after cleanup settled=%v err=%v", settled, err)
 			}
 		})
@@ -203,17 +210,20 @@ func TestClosedTurnStaysClosed(t *testing.T) {
 	second := input()
 	second.DispatchID = 2
 	lab.admit(second)
-	if err := lab.runtime().Register(t.Context(), first.Target, first.DispatchID, []*wfv1.Workflow{late}); !errors.Is(err, agentexec.ErrClosed) {
+	err = lab.runtime().Register(t.Context(), first.Target, first.DispatchID, []*wfv1.Workflow{late})
+	if !errors.Is(err, agentexec.ErrClosed) {
 		t.Fatalf("late registration after a new turn: %v", err)
 	}
 	current := lab.hold("current")
-	if err := lab.runtime().Register(t.Context(), second.Target, second.DispatchID, []*wfv1.Workflow{current}); err != nil {
+	err = lab.runtime().Register(t.Context(), second.Target, second.DispatchID, []*wfv1.Workflow{current})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := steps.Release(t.Context(), lab.client, current); err != nil {
 		t.Fatal(err)
 	}
-	if settled, err := lab.runtime().Close(t.Context(), first.Target, first.DispatchID); !settled || err != nil {
+	settled, err = lab.runtime().Close(t.Context(), first.Target, first.DispatchID)
+	if !settled || err != nil {
 		t.Fatalf("delayed Stop = %v %v", settled, err)
 	}
 	if wf := lab.read("current"); wf.Spec.Shutdown != "" || steps.Held(wf) {
@@ -224,7 +234,8 @@ func TestClosedTurnStaysClosed(t *testing.T) {
 func TestStopBeforeDelivery(t *testing.T) {
 	t.Parallel()
 	lab, in := newStopLab(t), input()
-	if settled, err := lab.runtime().Close(t.Context(), in.Target, in.DispatchID); !settled || err != nil {
+	settled, err := lab.runtime().Close(t.Context(), in.Target, in.DispatchID)
+	if !settled || err != nil {
 		t.Fatalf("close = %v %v", settled, err)
 	}
 	for range 2 {
@@ -236,7 +247,7 @@ func TestStopBeforeDelivery(t *testing.T) {
 		t.Fatalf("delayed admission sent %d prompts", sent)
 	}
 	wf := lab.hold("batch")
-	err := lab.runtime().Register(t.Context(), in.Target, in.DispatchID, []*wfv1.Workflow{wf})
+	err = lab.runtime().Register(t.Context(), in.Target, in.DispatchID, []*wfv1.Workflow{wf})
 	if !errors.Is(err, agentexec.ErrClosed) {
 		t.Fatalf("register on a held dispatch: %v", err)
 	}
@@ -285,16 +296,19 @@ func TestDeletedBatchSettlesAfterItsPods(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A later submission must not forget the batch while its pod runs.
-	if err := lab.runtime().Register(t.Context(), in.Target, in.DispatchID, []*wfv1.Workflow{lab.hold("next")}); err != nil {
+	err = lab.runtime().Register(t.Context(), in.Target, in.DispatchID, []*wfv1.Workflow{lab.hold("next")})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if settled, err := lab.runtime().Close(t.Context(), in.Target, in.DispatchID); settled || err != nil {
+	settled, err := lab.runtime().Close(t.Context(), in.Target, in.DispatchID)
+	if settled || err != nil {
 		t.Fatalf("with a running pod: %v %v", settled, err)
 	}
 	if err := lab.client.Delete(t.Context(), pod); err != nil {
 		t.Fatal(err)
 	}
-	if settled, err := lab.runtime().Close(t.Context(), in.Target, in.DispatchID); !settled || err != nil {
+	settled, err = lab.runtime().Close(t.Context(), in.Target, in.DispatchID)
+	if !settled || err != nil {
 		t.Fatalf("after its pod left: %v %v", settled, err)
 	}
 }
@@ -334,7 +348,92 @@ func TestLateInterruptCannotCrossNewDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	lab.admit(next)
-	if _, _, err := lab.runtime().InterruptClosed(t.Context(), first.Target, first.DispatchID); !errors.Is(err, agentexec.ErrConflict) {
+	_, _, err = lab.runtime().InterruptClosed(t.Context(), first.Target, first.DispatchID)
+	if !errors.Is(err, agentexec.ErrConflict) {
 		t.Fatalf("obsolete interrupt reached a later turn: %v", err)
+	}
+}
+
+func TestStopChecksEveryPageAndDescendant(t *testing.T) {
+	lab, in := newStopLab(t), input()
+	lab.admit(in)
+	local := lab.runtime()
+	if _, err := local.Close(t.Context(), in.Target, in.DispatchID); err != nil {
+		t.Fatal(err)
+	}
+	var busy atomic.Bool
+	busy.Store(true)
+	var mu sync.Mutex
+	var interrupted, removed []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		path := strings.TrimPrefix(r.URL.Path, "/api/opencode/agent/api/")
+		switch {
+		case path == "session":
+			switch {
+			case r.URL.Query().Get("cursor") == "next":
+				fmt.Fprint(w, `{"data":[{"id":"ses_3","parentID":"ses_1"}]}`)
+			case r.URL.Query().Get("parentID") == "ses_1":
+				fmt.Fprint(w, `{"data":[{"id":"ses_2","parentID":"ses_1"}],"cursor":{"next":"next"}}`)
+			case r.URL.Query().Get("parentID") == "ses_3":
+				fmt.Fprint(w, `{"data":[{"id":"ses_4","parentID":"ses_3"}]}`)
+			default:
+				fmt.Fprint(w, `{"data":[]}`)
+			}
+		case path == "session/active":
+			body := `{"data":{}}`
+			if busy.Load() {
+				body = `{"data":{"ses_1":{"type":"running"},"ses_4":{"type":"running"}}}`
+			}
+			fmt.Fprint(w, body)
+		case path == "experimental/job":
+			fmt.Fprint(w, `{"data":[]}`)
+		case strings.HasSuffix(path, "/interrupt"):
+			mu.Lock()
+			interrupted = append(interrupted, strings.Split(path, "/")[1])
+			mu.Unlock()
+			fmt.Fprint(w, `{"data":{"interrupted":true}}`)
+		case strings.HasPrefix(path, "session/") && r.Method == "DELETE":
+			mu.Lock()
+			removed = append(removed, strings.TrimPrefix(path, "session/"))
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasPrefix(path, "session/"):
+			fmt.Fprint(w, `{"data":{}}`)
+		default:
+			t.Errorf("unexpected call: %s", path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	native, err := gatewayapi.NewClientWithResponses(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local.Open = func(context.Context, agentexec.Target) (gatewayapi.ClientWithResponsesInterface, error) {
+		return native, nil
+	}
+	_, settled, err := local.InterruptClosed(t.Context(), in.Target, in.DispatchID)
+	if err != nil || settled {
+		t.Fatalf("premature settlement: %v %v", settled, err)
+	}
+	mu.Lock()
+	seen := slices.Clone(interrupted)
+	mu.Unlock()
+	if !slices.Equal(seen, []string{"ses_1", "ses_2", "ses_3", "ses_4"}) {
+		t.Fatalf("interrupt order: %v", seen)
+	}
+	busy.Store(false)
+	_, settled, err = local.InterruptClosed(t.Context(), in.Target, in.DispatchID)
+	if err != nil || !settled {
+		t.Fatalf("idle: %v %v", settled, err)
+	}
+	if err := agentexec.DeleteSession(t.Context(), native, in.Agent, in.Session); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(removed, []string{"ses_4", "ses_3", "ses_2", "ses_1"}) {
+		t.Fatalf("retirement order: %v", removed)
 	}
 }

@@ -27,7 +27,6 @@ import (
 	"github.com/accuknox/agentz/internal/custody"
 	"github.com/accuknox/agentz/internal/custody/custodytest"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/guardrails"
 	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/runtime/configuration"
 	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
@@ -419,7 +418,8 @@ func TestResolveFreesAnAbandonedName(t *testing.T) {
 			t.Parallel()
 			w := newGuardrailWorker(t)
 			workspace := &api.Workspace{}
-			if err := w.kube.Get(t.Context(), client.ObjectKey{Name: w.namespace}, workspace); err != nil {
+			key := client.ObjectKey{Name: w.namespace}
+			if err := w.kube.Get(t.Context(), key, workspace); err != nil {
 				t.Fatal(err)
 			}
 			// No evidence names a rejected creation when its workspace is removed.
@@ -442,7 +442,8 @@ func TestResolveFreesAnAbandonedName(t *testing.T) {
 					t.Fatalf("resolving another creation = %v", err)
 				}
 			}
-			if repeated, err := w.Stage(t.Context(), w.unbound(late)); err != nil || repeated.Uid != staged.Uid {
+			repeated, err := w.Stage(t.Context(), w.unbound(late))
+			if err != nil || repeated.Uid != staged.Uid {
 				t.Fatalf("another creation removed the stage: %v, %v", repeated, err)
 			}
 
@@ -462,7 +463,8 @@ func TestResolveFreesAnAbandonedName(t *testing.T) {
 					t.Fatal("the closed connection was kept")
 				}
 				connection.Finalizers = nil
-				if err := w.kube.Update(t.Context(), connection); client.IgnoreNotFound(err) != nil {
+				err := w.kube.Update(t.Context(), connection)
+				if client.IgnoreNotFound(err) != nil {
 					t.Fatal(err)
 				}
 			}
@@ -507,7 +509,8 @@ func TestLateSaveDiscardsClosedGuardrailStage(t *testing.T) {
 	if !obj.DeletionTimestamp.IsZero() {
 		t.Fatal("unrelated save removed the reservation")
 	}
-	if err := configuration.Decide(t.Context(), w.Target, obj, req.Change, nil); status.Code(err) != codes.Aborted {
+	err := configuration.Decide(t.Context(), w.Target, obj, req.Change, nil)
+	if status.Code(err) != codes.Aborted {
 		t.Fatalf("close = %v, want aborted", err)
 	}
 	if _, err := w.Save(t.Context(), req); status.Code(err) != codes.Aborted {
@@ -625,7 +628,8 @@ func TestGuardrailEditConflict(t *testing.T) {
 		t.Fatal("a lost reply was not recovered", err)
 	}
 	late := w.edit(t, connectionKind, current, webhook(otherDetector))
-	if _, err := w.Resolve(t.Context(), &pb.GuardrailChange{Kind: connectionKind, Change: late.Change}); status.Code(err) != codes.Aborted {
+	change := &pb.GuardrailChange{Kind: connectionKind, Change: late.Change}
+	if _, err := w.Resolve(t.Context(), change); status.Code(err) != codes.Aborted {
 		t.Fatalf("closing an undelivered edit = %v", err)
 	}
 	if _, err := w.Save(t.Context(), late); status.Code(err) != codes.Aborted {
@@ -651,7 +655,8 @@ func TestSealedCredentialStaysWithItsDestination(t *testing.T) {
 		}
 	}
 	live := w.connection(t, "detector")
-	if configuration.Staged(live) || live.Spec.CredentialRevision != first.Operation.String() || live.Spec.SecretName == "" {
+	current := live.Spec.CredentialRevision == first.Operation.String()
+	if configuration.Staged(live) || !current || live.Spec.SecretName == "" {
 		t.Fatalf("after activation: %+v", live)
 	}
 
@@ -672,7 +677,8 @@ func TestSealedCredentialStaysWithItsDestination(t *testing.T) {
 		t.Fatalf("a stale rotation = %v, want a conflict", err)
 	}
 	live = w.connection(t, "detector")
-	if live.Spec.Endpoint != otherDetector || !slices.Equal(guardrails.Superseded(live), []string{first.Operation.String()}) {
+	superseded := slices.Equal(custody.Superseded(live), []string{first.Operation.String()})
+	if live.Spec.Endpoint != otherDetector || !superseded {
 		t.Fatalf("after rotation: %+v", live)
 	}
 	dump := w.bao.Dump()
@@ -689,7 +695,9 @@ func TestCancelGuardrailCredential(t *testing.T) {
 	if active, err := w.credentials.fence(t.Context(), first.Descriptor); err != nil || active {
 		t.Fatalf("fence = %v, %v", active, err)
 	}
-	if connection := (&api.GuardrailConnection{}); w.kube.Get(t.Context(), client.ObjectKey{Namespace: w.namespace, Name: "new"}, connection) == nil && connection.DeletionTimestamp.IsZero() {
+	connection := &api.GuardrailConnection{}
+	key := client.ObjectKey{Namespace: w.namespace, Name: "new"}
+	if w.kube.Get(t.Context(), key, connection) == nil && connection.DeletionTimestamp.IsZero() {
 		t.Fatal("a cancelled create left its connection")
 	}
 
@@ -781,7 +789,9 @@ func TestEffectiveErrorHidesClusterDetails(t *testing.T) {
 	t.Parallel()
 	gone := apierrors.NewNotFound(api.SchemeGroupVersion.WithResource("guardrailpolicies").GroupResource(), "screen")
 	missing := status.Convert(effectiveError(t.Context(), gone))
-	if missing.Code() != codes.InvalidArgument || !strings.Contains(missing.Message(), "screen") || strings.Contains(missing.Message(), "guardrailpolicies") {
+	named := strings.Contains(missing.Message(), "screen")
+	leaked := strings.Contains(missing.Message(), "guardrailpolicies")
+	if missing.Code() != codes.InvalidArgument || !named || leaked {
 		t.Errorf("missing policy = %v", missing)
 	}
 	unavailable := status.Convert(effectiveError(t.Context(), apierrors.NewInternalError(io.ErrUnexpectedEOF)))
@@ -994,7 +1004,8 @@ func TestGuardrailConsumersStayInOrganization(t *testing.T) {
 	}
 	for _, tt := range consumers {
 		create(tt.consumer)
-		if err := w.checkUnused(t.Context(), tt.target); status.Code(err) != codes.FailedPrecondition {
+		err := w.checkUnused(t.Context(), tt.target)
+		if status.Code(err) != codes.FailedPrecondition {
 			t.Errorf("delete %T in %s used from %s = %v", tt.target, tt.target.GetNamespace(), tt.consumer.GetNamespace(), err)
 		}
 		if err := w.kube.Delete(t.Context(), tt.consumer); err != nil {

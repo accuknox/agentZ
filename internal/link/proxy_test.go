@@ -15,7 +15,10 @@ import (
 // startProxy passes each CONNECT to answer, then reports that the worker closed the connection.
 func startProxy(t *testing.T, answer func(net.Conn, *http.Request)) (addr string, closed <-chan struct{}) {
 	t.Helper()
-	listener := listen(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { listener.Close() })
 	ended := make(chan struct{}, 64)
 	go func() {
@@ -86,7 +89,8 @@ func TestProxyFailureClosesTheConnection(t *testing.T) {
 				conn.Close()
 				t.Fatal("the tunnel opened")
 			}
-			if late := errors.Is(err, context.DeadlineExceeded); late != tt.late || strings.Contains(err.Error(), "private") {
+			late := errors.Is(err, context.DeadlineExceeded)
+			if late != tt.late || strings.Contains(err.Error(), "private") {
 				t.Errorf("the dial returned %v", err)
 			}
 			waitClosed(t, closed)

@@ -58,7 +58,8 @@ func TestParseHost(t *testing.T) {
 		"exa_mple.com":                      "must be a valid dns domain",
 	}
 	for raw, want := range invalid {
-		if _, err := ParseHost(raw, networkpolicy.Destinations{}); err == nil || err.Error() != want {
+		_, err := ParseHost(raw, networkpolicy.Destinations{})
+		if err == nil || err.Error() != want {
 			t.Errorf("ParseHost(%q) error = %v, want %q", raw, err, want)
 		}
 	}

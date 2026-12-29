@@ -48,7 +48,8 @@ func TestResolveUsesOnlyTheActiveRevision(t *testing.T) {
 			t.Fatal(err)
 		}
 		data[custody.ReceiptField] = `{"outcome":"accepted"}`
-		if _, err := kv.Put(t.Context(), secretstore.SecretPath(secret, revision), data); err != nil {
+		_, err = kv.Put(t.Context(), secretstore.SecretPath(secret, revision), data)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -74,13 +75,15 @@ func TestResolveUsesOnlyTheActiveRevision(t *testing.T) {
 			t.Fatal(err)
 		}
 		// A probe that started before the switch must not vouch for it.
-		if err := resolver.writeSecretStatus(t.Context(), stale, readySecretStatus(nil, nil)); err != nil {
+		err := resolver.writeSecretStatus(t.Context(), stale, readySecretStatus(nil, nil))
+		if err != nil {
 			t.Fatal(err)
 		}
 		if err := kube.Get(t.Context(), client.ObjectKeyFromObject(secret), secret); err != nil {
 			t.Fatal(err)
 		}
-		if secret.Status.State == agentzv1alpha1.SecretStateReady && secret.Status.RuntimeRef.Path == secretstore.SecretPath(secret, revision) {
+		ready := secret.Status.State == agentzv1alpha1.SecretStateReady
+		if ready && secret.Status.RuntimeRef.Path == secretstore.SecretPath(secret, revision) {
 			t.Fatalf("an earlier probe marked revision %q ready", revision)
 		}
 		got, err := resolver.resolve(t.Context(), "API_KEY")

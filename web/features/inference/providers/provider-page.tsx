@@ -91,7 +91,7 @@ function InferenceProvidersPage({
           <>
             {clusters.length > 0 && (
               <ClusterSelect clusters={clusters} value={scope.installationId} />
-            )}{" "}
+            )}
             {capabilities.create && <NewInferenceProviderButton scope={scope} />}
           </>
         }

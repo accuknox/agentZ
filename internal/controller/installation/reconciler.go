@@ -52,7 +52,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if equality.Semantic.DeepEqual(before.Status, installation.Status) {
 		return ctrl.Result{}, nil
 	}
-	if err := r.Status().Patch(ctx, &installation, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+	if err := r.Status().Patch(ctx, &installation, patch); err != nil {
 		return ctrl.Result{}, fmt.Errorf("update installation status: %w", err)
 	}
 	return ctrl.Result{}, nil
@@ -72,7 +73,8 @@ func (r *Reconciler) applySubscriptionPolicy(ctx context.Context, installation *
 		return client.IgnoreNotFound(err)
 	}
 	allowed := meta.IsStatusConditionTrue(installation.Status.Conditions, agentzv1alpha1.InstallationConditionClaudeSubscription)
-	if tenant.Spec.OrganizationID != id.OrganizationID || tenant.Spec.AllowClaudeSubscription == allowed {
+	foreign := tenant.Spec.OrganizationID != id.OrganizationID
+	if foreign || tenant.Spec.AllowClaudeSubscription == allowed {
 		return nil
 	}
 	patch := client.MergeFromWithOptions(tenant.DeepCopy(), client.MergeFromWithOptimisticLock{})

@@ -130,47 +130,28 @@ func agentRecord(agt *api.Agent) (*pb.AgentRecord, error) {
 	}, nil
 }
 
-// maxAgentPage leaves room for the rest of a reply.
-const maxAgentPage = 200 << 10
-
 // List includes staged and terminating agents, which hold a slot.
 func (s *agents) List(ctx context.Context, req *pb.ListAgentsRequest) (*pb.AgentPage, error) {
 	meta, err := s.scope(ctx, req.GetScope())
 	if err != nil {
 		return nil, err
 	}
-	if req.Name != "" {
-		agt := &api.Agent{}
-		err := s.Get(ctx, client.ObjectKey{Namespace: meta.Namespace, Name: req.Name}, agt)
-		if apierrors.IsNotFound(err) {
-			return &pb.AgentPage{}, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		record, err := agentRecord(agt)
-		return &pb.AgentPage{Items: []*pb.AgentRecord{record}}, err
-	}
-	// Instructions vary widely in size, so a page that is too large is read
-	// again with fewer agents.
-	for limit := int64(32); ; limit /= 2 {
+	return fitPage(s.hosted != nil, func(limit client.Limit) (*pb.AgentPage, int, error) {
 		var list api.AgentList
-		err := s.Target.List(ctx, &list, client.InNamespace(meta.Namespace), client.Limit(limit), client.Continue(req.PageToken))
+		err := s.listNamed(ctx, &list, &api.Agent{}, meta.Namespace, req.Name, req.PageToken, limit)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		page := &pb.AgentPage{NextPageToken: list.Continue}
 		for i := range list.Items {
 			record, err := agentRecord(&list.Items[i])
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			page.Items = append(page.Items, record)
 		}
-		if limit == 1 || proto.Size(page) <= maxAgentPage {
-			return page, nil
-		}
-	}
+		return page, len(list.Items), nil
+	})
 }
 
 // Read sends an agent and its tools as they were at one moment.
@@ -297,9 +278,9 @@ func applyAgentTool(agt *api.Agent, change *pb.AgentToolChange, actor string) er
 	}
 	if change.Create {
 		agt.Spec.Tools = append(agt.Spec.Tools, tool)
-	} else {
-		agt.Spec.Tools[index] = tool
+		return nil
 	}
+	agt.Spec.Tools[index] = tool
 	return nil
 }
 
@@ -329,7 +310,8 @@ func (s *agents) Stage(ctx context.Context, req *pb.AgentWrite) (*pb.AgentRecord
 		return nil, err
 	}
 	found := err == nil
-	if found && configuration.Staged(existing) && existing.Annotations[configuration.ResourceID] != change.ResourceId {
+	abandoned := found && configuration.Staged(existing) && existing.Annotations[configuration.ResourceID] != change.ResourceId
+	if abandoned {
 		// The control plane gives a name to one agent at a time, so this stage
 		// belongs to a creation it has given up on.
 		if err := configuration.Delete(ctx, s.Target, existing); err != nil {
@@ -369,35 +351,21 @@ func agentError(err error) error {
 	if cause, ok := apierrors.StatusCause(err, api.AgentQuotaExceededCause); ok {
 		return slotsExhausted(cause.Message)
 	}
-	switch {
-	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
-		return admissionError(err, "The agent's configuration was not accepted")
-	case apierrors.IsNotFound(err):
-		return status.Error(codes.NotFound, "The agent no longer exists")
-	case apierrors.IsConflict(err):
-		return status.Error(codes.Aborted, "The agent changed during the request")
-	}
-	return err
+	return apiError(err, "The agent's configuration was not accepted")
 }
 
 // Save activates a bound stage or conditionally edits a live agent.
 func (s *agents) Save(ctx context.Context, req *pb.AgentWrite) (*pb.AgentRecord, error) {
-	return s.decide(ctx, req.GetChange(), req)
+	return s.commit(ctx, req.GetChange(), req)
 }
 
 // Resolve closes an uncertain save without submitting its contents again.
 func (s *agents) Resolve(ctx context.Context, change *pb.ConfigurationChange) (*pb.AgentRecord, error) {
-	return s.decide(ctx, change, nil)
+	return s.commit(ctx, change, nil)
 }
 
-func (s *agents) decide(ctx context.Context, change *pb.ConfigurationChange, req *pb.AgentWrite) (*pb.AgentRecord, error) {
-	meta, err := s.scope(ctx, change.GetScope())
-	if err != nil {
-		return nil, err
-	}
-	agt := &api.Agent{
-		ObjectMeta: metav1.ObjectMeta{Name: change.Name, Namespace: meta.Namespace},
-	}
+func (s *agents) commit(ctx context.Context, change *pb.ConfigurationChange, req *pb.AgentWrite) (*pb.AgentRecord, error) {
+	agt := &api.Agent{}
 	var apply func() error
 	if req != nil {
 		apply = func() error {
@@ -410,7 +378,7 @@ func (s *agents) decide(ctx context.Context, change *pb.ConfigurationChange, req
 			return applyAgentSettings(agt, req.SettingsJson, change.Scope.ActorId)
 		}
 	}
-	if err := configuration.Decide(ctx, s.Target, agt, change, apply); err != nil {
+	if err := s.decide(ctx, agt, change, apply); err != nil {
 		return nil, agentError(err)
 	}
 	return agentRecord(agt)
@@ -575,16 +543,8 @@ func (s *agents) Models(ctx context.Context, ref *pb.AgentRef) (*pb.AgentModels,
 	if err != nil {
 		return nil, err
 	}
-	ns, err := scope.SelectedNamespace(ctx, s.Reader, agt.Namespace, scope.Selection{
-		Scope: agt.Spec.SandboxRef.Scope,
-		Kind:  api.OrganizationResourceKindSandbox,
-		Name:  agt.Spec.SandboxRef.Name,
-	})
+	sandbox, err := s.sandbox(ctx, agt)
 	if err != nil {
-		return nil, err
-	}
-	sandbox := &api.Sandbox{}
-	if err := s.Get(ctx, client.ObjectKey{Namespace: ns, Name: agt.Spec.SandboxRef.Name}, sandbox); err != nil {
 		return nil, err
 	}
 	catalog, err := AgentModelCatalog(ctx, s.Reader, sandbox)

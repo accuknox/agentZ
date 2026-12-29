@@ -37,6 +37,8 @@ type ResourceScope = {
   cluster?: ResourceCluster
   /** Clusters an organization page can switch to. Empty where it cannot. */
   clusters: ResourceCluster[]
+  /** The cluster that serves organization calls. Workspace calls are routed by workspace. */
+  installationId?: string
   organizationId: string
   pageScope: AdministrationPageScope
   workspaceId?: string
@@ -126,6 +128,7 @@ async function ScopedResource({
           ? { ...capabilities, create: false, modify: false, delete: false }
           : capabilities,
         ...selected,
+        installationId: selected.cluster?.id,
         organizationId: scope.organization.id,
         pageScope: { kind: "organization", organizationName: scope.organization.name },
       })}

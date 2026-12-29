@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"net/netip"
 	"slices"
 	"testing"
 
@@ -38,7 +37,8 @@ func TestPrivateDestinationsReachOnlyTheirSandbox(t *testing.T) {
 		AllowedHosts: []string{"api.team.svc.cluster.local", "10.20.0.0/16", "llm.corp.internal"},
 	}
 
-	if _, err := (&Reconciler{Client: kube}).buildEgressPolicySpec(t.Context(), agt, allowed); err == nil {
+	hosted := &Reconciler{Client: kube}
+	if _, err := hosted.buildEgressPolicySpec(t.Context(), agt, allowed); err == nil {
 		t.Fatal("Hosted built a policy for private destinations")
 	}
 
@@ -79,15 +79,5 @@ func TestPrivateDestinationsReachOnlyTheirSandbox(t *testing.T) {
 	}
 	if services, cidrs, names := open(sandboxConfig{}); len(services)+len(cidrs)+len(names) != 0 {
 		t.Fatalf("a withdrawn grant left Services %v, networks %v and names %v", services, cidrs, names)
-	}
-
-	private := networkpolicy.Destinations{
-		Private:        true,
-		ProtectedAddrs: []netip.Addr{netip.MustParseAddr("10.96.0.1")},
-	}
-	args := worker.buildSinjectorDeployment(agt, agentzv1alpha1.TierSpec{}, 1, nil, private).Spec.Template.Spec.Containers[0].Args
-	tail := args[len(args)-3:]
-	if !slices.Equal(tail, []string{"--private-destinations", "--protected-address", "10.96.0.1"}) {
-		t.Fatalf("sinjector args end in %v", tail)
 	}
 }

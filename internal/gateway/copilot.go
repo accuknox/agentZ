@@ -64,7 +64,8 @@ func (s *Service) copilotRefreshCatalog(ctx context.Context, claims *gatewayClai
 		return selection, apiutil.RequestFailed(err)
 	}
 	access, err := delegationAccess(row, selection)
-	if err != nil || len(selection.Mcp) != 0 || len(access.Workspaces) != 1 || access.Workspaces[0].InstallationId == "" {
+	placed := err == nil && len(access.Workspaces) == 1 && access.Workspaces[0].InstallationId != ""
+	if !placed || len(selection.Mcp) != 0 {
 		return selection, denied
 	}
 	ref := access.Workspaces[0]
@@ -72,6 +73,10 @@ func (s *Service) copilotRefreshCatalog(ctx context.Context, claims *gatewayClai
 	if err != nil {
 		return selection, apiutil.RequestFailed(err)
 	}
+	unverified := apiutil.NewError(
+		http.StatusServiceUnavailable, "temporarily_unavailable",
+		"A selected provider could not be verified. Try again.", nil,
+	)
 	providers := make(map[gatewayapi.ResourceScope]map[string]gatewayapi.DelegationOwner)
 	for _, model := range selection.Models {
 		if copilotProvider(ref, inherited, model) == nil {
@@ -100,10 +105,6 @@ func (s *Service) copilotRefreshCatalog(ctx context.Context, claims *gatewayClai
 		if err != nil {
 			return selection, apiutil.RequestFailed(err)
 		}
-		unverified := apiutil.NewError(
-			http.StatusServiceUnavailable, "temporarily_unavailable",
-			"A selected provider could not be verified. Try again.", nil,
-		)
 		if len(rows) != len(owners) {
 			return selection, unverified
 		}
@@ -115,7 +116,8 @@ func (s *Service) copilotRefreshCatalog(ctx context.Context, claims *gatewayClai
 			// The saved revision carries the applied generation. An edit's
 			// precondition records the previous generation.
 			parts := strings.Split(row.Revision, ":")
-			if row.Outcome != "saved" || len(parts) != 4 || parts[1] != owner.Uid || parts[2] != strconv.FormatInt(owner.Generation, 10) {
+			current := len(parts) == 4 && parts[1] == owner.Uid && parts[2] == strconv.FormatInt(owner.Generation, 10)
+			if row.Outcome != "saved" || !current {
 				return selection, denied
 			}
 		}
@@ -181,11 +183,14 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, authorit
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
-		if workspace.DeletedAt.Valid || workspace.State != gatewaydb.WorkspaceStateReady || workspace.InstallationID.Valid != (workspace.WorkerUid.String != "") {
+		consistent := workspace.InstallationID.Valid == (workspace.WorkerUid.String != "")
+		ready := !workspace.DeletedAt.Valid && workspace.State == gatewaydb.WorkspaceStateReady
+		if !ready || !consistent {
 			s.delegationError(w, r, http.StatusForbidden, "access_denied", "Workspace unavailable.")
 			return
 		}
 	}
+	ref := workerWorkspaceRef(workspace)
 	if workspace.InstallationID.Valid {
 		inherited, err = s.workspaceResourceSelection(ctx, workspace.ID, workspace.OrganizationID)
 		if err != nil {
@@ -194,7 +199,7 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, authorit
 		}
 		providers = make(map[string]*api.InferenceProvider, len(models))
 		for _, model := range models {
-			provider := copilotProvider(workerWorkspaceRef(workspace), inherited, model)
+			provider := copilotProvider(ref, inherited, model)
 			if provider != nil {
 				providers[model.Id] = provider
 			}
@@ -233,17 +238,14 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, authorit
 			}
 			for _, selected := range approved.Mcp {
 				var connection *api.MCPConnection
-				if resources != nil {
+				switch {
+				case resources != nil:
 					connection = resources.mcp[selected.Id]
-				} else {
-					meta := copilotOwner(
-						workerWorkspaceRef(workspace), inherited, selected.Scope,
-						api.OrganizationResourceKindMCPConnection, selected.Connection, selected.Owner,
-					)
-					connection = &api.MCPConnection{ObjectMeta: meta}
-					if meta.UID == "" || selected.WorkspaceId != workspace.ID || selected.Id != delegationMCPID(workspace.ID, delegationOwner(workerWorkspaceRef(workspace), connection)) {
-						continue
-					}
+				default:
+					connection = copilotConnection(ref, inherited, selected)
+				}
+				if connection == nil {
+					continue
 				}
 				for _, tool := range selected.Tools {
 					tools[selected.Id+"_"+tool] = copilotMCPTool{id: selected.Id, connection: connection}
@@ -329,10 +331,21 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, authorit
 func copilotProvider(ref *pb.WorkspaceRef, inherited api.SelectedOrganizationResources, model gatewayapi.DelegationModel) *api.InferenceProvider {
 	meta := copilotOwner(ref, inherited, model.Scope, api.OrganizationResourceKindInferenceProvider, model.Provider, model.Owner)
 	provider := &api.InferenceProvider{ObjectMeta: meta}
-	if meta.UID == "" || model.WorkspaceId != ref.WorkspaceId || model.Id != delegationModelID(ref.WorkspaceId, delegationOwner(ref, provider), model.Model) {
+	id := delegationModelID(ref.WorkspaceId, delegationOwner(ref, provider), model.Model)
+	if meta.UID == "" || model.WorkspaceId != ref.WorkspaceId || model.Id != id {
 		return nil
 	}
 	return provider
+}
+
+func copilotConnection(ref *pb.WorkspaceRef, inherited api.SelectedOrganizationResources, selected gatewayapi.DelegationMCP) *api.MCPConnection {
+	meta := copilotOwner(ref, inherited, selected.Scope, api.OrganizationResourceKindMCPConnection, selected.Connection, selected.Owner)
+	connection := &api.MCPConnection{ObjectMeta: meta}
+	id := delegationMCPID(ref.WorkspaceId, delegationOwner(ref, connection))
+	if meta.UID == "" || selected.WorkspaceId != ref.WorkspaceId || selected.Id != id {
+		return nil
+	}
+	return connection
 }
 
 // A delayed export belongs to the approved resource incarnation, even if

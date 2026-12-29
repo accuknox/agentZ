@@ -196,23 +196,24 @@ func (q *delegationQueries) GatewayGetDelegationGrant(ctx context.Context, arg g
 		DelegationGrant: q.grant,
 		AppPolicies:     q.appPolicies,
 	}
+	w := q.workspace
+	ready := w.State == gatewaydb.WorkspaceStateReady && !w.DeletedAt.Valid
 	if agent, err := q.GatewayGetExternalAgent(ctx, arg.ClientID); err == nil {
 		row.AgentOrganizationID = pgtype.Text{String: agent.OrganizationID, Valid: true}
 		row.AgentUserID = pgtype.Text{String: agent.UserID, Valid: true}
 		row.WorkspaceID = pgtype.Text{String: agent.WorkspaceID, Valid: true}
 		row.Kind = gatewaydb.NullExternalAgentKind{ExternalAgentKind: agent.Kind, Valid: true}
-		row.WorkspaceReady = q.workspace.ID == agent.WorkspaceID && q.workspace.OrganizationID == agent.OrganizationID && !q.workspace.DeletedAt.Valid && q.workspace.State == gatewaydb.WorkspaceStateReady
+		row.WorkspaceReady = ready && w.ID == agent.WorkspaceID && w.OrganizationID == agent.OrganizationID
 	}
 	row.SessionActive = arg.SessionID == ""
 	if !row.SessionActive && q.sessionErr != nil {
 		return row, q.sessionErr
 	}
 	row.KeyActive = arg.KeyHash == "" || q.apiKeys[arg.KeyHash].ID == arg.ID
-	w := q.workspace
 	row.Placements, _ = json.Marshal(map[string]delegationPlacement{
 		w.ID: {Installation: w.InstallationID.String(), UID: w.WorkerUid.String},
 	})
-	if w.ID != "" && w.State == gatewaydb.WorkspaceStateReady && !w.DeletedAt.Valid {
+	if w.ID != "" && ready {
 		effective, err := authorization.New(q).Resolve(ctx, authorization.Subject{
 			UserID:         arg.UserID,
 			OrganizationID: w.OrganizationID,

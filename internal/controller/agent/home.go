@@ -78,10 +78,10 @@ func (r *Reconciler) reconcileHome(ctx context.Context, agt *agentzv1alpha1.Agen
 		blocked.failed = true
 		ready := apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String())
 		if ready == nil || ready.Message != blocked.message {
-			slog.WarnContext(ctx, "quarantine Agent home", slog.String("namespace", agt.Namespace), slog.String("agent", agt.Name),
-				slog.String(
-					"claim", agt.Name+agentzv1alpha1.AgentHomeSuffix,
-				), slog.Any("home", agt.Status.Home), slog.String("cause", blocked.message))
+			slog.WarnContext(ctx, "quarantine Agent home",
+				slog.String("namespace", agt.Namespace), slog.String("agent", agt.Name),
+				slog.String("claim", agt.Name+agentzv1alpha1.AgentHomeSuffix),
+				slog.Any("home", agt.Status.Home), slog.String("cause", blocked.message))
 		}
 	}
 	start := &corev1.ConfigMap{

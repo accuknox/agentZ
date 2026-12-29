@@ -127,7 +127,7 @@ export function ClusterEnrollment({
         </div>
       ) : null}
       <div className="flex flex-wrap gap-2">
-        {!canInvite ? null : (
+        {canInvite ? (
           <LoadingButton
             onClick={createInvitation}
             pending={pending || confirming}
@@ -138,7 +138,7 @@ export function ClusterEnrollment({
             <KeyRound data-icon="inline-start" />
             {label}
           </LoadingButton>
-        )}
+        ) : null}
         {waiting ? <DisconnectCluster cluster={cluster} orgSlug={orgSlug} /> : null}
       </div>
     </section>

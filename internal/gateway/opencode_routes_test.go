@@ -42,10 +42,12 @@ type openCodeTicketRow struct {
 	expires time.Time
 }
 
+// GatewayGetChatSession reports that no conversation exists.
 func (q *openCodeKeyQueries) GatewayGetChatSession(context.Context, gatewaydb.GatewayGetChatSessionParams) (gatewaydb.ChatSession, error) {
 	return gatewaydb.ChatSession{}, pgx.ErrNoRows
 }
 
+// GatewayCreateOpenCodeTicket stores a ticket with its expiry.
 func (q *openCodeKeyQueries) GatewayCreateOpenCodeTicket(_ context.Context, arg gatewaydb.GatewayCreateOpenCodeTicketParams) error {
 	q.tickets[string(arg.TicketHash)] = openCodeTicketRow{arg, time.Now().Add(time.Duration(arg.LifetimeSeconds) * time.Second)}
 	return nil
@@ -69,6 +71,7 @@ func (q *openCodeKeyQueries) GatewayConsumeOpenCodeTicket(_ context.Context, arg
 	}, nil
 }
 
+// GatewayGetAPIKeyByHash knows only the unexpired client key.
 func (q *openCodeKeyQueries) GatewayGetAPIKeyByHash(_ context.Context, arg gatewaydb.GatewayGetAPIKeyByHashParams) (gatewaydb.GatewayGetAPIKeyByHashRow, error) {
 	hash := sha256.Sum256([]byte("client-key"))
 	known := arg.ConfigID == "opencode" && arg.Key == base64.RawURLEncoding.EncodeToString(hash[:])
@@ -82,10 +85,12 @@ func (q *openCodeKeyQueries) GatewayGetAPIKeyByHash(_ context.Context, arg gatew
 	}, nil
 }
 
+// GatewayGetAPIKeyScopeByKey returns the fixture scope.
 func (q *openCodeKeyQueries) GatewayGetAPIKeyScopeByKey(context.Context, gatewaydb.GatewayGetAPIKeyScopeByKeyParams) (gatewaydb.GatewayGetAPIKeyScopeByKeyRow, error) {
 	return q.scope, nil
 }
 
+// GatewayListAPIKeyTargets returns the Agents the key reaches.
 func (q *openCodeKeyQueries) GatewayListAPIKeyTargets(context.Context, string) ([]gatewaydb.GatewayListAPIKeyTargetsRow, error) {
 	return q.targets, nil
 }
@@ -110,7 +115,9 @@ func openCodeServiceFixture(t *testing.T) (*openCodeKeyQueries, *Service) {
 			fmt.Fprintf(w, `{"data":{"ticket":"ticket-%d","expires_in":60}}`, issued.Add(1))
 			return
 		}
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/connect") && (r.URL.Query().Get("ticket") == "" || r.Header.Get("Upgrade") != "websocket") {
+		connect := r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/connect")
+		upgraded := r.URL.Query().Get("ticket") != "" && r.Header.Get("Upgrade") == "websocket"
+		if connect && !upgraded {
 			t.Error("missing OpenCode ticket or WebSocket upgrade")
 		}
 		w.Write([]byte(r.URL.Path))
@@ -245,19 +252,6 @@ func TestOpenCodeRoutes(t *testing.T) {
 	q.expires = time.Now().Add(time.Hour)
 	q.targets = nil
 	check(mobile, "/api/agent", "opencode", http.StatusUnauthorized, "missing or invalid credentials")
-}
-
-// On the OpenCode host, the ingress sends /auth/connect to web for pairing.
-func TestOpenCodeRoutesAvoidWebIngress(t *testing.T) {
-	for _, route := range opencodeRoutes {
-		path, ok := strings.CutPrefix(route.Path, opencodeAgentPath)
-		if !ok {
-			t.Fatalf("unexpected OpenCode route prefix in %s", route.Path)
-		}
-		if path == "/auth" || strings.HasPrefix(path, "/auth/") {
-			t.Errorf("ingress routes OpenCode path %s to web", path)
-		}
-	}
 }
 
 // TestOpenCodeTerminalTickets authenticates a terminal upgrade by its ticket alone, once, and

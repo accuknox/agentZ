@@ -58,6 +58,8 @@ type Message = {
   error?: unknown
   content?: { type: string; text?: string }[]
 }
+type Test = (name: string, fn: () => Promise<unknown>) => Promise<boolean>
+type Cleanup = Map<string, () => Promise<unknown>>
 type Options = {
   body?: unknown
   query?: Record<string, string>
@@ -70,7 +72,10 @@ type Options = {
 async function workspace(target: string) {
   const id = env(target.toUpperCase() + "_WORKSPACE")
   const mintURL = new URL("/api/gateway/token", env("WEB_URL"))
-  mintURL.search = new URLSearchParams({ workspace_id: id, organization_id: env("ORG_ID") }).toString()
+  mintURL.search = new URLSearchParams({
+    workspace_id: id,
+    organization_id: env("ORG_ID"),
+  }).toString()
   const cookie = env("COOKIE_JAR")
   const origin = env("GATEWAY_URL")
   let refresh = 0
@@ -83,10 +88,14 @@ async function workspace(target: string) {
   seen.set(target, covered)
   async function api(op: string, options: Options = {}) {
     if (Date.now() >= refresh) {
-      const mint = await Bun.$`curl -fsS --max-time 15 -b ${cookie} ${mintURL.href}`.quiet().nothrow()
+      const mint = await Bun.$`curl -fsS --max-time 15 -b ${cookie} ${mintURL.href}`
+        .quiet()
+        .nothrow()
       assert.equal(mint.exitCode, 0, "Workspace token request failed")
       token = mint.json().token
-      const claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString())
+      const payload = token.split(".")[1]
+      assert(payload, "Workspace token is not a JWT")
+      const claims = JSON.parse(Buffer.from(payload, "base64url").toString())
       assert(claims.user_id && (!user || claims.user_id === user), "Workspace user changed")
       assert(
         claims.scope_id === id &&
@@ -98,7 +107,12 @@ async function workspace(target: string) {
     }
     const route = operations.get(op)
     assert(route, "Missing API operation " + op)
-    const params: Record<string, string> = { agentName, sandboxName, workspaceId: id, ...options.path }
+    const params: Record<string, string> = {
+      agentName,
+      sandboxName,
+      workspaceId: id,
+      ...options.path,
+    }
     const path = route.path.replace(/\{(\w+)\}/g, (_: string, name: string) => {
       assert(params[name], "Missing " + name + " for " + op)
       return encodeURIComponent(params[name])
@@ -145,7 +159,8 @@ async function workspace(target: string) {
     const response = await fetch(url, { ...init, body })
     const raw = await response.text()
     assert(!raw.includes(marker), "Credential marker in " + op + " response")
-    const json = raw && response.headers.get("content-type")?.includes("json") ? JSON.parse(raw) : null
+    const json =
+      raw && response.headers.get("content-type")?.includes("json") ? JSON.parse(raw) : null
     if (
       options.expect
         ? !options.expect.includes(response.status)
@@ -166,14 +181,20 @@ async function workspace(target: string) {
           body: json,
         })
       )
-      assert.equal(json.code, response.status === 409 ? "agent_not_ready" : "filesystem_unavailable")
+      assert.equal(
+        json.code,
+        response.status === 409 ? "agent_not_ready" : "filesystem_unavailable"
+      )
     }
     covered.add(options.expect ? op + " (" + response.status + ")" : op)
     return json
   }
   const info = await api("getWorkspace")
   assert(
-    info.id === id && info.state === "ready" && info.type === "general" && info.capabilities.administer,
+    info.id === id &&
+      info.state === "ready" &&
+      info.type === "general" &&
+      info.capabilities.administer,
     "Expected ready General workspace with admin access"
   )
   assert(
@@ -186,8 +207,8 @@ async function workspace(target: string) {
 type Workspace = Awaited<ReturnType<typeof workspace>>
 async function exercise(w: Workspace, other?: Workspace) {
   const { api, agentName, sandboxName, target } = w
-  const cleanup: Map<string, () => Promise<unknown>> = new Map()
-  async function test(name: string, fn: () => Promise<unknown>) {
+  const cleanup: Cleanup = new Map()
+  const test: Test = async (name, fn) => {
     const start = Date.now()
     let failure
     try {
@@ -269,7 +290,7 @@ async function exercise(w: Workspace, other?: Workspace) {
       },
     })
     const path = { providerName: provider.id }
-    cleanup.set("provider", async () =>
+    cleanup.set("provider", () =>
       remove("deleteInferenceProvider", { path, revision: provider.resource_version })
     )
     assert(provider.resource_version && provider.id && provider.scope === "Workspace")
@@ -365,23 +386,19 @@ async function exercise(w: Workspace, other?: Workspace) {
   }
 }
 
-async function journeys(
-  w: Workspace,
-  other: Workspace | undefined,
-  test: (name: string, fn: () => Promise<unknown>) => Promise<boolean>,
-  cleanup: Map<string, () => Promise<unknown>>
-) {
+async function journeys(w: Workspace, other: Workspace | undefined, test: Test, cleanup: Cleanup) {
   const { api, agentName, id, user, info, marker } = w
   const selected = (name: string) => selection === "all" || selection === name
-  if (selected("agent"))
+  if (selected("agent")) {
     await test("owner", async () => {
       const owner = await api("getAgentOwner")
       assert(
-        owner.agent_name === agentName && owner.owner_user_id === user && owner.creator_user_id === user
+        owner.agent_name === agentName &&
+          owner.owner_user_id === user &&
+          owner.creator_user_id === user
       )
       assert.deepEqual((await api("listAgentShares")).shares, [])
     })
-  if (selected("agent"))
     await test("watch reconnect", async () => {
       for (let i = 0; i < 2; i++) {
         const event = await api("watchAgents", { body: { agent_names: [agentName] } })
@@ -391,12 +408,15 @@ async function journeys(
         )
       }
     })
+  }
   if (selected("history"))
     await test("event trail", async () => {
       const event = await until(
         "agent creation event",
         async () => {
-          const { events } = await api("listEventTrailEvents", { body: { filters: [], limit: 100 } })
+          const { events } = await api("listEventTrailEvents", {
+            body: { filters: [], limit: 100 },
+          })
           return events.find(
             (e: EventTrailEvent) =>
               e.target.id === agentName && e.target.type === "agent" && e.action === "agent.create"
@@ -428,7 +448,8 @@ async function journeys(
       cleanup.set("dashboard", () => api("deleteDashboard", { path, query: { revision } }))
       const read = await api("getDashboard", { path })
       assert(read.agent_name === agentName && read.revision === saved.revision)
-      if (other) await other.api("getDashboard", { path: { ...path, agentName }, expect: [403, 404] })
+      if (other)
+        await other.api("getDashboard", { path: { ...path, agentName }, expect: [403, 404] })
       const time = Date.now()
       const publish = {
         key: uuid(),
@@ -442,7 +463,10 @@ async function journeys(
       await api("publishDashboardData", publish)
       const result = await api("queryDashboard", {
         path,
-        body: { from: new Date(time - 60000).toISOString(), to: new Date(time + 60000).toISOString() },
+        body: {
+          from: new Date(time - 60000).toISOString(),
+          to: new Date(time + 60000).toISOString(),
+        },
       })
       assert.equal(result.widgets[0].status, "ok")
       assert.equal(
@@ -486,7 +510,8 @@ async function journeys(
         })
         const after = await status()
         const elapsed = Date.now() - start
-        const pending = result.code === "filesystem_unavailable" || result.code === "agent_not_ready"
+        const pending =
+          result.code === "filesystem_unavailable" || result.code === "agent_not_ready"
         if (pending) {
           unavailable ||= result.code === "filesystem_unavailable"
           console.log(
@@ -508,7 +533,9 @@ async function journeys(
         } else {
           if (++stable === 1) readyMs = elapsed
           if (initial || (stable >= 3 && (interrupted || elapsed >= 12000))) {
-            console.log(JSON.stringify({ target: w.target, agentName, phase, interrupted, readyMs }))
+            console.log(
+              JSON.stringify({ target: w.target, agentName, phase, interrupted, readyMs })
+            )
             assert(!unavailable, "Filesystem returned HTTP 502 before recovering")
             return
           }
@@ -523,12 +550,18 @@ async function journeys(
     await fileReady("wake")
     fileCreated = await test("file", async () => {
       const file = await api("createAgentFile", { body: { path } })
-      await api("writeAgentFile", { body: { path, expected_version: file.version, content: agentName } })
+      await api("writeAgentFile", {
+        body: { path, expected_version: file.version, content: agentName },
+      })
       const read = await api("readAgentFile", { query: { path } })
       assert.equal(read.content, agentName)
       assert.notEqual(read.version, file.version)
       if (other)
-        await other.api("readAgentFile", { path: { agentName }, query: { path }, expect: [403, 404] })
+        await other.api("readAgentFile", {
+          path: { agentName },
+          query: { path },
+          expect: [403, 404],
+        })
     })
   }
   async function download(url: string, status: number, range?: string) {
@@ -591,7 +624,8 @@ async function journeys(
       assert.equal(saved.agent_name, agentName)
       const definition = await api("getWorkflow", { path })
       assert.equal(definition.nodes[0].instructions, node.instructions)
-      if (other) await other.api("getWorkflow", { path: { ...path, agentName }, expect: [403, 404] })
+      if (other)
+        await other.api("getWorkflow", { path: { ...path, agentName }, expect: [403, 404] })
       const schedule = await api("createWorkflowSchedule", {
         path,
         key: uuid(),
@@ -619,7 +653,7 @@ async function journeys(
         runs.map((r: WorkflowRunSummary) => r.name),
         [run.name]
       )
-      const detail = async () => api("getWorkflowRun", { path: runPath })
+      const detail = () => api("getWorkflowRun", { path: runPath })
       assert.equal((await detail()).agent_name, agentName)
       await api("cancelWorkflowRun", { path: runPath })
       await until("confirmed cancellation", async () => (await detail()).status === "Canceled")
@@ -669,7 +703,8 @@ async function journeys(
       sessionID = session.data.id
       const path = { sessionId: sessionID, sessionID }
       assert.equal((await api("session.get", { path })).data.id, sessionID)
-      if (other) await other.api("session.get", { path: { ...path, agentName }, expect: [403, 404] })
+      if (other)
+        await other.api("session.get", { path: { ...path, agentName }, expect: [403, 404] })
       const text = (name === "chat" ? "Reply briefly " : "AZ25-DAG ") + agentName
       const content = {
         text,
@@ -701,7 +736,8 @@ async function journeys(
         const steps = async () => (await api("getSteps", { path: scope })).steps
         await until(
           "active steps",
-          async () => (await steps()).some((s: RunStep) => ["Queued", "Running"].includes(s.status)),
+          async () =>
+            (await steps()).some((s: RunStep) => ["Queued", "Running"].includes(s.status)),
           45
         )
         const draft = await api("submitChatInput", {
@@ -788,7 +824,8 @@ async function journeys(
       assert.equal(before.tools.length, 0)
       await api("createAgentTool", { body: { resource_version: before.resource_version, tool } })
       assert.equal((await api("getAgentTool", { path })).script, tool.script)
-      if (other) await other.api("getAgentTool", { path: { ...path, agentName }, expect: [403, 404] })
+      if (other)
+        await other.api("getAgentTool", { path: { ...path, agentName }, expect: [403, 404] })
       await api("deleteAgentTool", {
         path,
         query: { resource_version: before.resource_version },
@@ -801,8 +838,8 @@ async function journeys(
     })
   if (selected("credential"))
     await test("credential", async () => {
-      const key = "PARITY_SECRET",
-        hosts = ["parity.example.com"]
+      const key = "PARITY_SECRET"
+      const hosts = ["parity.example.com"]
       const find = async () =>
         (await api("listSecrets")).items.find((item: SecretListItem) => item.key === key)
       async function submit(purpose: "create" | "replace", expected_revision?: string) {
@@ -885,4 +922,5 @@ for (const w of workspaces)
     w,
     workspaces.find((other) => other.id !== w.id)
   )
-for (const [target, ops] of seen) console.log(JSON.stringify({ target, operations: [...ops].sort() }))
+for (const [target, ops] of seen)
+  console.log(JSON.stringify({ target, operations: [...ops].sort() }))

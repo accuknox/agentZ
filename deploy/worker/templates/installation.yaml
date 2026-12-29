@@ -4,10 +4,7 @@ kind: Installation
 metadata:
   name: agentz
   labels:
-    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
-    app.kubernetes.io/part-of: agentz
-    app.kubernetes.io/instance: {{ .Release.Name }}
-    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    {{- include "worker.labels" . | nindent 4 }}
   annotations:
     # Records the cluster's identity, which must survive an uninstall.
     helm.sh/resource-policy: keep

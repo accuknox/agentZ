@@ -2,9 +2,8 @@ import "server-only"
 
 import { cookies } from "next/headers"
 import * as z from "zod"
-import { type Authorization, type Error as GatewayError } from "@/lib/gateway/client"
 import type { GatewayScope } from "@/lib/gateway/call"
-import type { PreparedCredential } from "@/lib/gateway/client"
+import type { Authorization, Error as GatewayError, PreparedCredential } from "@/lib/gateway/client"
 
 // Each sign-in has its own cookie, so tabs and late responses cannot affect another one.
 const cookiePrefix = "agentz-oauth-"

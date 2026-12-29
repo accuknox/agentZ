@@ -74,7 +74,8 @@ func Join(ctx context.Context, kube ctrlclient.Client, cfg JoinConfig) error {
 	}
 	// Kubernetes never recreates kube-system, so its UID identifies the cluster.
 	var system corev1.Namespace
-	if err := kube.Get(ctx, ctrlclient.ObjectKey{Name: metav1.NamespaceSystem}, &system); err != nil {
+	err = kube.Get(ctx, ctrlclient.ObjectKey{Name: metav1.NamespaceSystem}, &system)
+	if err != nil {
 		return fmt.Errorf("identify cluster: %w", err)
 	}
 	clusterUID, err := uuid.Parse(string(system.UID))
@@ -127,7 +128,8 @@ func Join(ctx context.Context, kube ctrlclient.Client, cfg JoinConfig) error {
 
 func claimCluster(ctx context.Context, kube ctrlclient.Client, invitation Invitation) error {
 	var installation agentzv1alpha1.Installation
-	if err := kube.Get(ctx, ctrlclient.ObjectKey{Name: agentzv1alpha1.InstallationName}, &installation); err != nil {
+	err := kube.Get(ctx, ctrlclient.ObjectKey{Name: agentzv1alpha1.InstallationName}, &installation)
+	if err != nil {
 		return fmt.Errorf("read installation record: %w", err)
 	}
 	want := agentzv1alpha1.InstallationIdentity{

@@ -1,5 +1,4 @@
 import { cache, Suspense } from "react"
-import type { Route } from "next"
 import Link from "next/link"
 import { Plus } from "lucide-react"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
@@ -46,7 +45,7 @@ async function RegisterAction({ params }: Props) {
   }
   return (
     <Button asChild>
-      <Link href={`/orgs/${orgSlug}/clusters/new` as Route}>
+      <Link href={`/orgs/${orgSlug}/clusters/new`}>
         <Plus data-icon="inline-start" />
         Register cluster
       </Link>

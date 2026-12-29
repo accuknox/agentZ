@@ -77,7 +77,7 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 	query := r.URL.Query()
 	viewer := query.Get("viewer")
 	if !utf8.ValidString(viewer) || utf8.RuneCountInString(viewer) > 2048 {
-		apiutil.WriteError(w, r, apiutil.NewError(400, "invalid_viewer", "Invalid browser viewer ID", nil))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_viewer", "Invalid browser viewer ID", nil))
 		return
 	}
 	hash := sha256.Sum256([]byte(viewer))
@@ -103,13 +103,14 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 		}
 	}
 	endpoint := &nativeEndpoint{s: s, browser: call}
-	if access.installationID != "" {
+	switch {
+	case access.installationID != "":
 		endpoint.ref, apiErr = s.agentRef(ctx, access, agent)
 		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
 		}
-	} else {
+	default:
 		if wake {
 			if err := s.wakeAgent(ctx, access.namespace, agent); err != nil {
 				apiutil.WriteError(w, r, mapGatewayStoreError("get browser agent", err))
@@ -128,11 +129,13 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 			Uid:   string(resolved.Agent.UID),
 		}
 	}
-	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || call.Action == pb.BrowserCall_UPLOAD || call.Artifact != "" {
+	upgrade := strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+	if upgrade || call.Action == pb.BrowserCall_UPLOAD || call.Artifact != "" {
 		chatEvents := make(chan struct{}, 1)
 		s.streams.chat.subscribe(ctx, access.workspaceID+"/"+access.userID, chatEvents)
 		if endpoint.localBrowser != nil {
-			s.kube.resolver.agents.notify(ctx, access.namespace, func(agt *agentzv1alpha1.Agent) bool { return agt.Name == agent }, chatEvents)
+			named := func(agt *agentzv1alpha1.Agent) bool { return agt.Name == agent }
+			s.kube.resolver.agents.notify(ctx, access.namespace, named, chatEvents)
 		}
 		go func() {
 			ticker := time.NewTicker(15 * time.Second)
@@ -164,7 +167,8 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 		BufferPool: &proxyBuffers,
 		Rewrite:    func(req *httputil.ProxyRequest) { req.Out.URL.RawQuery = "" },
 		ModifyResponse: func(response *http.Response) error {
-			if response.StatusCode == http.StatusSwitchingProtocols && r.Header.Get("Sec-WebSocket-Protocol") == "agentz.pty" {
+			pty := r.Header.Get("Sec-WebSocket-Protocol") == "agentz.pty"
+			if response.StatusCode == http.StatusSwitchingProtocols && pty {
 				response.Header.Set("Sec-WebSocket-Protocol", "agentz.pty")
 			}
 			response.Header.Set("Cache-Control", "no-store")

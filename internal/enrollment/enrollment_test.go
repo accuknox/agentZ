@@ -125,7 +125,8 @@ func TestJoin(t *testing.T) {
 
 	foreign := rejoin
 	foreign.InstallationID = uuid.New()
-	if err := join(foreign); err == nil || !strings.Contains(err.Error(), invitation.InstallationID.String()) {
+	err = join(foreign)
+	if err == nil || !strings.Contains(err.Error(), invitation.InstallationID.String()) {
 		t.Errorf("join for another installation = %v", err)
 	}
 	foreign = rejoin

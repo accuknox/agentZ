@@ -51,10 +51,16 @@ func validGuardrailName(name string) *apiutil.APIError {
 	return nil
 }
 
+// offlineSummary reports whether a list that failed because a customer cluster
+// is unavailable may answer with what the control plane last confirmed.
+func offlineSummary(a resourceAccess, apiErr *apiutil.APIError, allowSummary *bool) bool {
+	return a.installationID != "" && apiErr.Status == http.StatusServiceUnavailable && ptr.Deref(allowSummary, false)
+}
+
 // writeGuardrailListError falls back to dated summaries when the caller accepts them.
-func (s *Service) writeGuardrailListError(w http.ResponseWriter, r *http.Request, a resourceAccess, kind pb.GuardrailKind, allowSummary bool, err error) {
+func (s *Service) writeGuardrailListError(w http.ResponseWriter, r *http.Request, a resourceAccess, kind pb.GuardrailKind, allowSummary *bool, err error) {
 	apiErr := configurationError(err)
-	if a.installationID == "" || !allowSummary || apiErr.Status < 500 {
+	if !offlineSummary(a, apiErr, allowSummary) {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
@@ -63,15 +69,7 @@ func (s *Service) writeGuardrailListError(w http.ResponseWriter, r *http.Request
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	summaries := make([]gatewayapi.GuardrailSummary, len(rows))
-	for i, row := range rows {
-		summaries[i] = gatewayapi.GuardrailSummary{
-			Name:        row.Name,
-			Revision:    row.Revision,
-			State:       row.State,
-			ConfirmedAt: row.ConfirmedAt,
-		}
-	}
+	summaries := confirmedSummaries[gatewayapi.GuardrailSummary](rows)
 	apiutil.WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "summaries": summaries})
 }
 
@@ -90,7 +88,7 @@ func (s *Service) ListGuardrailConnections(w http.ResponseWriter, r *http.Reques
 	readOnly := func(item *gatewayapi.GuardrailConnection) { item.CanModify, item.CanDelete = false, false }
 	items, err := listScopedWithInherited(r.Context(), s, access, api.OrganizationResourceKindGuardrailConnection, list, readOnly)
 	if err != nil {
-		s.writeGuardrailListError(w, r, access, guardrailConnections, ptr.Deref(params.AllowSummary, false), err)
+		s.writeGuardrailListError(w, r, access, guardrailConnections, params.AllowSummary, err)
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, map[string][]gatewayapi.GuardrailConnection{"items": items})
@@ -218,15 +216,16 @@ func (s *Service) writeConnection(w http.ResponseWriter, r *http.Request, access
 			Region:      ptr.Deref(input.Region, ""),
 		},
 	}
+	if apiErr == nil && input.Credentials != nil && access.installationID != "" {
+		apiErr = apiutil.NewError(http.StatusConflict, "encryption_required",
+			"This provider is on your own cluster. Encrypt its credentials before you submit them",
+			errors.New("plaintext guardrail credential submitted for a customer cluster"))
+	}
 	if apiErr == nil && input.Credentials != nil {
-		if access.installationID != "" {
-			apiErr = apiutil.NewError(http.StatusConflict, "encryption_required",
-				"This provider is on your own cluster. Encrypt its credentials before you submit them",
-				errors.New("plaintext guardrail credential submitted for a customer cluster"))
-		} else if data, err := guardrails.CredentialData(api.GuardrailProvider(input.Provider), *input.Credentials); err != nil {
+		var err error
+		write.credentials, err = guardrails.CredentialData(api.GuardrailProvider(input.Provider), *input.Credentials)
+		if err != nil {
 			apiErr = apiutil.BadRequest(err.Error(), err)
-		} else {
-			write.credentials = data
 		}
 	}
 	var record *pb.GuardrailRecord
@@ -276,7 +275,8 @@ func (s *Service) deleteGuardrail(w http.ResponseWriter, r *http.Request, access
 
 func guardrailConnectionView(record *pb.GuardrailRecord, a resourceAccess) (gatewayapi.GuardrailConnection, error) {
 	var item api.GuardrailConnection
-	if err := decodeConfiguration(record, "", &item.ObjectMeta, &item.Spec, &item.Status); err != nil {
+	err := decodeConfiguration(record, "", &item.ObjectMeta, &item.Spec, &item.Status)
+	if err != nil {
 		return gatewayapi.GuardrailConnection{}, err
 	}
 	return gatewayapi.GuardrailConnection{
@@ -358,7 +358,7 @@ func (s *Service) ListGuardrailPolicies(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	if err != nil {
-		s.writeGuardrailListError(w, r, access, guardrailPolicies, ptr.Deref(params.AllowSummary, false), err)
+		s.writeGuardrailListError(w, r, access, guardrailPolicies, params.AllowSummary, err)
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, map[string][]gatewayapi.GuardrailPolicy{"items": items})
@@ -504,7 +504,8 @@ func (s *Service) guardrailClientConflict(ctx context.Context, access resourceAc
 
 func guardrailPolicyView(record *pb.GuardrailRecord, a resourceAccess, settings api.GuardrailSettings) (gatewayapi.GuardrailPolicy, error) {
 	var item api.GuardrailPolicy
-	if err := decodeConfiguration(record, "", &item.ObjectMeta, &item.Spec, &item.Status); err != nil {
+	err := decodeConfiguration(record, "", &item.ObjectMeta, &item.Spec, &item.Status)
+	if err != nil {
 		return gatewayapi.GuardrailPolicy{}, err
 	}
 	return gatewayapi.GuardrailPolicy{
@@ -650,7 +651,7 @@ func (s *Service) GetEffectiveGuardrails(w http.ResponseWriter, r *http.Request,
 		apiutil.WriteError(w, r, configurationError(err))
 		return
 	}
-	result, err := target.effective(ctx, &pb.EffectiveGuardrailsRequest{
+	result, err := target.Effective(ctx, &pb.EffectiveGuardrailsRequest{
 		Scope:          access.configurationScope(),
 		AssignmentJson: assignment,
 		Sandbox:        ptr.Deref(input.Sandbox, ""),
@@ -736,7 +737,7 @@ func (s *Service) DiscoverGuardrailConnectionResources(w http.ResponseWriter, r 
 		apiutil.WriteError(w, r, configurationError(err))
 		return
 	}
-	response, err := target.browse(ctx, &pb.BrowseGuardrailsRequest{
+	response, err := target.Browse(ctx, &pb.BrowseGuardrailsRequest{
 		Scope:      access.configurationScope(),
 		Connection: name,
 		InputJson:  raw,

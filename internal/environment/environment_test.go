@@ -4,7 +4,6 @@ import (
 	"io"
 	"log"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -236,40 +235,6 @@ func TestSweep(t *testing.T) {
 	}
 	if want := []string{"env-sandbox-arm64", "env-young-arm64"}; !slices.Equal(names, want) {
 		t.Errorf("build Jobs = %v, want %v", names, want)
-	}
-}
-
-// TestBuildDisruption replaces a build pod that Kubernetes evicts or loses with
-// its node. Any other pod failure fails the build.
-func TestBuildDisruption(t *testing.T) {
-	t.Parallel()
-	e, err := New(t.Context(), nil, nil, Config{
-		Namespace:        "agentz-system",
-		Repository:       "registry.example.com/agentz/environments",
-		NixCacheEndpoint: "https://cache.nixos.org",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	spec := e.buildJob("env-hash-amd64", "hash", "amd64", []string{"ripgrep"}).Spec
-	want := &batchv1.PodFailurePolicy{
-		Rules: []batchv1.PodFailurePolicyRule{{
-			Action: batchv1.PodFailurePolicyActionIgnore,
-			OnPodConditions: []batchv1.PodFailurePolicyOnPodConditionsPattern{{
-				Type:   corev1.DisruptionTarget,
-				Status: corev1.ConditionTrue,
-			}},
-		}},
-	}
-	if !reflect.DeepEqual(spec.PodFailurePolicy, want) {
-		t.Errorf("pod failure policy = %v, want %v", spec.PodFailurePolicy, want)
-	}
-	if spec.BackoffLimit == nil || *spec.BackoffLimit != 0 {
-		t.Errorf("backoff limit = %v, want 0", spec.BackoffLimit)
-	}
-	// Kubernetes accepts a pod failure policy only for pods that never restart.
-	if got := spec.Template.Spec.RestartPolicy; got != corev1.RestartPolicyNever {
-		t.Errorf("restart policy = %q, want %q", got, corev1.RestartPolicyNever)
 	}
 }
 

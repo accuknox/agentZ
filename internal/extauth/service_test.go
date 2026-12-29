@@ -225,10 +225,12 @@ func TestDiscoveryStaysOutOfTheCluster(t *testing.T) {
 		{host: private, address: "[::1]:443"},
 	}
 	for _, tc := range cases {
-		if err := hosted.dialer(tc.host).Control("tcp", tc.address, nil); (err == nil) != tc.hosted {
+		err := hosted.dialer(tc.host).Control("tcp", tc.address, nil)
+		if (err == nil) != tc.hosted {
 			t.Errorf("Hosted dial %s at %s = %v, want allowed %v", tc.host, tc.address, err, tc.hosted)
 		}
-		if err := customer.dialer(tc.host).Control("tcp", tc.address, nil); (err == nil) != tc.customer {
+		err = customer.dialer(tc.host).Control("tcp", tc.address, nil)
+		if (err == nil) != tc.customer {
 			t.Errorf("customer dial %s at %s = %v, want allowed %v", tc.host, tc.address, err, tc.customer)
 		}
 	}

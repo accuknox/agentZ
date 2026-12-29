@@ -112,7 +112,8 @@ func TestAcceptIsDecidedOnce(t *testing.T) {
 	if err != nil || second != first {
 		t.Fatalf("repeated accept = %+v, %v, want %+v", second, err, first)
 	}
-	if !second.Proves(d.Binding, submission.Descriptor, custody.Digest([]byte(submission.Envelope))) {
+	digest := custody.Digest([]byte(submission.Envelope))
+	if !second.Proves(d.Binding, submission.Descriptor, digest) {
 		t.Fatal("receipt does not prove its own submission")
 	}
 
@@ -121,7 +122,8 @@ func TestAcceptIsDecidedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := i.store.Accept(t.Context(), "ns/secret", other, record); !errors.Is(err, custody.ErrMismatch) {
+	_, err = i.store.Accept(t.Context(), "ns/secret", other, record)
+	if !errors.Is(err, custody.ErrMismatch) {
 		t.Fatalf("changed submission = %v, want ErrMismatch", err)
 	}
 	if err := i.store.Usable(t.Context(), "ns/secret", d.Operation); err != nil {
@@ -243,10 +245,14 @@ func TestControllerRetirementKeepsTheDecision(t *testing.T) {
 	}
 	digest := custody.Digest([]byte(submission.Envelope))
 	receipt, err := i.store.Close(t.Context(), "ns/secret", submission.Descriptor, digest)
-	if err != nil || receipt.Outcome != custody.OutcomeAccepted || !receipt.Proves(d.Binding, submission.Descriptor, digest) {
+	if err != nil || receipt.Outcome != custody.OutcomeAccepted {
 		t.Fatalf("close = %+v, %v", receipt, err)
 	}
-	if err := i.store.Usable(t.Context(), "ns/secret", d.Operation); !errors.Is(err, custody.ErrRetired) {
+	if !receipt.Proves(d.Binding, submission.Descriptor, digest) {
+		t.Fatal("the receipt does not prove the submission")
+	}
+	err = i.store.Usable(t.Context(), "ns/secret", d.Operation)
+	if !errors.Is(err, custody.ErrRetired) {
 		t.Fatalf("usable = %v, want ErrRetired", err)
 	}
 }
@@ -295,7 +301,8 @@ func TestRefusedEnvelopes(t *testing.T) {
 	for name, submission := range submissions {
 		t.Run(name, func(t *testing.T) {
 			_, err := i.store.Accept(t.Context(), "ns/refused", submission, record)
-			if !errors.Is(err, custody.ErrInvalidEnvelope) || strings.Contains(err.Error(), marker) {
+			refused := errors.Is(err, custody.ErrInvalidEnvelope)
+			if !refused || strings.Contains(err.Error(), marker) {
 				t.Fatalf("accept = %v, want ErrInvalidEnvelope", err)
 			}
 		})
@@ -344,10 +351,12 @@ func TestRecipientKeyReplacement(t *testing.T) {
 	if err := i.keys.Retire(t.Context(), i.key.KeyID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := i.store.Accept(t.Context(), "ns/secret", lost, record); !errors.Is(err, custody.ErrKeyUnavailable) {
+	_, err = i.store.Accept(t.Context(), "ns/secret", lost, record)
+	if !errors.Is(err, custody.ErrKeyUnavailable) {
 		t.Fatalf("credential for a retired key = %v, want ErrKeyUnavailable", err)
 	}
-	if current, held, err := i.keys.Ensure(t.Context(), "here", ""); err != nil || current.KeyID != next.KeyID || len(held) != 1 {
+	current, held, err := i.keys.Ensure(t.Context(), "here", "")
+	if err != nil || current.KeyID != next.KeyID || len(held) != 1 {
 		t.Fatalf("after retirement: key %q, %d held, %v", current.KeyID, len(held), err)
 	}
 }
@@ -447,7 +456,8 @@ func TestClosedInstallationGetsNoKey(t *testing.T) {
 	t.Run("interrupted", func(t *testing.T) {
 		t.Parallel()
 		i := newInstallation(t)
-		for _, step := range []string{"/data/recipient-keys/1", "/destroy/recipient-keys/1", "/data/recipient-keys/2"} {
+		steps := []string{"/data/recipient-keys/1", "/destroy/recipient-keys/1", "/data/recipient-keys/2"}
+		for _, step := range steps {
 			i.bao.After = func(r *http.Request) error {
 				if r.Method != http.MethodGet && strings.HasSuffix(r.URL.Path, step) {
 					i.bao.After = nil
@@ -455,7 +465,8 @@ func TestClosedInstallationGetsNoKey(t *testing.T) {
 				}
 				return nil
 			}
-			if err := i.keys.Close(t.Context(), "here"); err != nil && !errors.Is(err, custodytest.ErrLost) {
+			err := i.keys.Close(t.Context(), "here")
+			if err != nil && !errors.Is(err, custodytest.ErrLost) {
 				t.Fatal(err)
 			}
 		}
@@ -473,10 +484,12 @@ func TestClosedInstallationGetsNoKey(t *testing.T) {
 		if err := i.keys.Close(t.Context(), "here"); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := i.keys.Ensure(t.Context(), "here", key.KeyID); !errors.Is(err, custody.ErrKeyUnavailable) {
+		_, _, err = i.keys.Ensure(t.Context(), "here", key.KeyID)
+		if !errors.Is(err, custody.ErrKeyUnavailable) {
 			t.Errorf("late key = %v, want ErrKeyUnavailable", err)
 		}
-		if same, _, err := i.keys.Ensure(t.Context(), "later", ""); err != nil || same.KeyID != key.KeyID {
+		same, _, err := i.keys.Ensure(t.Context(), "later", "")
+		if err != nil || same.KeyID != key.KeyID {
 			t.Errorf("the later installation's key changed: %v", err)
 		}
 	})
@@ -505,11 +518,13 @@ func TestProofOfPossession(t *testing.T) {
 	if err != nil || !challenge.Answered(nonce) || challenge.Answered("guess") {
 		t.Fatalf("proof = %q, %v", nonce, err)
 	}
-	if _, err := i.keys.Prove(t.Context(), "org-2", id, key.KeyID, sealed); !errors.Is(err, custody.ErrInvalidEnvelope) {
+	_, err = i.keys.Prove(t.Context(), "org-2", id, key.KeyID, sealed)
+	if !errors.Is(err, custody.ErrInvalidEnvelope) {
 		t.Fatalf("challenge for another organization = %v", err)
 	}
 	_, submission := i.seal(t, nil)
-	if _, err := i.keys.Prove(t.Context(), "org-1", id, key.KeyID, submission.Envelope); !errors.Is(err, custody.ErrInvalidEnvelope) {
+	_, err = i.keys.Prove(t.Context(), "org-1", id, key.KeyID, submission.Envelope)
+	if !errors.Is(err, custody.ErrInvalidEnvelope) {
 		t.Fatalf("a credential was decrypted as a challenge: %v", err)
 	}
 }

@@ -220,7 +220,8 @@ func (r *Reconciler) updateStatus(ctx context.Context, sandbox *agentzv1alpha1.S
 		if err := r.Get(ctx, key, current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
-		if current.UID != sandbox.UID || current.Generation != sandbox.Generation || configuration.Staged(current) {
+		stale := current.UID != sandbox.UID || current.Generation != sandbox.Generation
+		if stale || configuration.Staged(current) {
 			return nil
 		}
 		status := current.Status.DeepCopy()

@@ -77,7 +77,7 @@ func openNative(t *testing.T, ctx context.Context, conn *grpc.ClientConn, operat
 	if err == nil {
 		err = stream.Send(&runtimepb.InteractiveInput{
 			Open: &runtimepb.InteractiveOpen{
-				Agent: fileAgentRef(),
+				Agent: scopedRef(),
 				Service: &runtimepb.InteractiveOpen_Native{
 					Native: &runtimepb.NativeCall{Operation: operation},
 				},
@@ -118,7 +118,8 @@ func TestShutdownEndsLiveStreamsAndFinishesCalls(t *testing.T) {
 
 		stopped := time.Now()
 		stopRuntime()
-		if _, err := events.Recv(); status.Code(err) != codes.Unavailable || time.Since(stopped) > time.Second {
+		_, err := events.Recv()
+		if status.Code(err) != codes.Unavailable || time.Since(stopped) > time.Second {
 			t.Errorf("the event stream ended after %s with %v", time.Since(stopped), err)
 		}
 		var body []byte
@@ -155,7 +156,7 @@ func TestCanceledUploadDoesNotCommitPartialFile(t *testing.T) {
 			{
 				Kind: &runtimepb.AgentFileInput_Request{
 					Request: &runtimepb.AgentFileRequest{
-						Agent:     fileAgentRef(),
+						Agent:     scopedRef(),
 						Operation: fileWrite,
 						Path:      "report.bin",
 					},

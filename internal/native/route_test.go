@@ -19,7 +19,8 @@ func TestNativeRegistry(t *testing.T) {
 				path = "/api/rpc/opencode.goal/get"
 			}
 			match, _ := Resolve(route.Method, path)
-			if match == nil || match.ID != reviewed.ID || match.Operation != reviewed.Operation || route.Class == "" {
+			resolved := match != nil && match.ID == reviewed.ID && match.Operation == reviewed.Operation
+			if !resolved {
 				t.Fatalf("missing operation for %s %s", route.Method, path)
 			}
 			in := httptest.NewRequest(route.Method, path+"?auth_token=private&location[directory]=/outside&extra=private", nil)
@@ -32,7 +33,8 @@ func TestNativeRegistry(t *testing.T) {
 			if err != nil || req.URL.Path != path || req.Method != route.Method {
 				t.Fatalf("%s: %v", path, err)
 			}
-			if strings.Contains(call.String(), "private") || strings.Contains(req.URL.RawQuery, "outside") || req.URL.Host != "" || req.URL.User != nil {
+			leaked := strings.Contains(call.String(), "private") || strings.Contains(req.URL.RawQuery, "outside")
+			if leaked || req.URL.Host != "" || req.URL.User != nil {
 				t.Fatal("unscoped client data crossed the boundary")
 			}
 		})

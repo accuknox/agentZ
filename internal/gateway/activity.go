@@ -130,17 +130,16 @@ func (w ptyInput) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return &ptyFrames{Conn: conn, wake: w.wake}, rw, nil
+	return ptyFrames{Conn: conn, input: &native.TerminalInput{Reader: conn, Wake: w.wake}}, rw, nil
 }
 
 type ptyFrames struct {
 	net.Conn
-	wake  func() error
-	input native.TerminalInput
+	input *native.TerminalInput
 }
 
-func (c *ptyFrames) Read(p []byte) (int, error) {
-	c.input.Reader, c.input.Wake = c.Conn, c.wake
+// Read reads the client's frames, waking the Agent for each data frame.
+func (c ptyFrames) Read(p []byte) (int, error) {
 	return c.input.Read(p)
 }
 

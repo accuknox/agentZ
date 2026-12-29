@@ -157,16 +157,15 @@ func (s *Service) ListClusterInheritedResources(w http.ResponseWriter, r *http.R
 	if apiErr == nil && len(rows) == 0 {
 		apiErr = clusterNotFound(clusterID)
 	}
-	claims, claimsErr := externalWorkspaceClaims(r.Context())
-	if apiErr = cmp.Or(apiErr, claimsErr); apiErr != nil {
+	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
+	// readClusters has checked the claims.
+	claims, _ := externalWorkspaceClaims(r.Context())
 	// A Workspace without an ID stands for the one being created.
-	resources, err := s.workspaceInheritedResources(r.Context(), gatewaydb.Workspace{
-		OrganizationID: claims.OrganizationID,
-		InstallationID: id,
-	}, resourceType)
+	creating := gatewaydb.Workspace{OrganizationID: claims.OrganizationID, InstallationID: id}
+	resources, err := s.workspaceInheritedResources(r.Context(), creating, resourceType)
 	if err != nil {
 		apiutil.WriteError(w, r, inheritanceError(err))
 		return

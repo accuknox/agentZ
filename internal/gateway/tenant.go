@@ -101,8 +101,8 @@ func (s *Service) EnsureTenant(w http.ResponseWriter, r *http.Request) {
 	if apierrors.IsNotFound(err) {
 		_, removalErr := s.db.queries.GatewayGetOrganizationRemoval(r.Context(), auth.claims.OrganizationID)
 		if removalErr == nil {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "organization_deleted",
-				"This organization was deleted", errors.New("organization removal was requested")))
+			cause := errors.New("organization removal was requested")
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "organization_deleted", "This organization was deleted", cause))
 			return
 		}
 		if !errors.Is(removalErr, pgx.ErrNoRows) {

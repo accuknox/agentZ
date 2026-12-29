@@ -42,15 +42,19 @@ func workerTenant(ctx context.Context, reader client.Reader, ref *runtimepb.Work
 	if err != nil {
 		return nil, err
 	}
-	foreign := installation.Spec.Identity == nil || installation.Spec.Identity.OrganizationID != ref.OrganizationId ||
-		(ref.InstallationId != "" && installation.Spec.Identity.InstallationID != ref.InstallationId) || !installation.DeletionTimestamp.IsZero()
+	identity := installation.Spec.Identity
+	foreign := identity == nil || identity.OrganizationID != ref.OrganizationId || !installation.DeletionTimestamp.IsZero()
+	if !foreign && ref.InstallationId != "" {
+		foreign = identity.InstallationID != ref.InstallationId
+	}
 	if foreign {
 		return nil, status.Error(codes.PermissionDenied, "workspace does not belong to this installation")
 	}
 	if tenantErr != nil {
 		return nil, tenantErr
 	}
-	if tenant.Spec.OrganizationID != ref.OrganizationId || tenant.UID == "" || !tenant.DeletionTimestamp.IsZero() {
+	changed := tenant.Spec.OrganizationID != ref.OrganizationId || tenant.UID == ""
+	if changed || !tenant.DeletionTimestamp.IsZero() {
 		return nil, status.Error(codes.FailedPrecondition, "workspace organization identity changed")
 	}
 	return &tenant, nil
@@ -78,10 +82,9 @@ func workerWorkspace(ctx context.Context, reader client.Reader, ref *runtimepb.W
 	if wsErr != nil {
 		return nil, nil, wsErr
 	}
-	changed := ws.Spec.WorkspaceID != ref.WorkspaceId || ws.Spec.OrganizationID != ref.OrganizationId ||
-		ws.Spec.Type != api.WorkspaceTypeGeneral || !metav1.IsControlledBy(&ws, tenant) ||
-		(ref.Uid != "" && string(ws.UID) != ref.Uid)
-	if changed {
+	changed := ws.Spec.WorkspaceID != ref.WorkspaceId || ws.Spec.OrganizationID != ref.OrganizationId
+	changed = changed || ws.Spec.Type != api.WorkspaceTypeGeneral || !metav1.IsControlledBy(&ws, tenant)
+	if changed || ref.Uid != "" && string(ws.UID) != ref.Uid {
 		return nil, nil, status.Error(codes.FailedPrecondition, "workspace identity changed")
 	}
 	return tenant, &ws, nil
@@ -96,22 +99,22 @@ func ReadyWorkspace(ctx context.Context, reader client.Reader, ref *runtimepb.Wo
 	if err != nil {
 		return nil, err
 	}
-	if ws == nil || !ws.DeletionTimestamp.IsZero() || ws.Annotations[removingWorkspace] != "" || workspaceState(ws) != runtimepb.WorkspaceObservation_READY {
+	leaving := ws == nil || !ws.DeletionTimestamp.IsZero() || ws.Annotations[removingWorkspace] != ""
+	if leaving || workspaceState(ws) != runtimepb.WorkspaceObservation_READY {
 		return nil, status.Error(codes.FailedPrecondition, "workspace is not ready")
 	}
 	return ws, nil
 }
 
 func workspaceState(ws *api.Workspace) runtimepb.WorkspaceObservation_State {
-	if ws.Status.ObservedAttempt == ws.Spec.ProvisioningAttempt && ws.Status.ObservedGeneration == ws.Generation {
-		switch ws.Status.State {
-		case api.WorkspaceStateReady:
-			if ws.Status.Namespace == ws.Name {
-				return runtimepb.WorkspaceObservation_READY
-			}
-		case api.WorkspaceStateFailed:
-			return runtimepb.WorkspaceObservation_FAILED
-		}
+	observed := ws.Status.ObservedAttempt == ws.Spec.ProvisioningAttempt && ws.Status.ObservedGeneration == ws.Generation
+	switch {
+	case !observed:
+		return runtimepb.WorkspaceObservation_PENDING
+	case ws.Status.State == api.WorkspaceStateReady && ws.Status.Namespace == ws.Name:
+		return runtimepb.WorkspaceObservation_READY
+	case ws.Status.State == api.WorkspaceStateFailed:
+		return runtimepb.WorkspaceObservation_FAILED
 	}
 	return runtimepb.WorkspaceObservation_PENDING
 }

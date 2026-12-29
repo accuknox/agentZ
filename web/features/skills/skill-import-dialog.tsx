@@ -112,7 +112,6 @@ export function SkillImportDialog({
   const [file, setFile] = React.useState<File>()
   const [preview, setPreview] = React.useState<ImportPreview[]>([])
   const [error, setError] = React.useState<GatewayError>()
-  const [attempt, setAttempt] = React.useState(0)
   const [pending, startTransition] = React.useTransition()
   const defaultType = workspaceId && agents.length > 0 ? "mutable" : "immutable"
   const emptyForm = {
@@ -266,7 +265,6 @@ export function SkillImportDialog({
               headers: {
                 ...call.headers,
                 "Idempotency-Key": operation({
-                  attempt,
                   agents: values.agents,
                   decisions,
                   file: [file.name, file.size, file.lastModified],
@@ -276,7 +274,7 @@ export function SkillImportDialog({
       if (result.error) {
         setError(result.error)
         // A refused import is over. An unanswered one is finished by repeating it.
-        if (result.error.code !== "configuration_unavailable") setAttempt((count) => count + 1)
+        if (result.error.code !== "configuration_unavailable") operation.reset()
         toast.error(preview.length === 1 ? "Failed to import skill" : "Failed to import skills")
         return
       }

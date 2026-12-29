@@ -1,5 +1,5 @@
 {
-  "id": "822fba9b-9f36-4971-adef-cdea5b6ea588",
+  "id": "0464edd0-3e3a-4c95-96d0-33c9c21161ab",
   "prevId": "1cea3e4b-a13c-4fb6-88d3-3be786bef213",
   "version": "7",
   "dialect": "postgresql",
@@ -703,8 +703,14 @@
         "client_id": {
           "name": "client_id",
           "type": "text",
-          "primaryKey": true,
+          "primaryKey": false,
           "notNull": true
+        },
+        "installation_id": {
+          "name": "installation_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
         },
         "policies": {
           "name": "policies",
@@ -731,10 +737,25 @@
           "columnsTo": ["client_id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
+        },
+        "application_guardrails_installation_id_installations_id_fk": {
+          "name": "application_guardrails_installation_id_installations_id_fk",
+          "tableFrom": "application_guardrails",
+          "tableTo": "installations",
+          "columnsFrom": ["installation_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "application_guardrails_target": {
+          "name": "application_guardrails_target",
+          "nullsNotDistinct": true,
+          "columns": ["client_id", "installation_id"]
+        }
+      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -2322,6 +2343,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "placement_enabled": {
+          "name": "placement_enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -2370,6 +2398,11 @@
           "name": "installations_cluster_uid_unique",
           "nullsNotDistinct": false,
           "columns": ["cluster_uid"]
+        },
+        "installations_id_organization_uidx": {
+          "name": "installations_id_organization_uidx",
+          "nullsNotDistinct": false,
+          "columns": ["id", "organization_id"]
         }
       },
       "policies": {},
@@ -2559,6 +2592,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "installation_id": {
+          "name": "installation_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "updated_at": {
           "name": "updated_at",
           "type": "timestamp with time zone",
@@ -2585,6 +2624,15 @@
           "columnsFrom": ["organization_id"],
           "columnsTo": ["id"],
           "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "last_accessible_contexts_installation_id_installations_id_fk": {
+          "name": "last_accessible_contexts_installation_id_installations_id_fk",
+          "tableFrom": "last_accessible_contexts",
+          "tableTo": "installations",
+          "columnsFrom": ["installation_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
           "onUpdate": "no action"
         },
         "last_accessible_contexts_workspace_organization_fk": {
@@ -3674,6 +3722,20 @@
           "primaryKey": false,
           "notNull": true
         },
+        "selected": {
+          "name": "selected",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "applied": {
+          "name": "applied",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -3776,6 +3838,18 @@
           "primaryKey": false,
           "notNull": true
         },
+        "installation_id": {
+          "name": "installation_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "worker_uid": {
+          "name": "worker_uid",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "type": {
           "name": "type",
           "type": "workspace_type",
@@ -3794,6 +3868,13 @@
         },
         "provisioning_attempt": {
           "name": "provisioning_attempt",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "inheritance_revision": {
+          "name": "inheritance_revision",
           "type": "bigint",
           "primaryKey": false,
           "notNull": true,
@@ -3879,6 +3960,15 @@
           "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
+        },
+        "workspaces_installation_organization_fk": {
+          "name": "workspaces_installation_organization_fk",
+          "tableFrom": "workspaces",
+          "tableTo": "installations",
+          "columnsFrom": ["installation_id", "organization_id"],
+          "columnsTo": ["id", "organization_id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -3896,6 +3986,10 @@
       },
       "policies": {},
       "checkConstraints": {
+        "workspaces_placement_ck": {
+          "name": "workspaces_placement_ck",
+          "value": "(\"workspaces\".\"installation_id\" IS NULL AND \"workspaces\".\"worker_uid\" IS NULL) OR (\"workspaces\".\"installation_id\" IS NOT NULL AND \"workspaces\".\"type\" = 'general')"
+        },
         "workspaces_provisioning_attempt_ck": {
           "name": "workspaces_provisioning_attempt_ck",
           "value": "\"workspaces\".\"provisioning_attempt\" >= 1"

@@ -108,11 +108,9 @@ func postForm(ctx context.Context, client *http.Client, endpoint string, form ur
 	if strings.TrimSpace(record.ClientID) == "" {
 		return Response{}, errors.New("oauth client id is required")
 	}
-	method := record.AuthMethod
-	if method == "" {
-		method, _ = record.Registration["token_endpoint_auth_method"].(string)
-	}
-	switch cmp.Or(method, authBasic) {
+	registered, _ := record.Registration["token_endpoint_auth_method"].(string)
+	method := cmp.Or(record.AuthMethod, registered, authBasic)
+	switch method {
 	case authBasic:
 	case authPost:
 		form.Set("client_id", record.ClientID)
@@ -130,7 +128,7 @@ func postForm(ctx context.Context, client *http.Client, endpoint string, form ur
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	if cmp.Or(method, authBasic) == authBasic {
+	if method == authBasic {
 		req.SetBasicAuth(record.ClientID, record.ClientSecret)
 	}
 	return Do(client, req)

@@ -117,7 +117,8 @@ func (d Destinations) ServiceEgress(ctx context.Context, c client.Reader, host s
 	}
 	var ns corev1.Namespace
 	err := c.Get(ctx, client.ObjectKey{Name: namespace}, &ns)
-	if apierrors.IsNotFound(err) || err == nil && ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel] != "" {
+	tenant := err == nil && ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel] != ""
+	if apierrors.IsNotFound(err) || tenant {
 		return nil, nil
 	}
 	if err != nil {
@@ -132,9 +133,10 @@ func (d Destinations) ServiceEgress(ctx context.Context, c client.Reader, host s
 		return nil, fmt.Errorf("get Service %s: %w", host, err)
 	}
 
-	ports := []ciliumapi.PortProtocol{}
+	var ports []ciliumapi.PortProtocol
 	for _, item := range service.Spec.Ports {
-		if port != 0 && item.Port != port || item.Protocol != "" && item.Protocol != corev1.ProtocolTCP {
+		tcp := item.Protocol == "" || item.Protocol == corev1.ProtocolTCP
+		if port != 0 && item.Port != port || !tcp {
 			continue
 		}
 		backend := item.TargetPort.String()
@@ -173,15 +175,33 @@ func (d Destinations) EgressDeny() []ciliumapi.EgressDenyRule {
 	})
 }
 
+// Args passes d to a sinjector or extauth container. It reads the API server
+// addresses on every call so a moved endpoint stays protected.
+func (d Destinations) Args(ctx context.Context, c client.Reader) ([]string, error) {
+	if !d.Private {
+		return nil, nil
+	}
+	addrs, err := APIServerAddrs(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"--private-destinations"}
+	for _, addr := range addrs {
+		args = append(args, "--protected-address", addr.String())
+	}
+	return args, nil
+}
+
 // APIServerAddrs lists every address that reaches the Kubernetes API server.
 func APIServerAddrs(ctx context.Context, c client.Reader) ([]netip.Addr, error) {
 	const name = "kubernetes"
 	var service corev1.Service
-	if err := c.Get(ctx, client.ObjectKey{Namespace: corev1.NamespaceDefault, Name: name}, &service); err != nil {
+	err := c.Get(ctx, client.ObjectKey{Namespace: corev1.NamespaceDefault, Name: name}, &service)
+	if err != nil {
 		return nil, fmt.Errorf("get Kubernetes API Service: %w", err)
 	}
 	var slicesList discoveryv1.EndpointSliceList
-	err := c.List(ctx, &slicesList, client.InNamespace(corev1.NamespaceDefault), client.MatchingLabels{discoveryv1.LabelServiceName: name})
+	err = c.List(ctx, &slicesList, client.InNamespace(corev1.NamespaceDefault), client.MatchingLabels{discoveryv1.LabelServiceName: name})
 	if err != nil {
 		return nil, fmt.Errorf("list Kubernetes API endpoints: %w", err)
 	}

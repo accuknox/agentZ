@@ -28,6 +28,7 @@ import {
   type CreateWorkspaceFormState,
 } from "@/features/workspaces/actions"
 import { queryOptions, skipToken, useQuery } from "@tanstack/react-query"
+import { ClusterSelect } from "@/components/cluster-select"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -57,6 +58,7 @@ import {
 import type { SelectedOrganizationResources, WorkspaceMemberCandidate } from "@/lib/gateway/client"
 import { zCreateWorkspaceRequest } from "@/lib/gateway/client/zod.gen"
 import type { getWorkspaceCreation } from "@/data/workspaces"
+import { hostedTarget } from "@/lib/resource-target"
 import { workspaceNameSchema } from "@/lib/validation/organization"
 import { toast } from "sonner"
 
@@ -127,8 +129,7 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
           ? skipToken
           : async () => {
               const result = await clusterInheritanceAction(orgSlug, installationId)
-              if (!result?.options)
-                throw new Error(result?.error ?? "This cluster could not be read.")
+              if (result.kind === "error") throw new Error(result.error)
               return result.options
             },
       retry: false,
@@ -172,9 +173,7 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
     ),
   } satisfies Record<keyof SelectedOrganizationResources, MultiSelectDropdownOption[]>
   // A Hosted resource can share a name with one on the cluster, so never mix them.
-  const resourceOptions:
-    Record<keyof SelectedOrganizationResources, MultiSelectDropdownOption[]> | undefined =
-    installationId ? clusterOptions(inheritance.data) : hostedOptions
+  const resourceOptions = installationId ? clusterOptions(inheritance.data) : hostedOptions
   const errors = state.errors
 
   return (
@@ -243,36 +242,22 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
           {workspaceType === "general" && placements.length > 0 && (
             <Field>
               <FieldLabel htmlFor="workspace-placement">Placement</FieldLabel>
-              <Select
-                value={installationId ?? "hosted"}
+              <ClusterSelect
+                className="w-full"
+                clusters={placements.map(({ selectable, ...target }) => ({
+                  ...target,
+                  readOnly: !selectable,
+                }))}
+                describedBy="placement-help"
                 disabled={pending}
+                id="workspace-placement"
+                value={installationId}
                 onValueChange={(value) => {
-                  form.setValue("installation_id", value === "hosted" ? undefined : value)
+                  form.setValue("installation_id", value === hostedTarget ? undefined : value)
                   for (const { key } of inheritanceCategories)
                     form.setValue(`selected_organization_resources.${key}`, [])
                 }}
-              >
-                <SelectTrigger
-                  className="w-full"
-                  id="workspace-placement"
-                  aria-describedby="placement-help"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value="hosted">Hosted</SelectItem>
-                    {placements.map((target) => (
-                      <SelectItem key={target.id} value={target.id} disabled={!target.selectable}>
-                        Cluster · {target.name}
-                        {!target.selectable && target.message && (
-                          <span className="text-xs"> · {target.message}</span>
-                        )}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+              />
               <FieldDescription id="placement-help">Placement is permanent.</FieldDescription>
               {placement?.message && (
                 <Alert>
@@ -462,9 +447,10 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
   )
 }
 
-type ClusterInheritance = NonNullable<
-  NonNullable<Awaited<ReturnType<typeof clusterInheritanceAction>>>["options"]
->
+type ClusterInheritance = Extract<
+  Awaited<ReturnType<typeof clusterInheritanceAction>>,
+  { kind: "ready" }
+>["options"]
 
 function clusterOptions(options: ClusterInheritance | undefined) {
   if (!options) return

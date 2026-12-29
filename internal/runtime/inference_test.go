@@ -130,7 +130,8 @@ func TestInferenceCredentialLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(value.raw, []byte(secretMarker)) || strings.Contains(value.envelope, secretMarker) {
+	plain := bytes.Contains(value.raw, []byte(secretMarker))
+	if plain || strings.Contains(value.envelope, secretMarker) {
 		t.Fatal("credential outside ciphertext")
 	}
 	w.mustAccept(t, value)
@@ -144,7 +145,8 @@ func TestInferenceCredentialLifecycle(t *testing.T) {
 		}
 	}
 	page, err := worker.List(ctx, query)
-	if err != nil || len(page.Items) != 1 || page.Items[0].Uid != stage.Uid || strings.Contains(page.String(), secretMarker) {
+	listed := err == nil && len(page.Items) == 1 && page.Items[0].Uid == stage.Uid
+	if !listed || strings.Contains(page.String(), secretMarker) {
 		t.Fatalf("invalid public provider after activation: %v", err)
 	}
 	if err := w.kube.Get(ctx, key, &obj); err != nil || obj.Spec.CredentialRevision != op.String() {
@@ -173,12 +175,15 @@ func TestInferenceCredentialLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if replay, err := worker.Resolve(ctx, &pb.InferenceChange{Kind: providerKind, Change: change}); err != nil || replay.Decision != result.Decision {
+		replay, err := worker.Resolve(ctx, &pb.InferenceChange{Kind: providerKind, Change: change})
+		if err != nil || replay.Decision != result.Decision {
 			t.Fatalf("replay: %v", err)
 		}
 		change.Predecessor = result.Decision
 		change.Generation = result.Generation
-		if err := w.kube.Get(ctx, key, &obj); err != nil || len(obj.Spec.Models) != len(models) || obj.Spec.CredentialRevision != op.String() {
+		err = w.kube.Get(ctx, key, &obj)
+		bound := len(obj.Spec.Models) == len(models) && obj.Spec.CredentialRevision == op.String()
+		if err != nil || !bound {
 			t.Fatalf("model selection changed binding: %v", err)
 		}
 	}
@@ -214,7 +219,9 @@ func TestInferenceCredentialLifecycle(t *testing.T) {
 	if result, err := worker.Delete(ctx, deletion); err != nil || result.Complete {
 		t.Fatalf("delete before finalization: %v %v", result, err)
 	}
-	if err := w.kube.Get(ctx, key, &obj); err != nil || obj.DeletionTimestamp.IsZero() || len(obj.Finalizers) != 1 || obj.Finalizers[0] != api.InferenceProviderFinalizer {
+	err = w.kube.Get(ctx, key, &obj)
+	retained := len(obj.Finalizers) == 1 && obj.Finalizers[0] == api.InferenceProviderFinalizer
+	if err != nil || obj.DeletionTimestamp.IsZero() || !retained {
 		t.Fatalf("provider not retained for cleanup: %v", err)
 	}
 	obj.Finalizers = nil

@@ -35,7 +35,11 @@ type providerCredentials struct{ scopedTarget }
 
 func parseProviderChange(d custody.Descriptor) (*pb.InferenceWrite, error) {
 	var cfg ProviderConfiguration
-	if jsonv2.Unmarshal(d.Configuration, &cfg, jsonv2.RejectUnknownMembers(true)) != nil || len(validation.IsDNS1123Label(cfg.Name)) != 0 || cfg.Generation < 1 || cfg.Digest == "" || d.Resource.UID == "" {
+	if jsonv2.Unmarshal(d.Configuration, &cfg, jsonv2.RejectUnknownMembers(true)) != nil {
+		return nil, errInvalidCredential
+	}
+	complete := len(validation.IsDNS1123Label(cfg.Name)) == 0 && cfg.Generation >= 1 && cfg.Digest != "" && d.Resource.UID != ""
+	if !complete {
 		return nil, errInvalidCredential
 	}
 	return &pb.InferenceWrite{
@@ -65,10 +69,17 @@ func (p providerCredentials) prefix(d custody.Descriptor) (string, error) {
 func (p providerCredentials) bound(ctx context.Context, d custody.Descriptor, w *pb.InferenceWrite) (*api.InferenceProvider, error) {
 	var obj api.InferenceProvider
 	err := p.Get(ctx, client.ObjectKey{Namespace: namespaceOf(d), Name: w.Change.Name}, &obj)
-	if apierrors.IsNotFound(err) || err == nil && (obj.UID != d.Resource.UID || !obj.DeletionTimestamp.IsZero() || obj.Annotations[configuration.ResourceID] != w.Change.ResourceId) {
+	if apierrors.IsNotFound(err) {
 		return nil, errResourceGone
 	}
-	return &obj, err
+	if err != nil {
+		return nil, err
+	}
+	same := obj.UID == d.Resource.UID && obj.DeletionTimestamp.IsZero() && obj.Annotations[configuration.ResourceID] == w.Change.ResourceId
+	if !same {
+		return nil, errResourceGone
+	}
+	return &obj, nil
 }
 
 func (p providerCredentials) record(ctx context.Context, d custody.Descriptor, credential jsontext.Value) (map[string]any, error) {
@@ -80,12 +91,21 @@ func (p providerCredentials) record(ctx context.Context, d custody.Descriptor, c
 	if err != nil {
 		return nil, err
 	}
-	if obj.Spec.CredentialRevision != expectedRevision(d) || obj.Generation != w.Change.Generation || obj.Annotations[configuration.Decision] != w.Change.Predecessor {
+	edited := obj.Generation == w.Change.Generation && obj.Annotations[configuration.Decision] == w.Change.Predecessor
+	if !edited || obj.Spec.CredentialRevision != expectedRevision(d) {
 		return nil, errConflict
 	}
 	var spec api.InferenceProviderSpec
+	if json.Unmarshal(w.SpecJson, &spec) != nil {
+		return nil, errInvalidCredential
+	}
+	same := spec.Kind == obj.Spec.Kind && spec.CatalogProvider == obj.Spec.CatalogProvider
+	editable := same && !spec.Kind.IsSubscription()
+	if !editable || len(inference.ValidateProviderOnTarget(spec, p.destinations)) > 0 {
+		return nil, errInvalidCredential
+	}
 	var values inference.CredentialValues
-	if json.Unmarshal(w.SpecJson, &spec) != nil || spec.Kind != obj.Spec.Kind || spec.CatalogProvider != obj.Spec.CatalogProvider || spec.Kind.IsSubscription() || len(inference.ValidateProviderOnTarget(spec, p.destinations)) > 0 || jsonv2.Unmarshal(credential, &values, jsonv2.RejectUnknownMembers(true)) != nil {
+	if jsonv2.Unmarshal(credential, &values, jsonv2.RejectUnknownMembers(true)) != nil {
 		return nil, errInvalidCredential
 	}
 	data, err := inference.CredentialsForCreate(spec, values)
@@ -94,7 +114,8 @@ func (p providerCredentials) record(ctx context.Context, d custody.Descriptor, c
 	}
 	for _, v := range data {
 		value, ok := v.(string)
-		if !ok || utf8.RuneCountInString(value) > maxSecretValue || strings.IndexByte(value, 0) >= 0 {
+		valid := ok && utf8.RuneCountInString(value) <= maxSecretValue
+		if !valid || strings.IndexByte(value, 0) >= 0 {
 			return nil, errInvalidCredential
 		}
 	}
@@ -124,7 +145,8 @@ func (p providerCredentials) activate(ctx context.Context, d custody.Descriptor,
 		},
 	}
 	err = configuration.Decide(ctx, p.Target, obj, w.Change, func() error { return server.apply(ctx, obj, w, false) })
-	if status.Code(err) == codes.Aborted || status.Code(err) == codes.InvalidArgument || apierrors.IsInvalid(err) {
+	refused := status.Code(err) == codes.Aborted || status.Code(err) == codes.InvalidArgument || apierrors.IsInvalid(err)
+	if refused {
 		return errConflict
 	}
 	if apierrors.IsNotFound(err) {
@@ -174,7 +196,8 @@ func (p providerCredentials) remove(ctx context.Context, d custody.Descriptor) (
 	if err != nil || !obj.DeletionTimestamp.IsZero() {
 		return false, err
 	}
-	if obj.Spec.CredentialRevision != d.Operation.String() || obj.Annotations[configuration.ResourceID] != w.Change.ResourceId {
+	bound := obj.Spec.CredentialRevision == d.Operation.String() && obj.Annotations[configuration.ResourceID] == w.Change.ResourceId
+	if !bound {
 		return false, errConflict
 	}
 	return false, configuration.Delete(ctx, p.Target, &obj)

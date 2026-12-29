@@ -32,10 +32,8 @@ func (s *Service) evaluationTarget(ctx context.Context, access resourceAccess, n
 		return evaluationTarget{}, apiErr
 	}
 	if access.installationID == "" {
-		local := runtime.HostedEvaluations(
-			configuration.Target{Reader: s.kube.authorityReader(), Writer: s.kube.client}, access.namespace,
-			s.execution(),
-		)
+		target := configuration.Target{Reader: s.kube.authorityReader(), Writer: s.kube.client}
+		local := runtime.HostedEvaluations(target, access.namespace, s.execution())
 		return evaluationTarget{
 			agent:     ref,
 			check:     local.Check,

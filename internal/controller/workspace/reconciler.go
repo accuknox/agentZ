@@ -60,8 +60,9 @@ var errNetworkPolicyInvalid = errors.New("workspace network policy is invalid")
 
 // Reconciler reconciles a Workspace object.
 type Reconciler struct {
-	Worker bool
 	client.Client
+	// CustomerCluster keeps Workspace state off the control plane.
+	CustomerCluster                bool
 	Direct                         client.Client
 	CertClient                     cmclientset.Interface
 	GatewayClient                  *gatewayapi.ClientWithResponses
@@ -112,7 +113,8 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, workspace *agentzv1alpha
 	}
 	state := workspace.Status.State
 	terminal := state == agentzv1alpha1.WorkspaceStateReady || state == agentzv1alpha1.WorkspaceStateFailed
-	if workspace.Status.ObservedAttempt != attempt || !terminal || (r.Worker && workspace.Status.ObservedGeneration != workspace.Generation) {
+	changed := r.CustomerCluster && workspace.Status.ObservedGeneration != workspace.Generation
+	if workspace.Status.ObservedAttempt != attempt || !terminal || changed {
 		state = agentzv1alpha1.WorkspaceStateProvisioning
 		reason := agentzv1alpha1.WorkspaceReasonProvisioning
 		message := "workspace infrastructure provisioning is in progress"
@@ -333,7 +335,6 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 		Spec: networkpolicy.Infrastructure("Isolate Agents while allowing Workspace infrastructure and DNS.", gatewayIngress),
 	}
 	agentRule := networkpolicy.AgentIngress(isolation.Spec, r.GatewayServiceAccountNamespace, r.GatewayServiceAccountName)
-
 	policies := []*ciliumv2.CiliumNetworkPolicy{
 		// Install Agent ingress before the existing policy stops selecting Agents.
 		{
@@ -422,7 +423,7 @@ func (r *Reconciler) failWorkspace(ctx context.Context, workspace *agentzv1alpha
 }
 
 func (r *Reconciler) reportLifecycleState(ctx context.Context, workspace *agentzv1alpha1.Workspace, attempt int64, state gatewayapi.UpdateWorkspaceLifecycleRequestState, failureReason *string) error {
-	if r.Worker {
+	if r.CustomerCluster {
 		return nil
 	}
 	tenantNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, workspace.Spec.OrganizationID)

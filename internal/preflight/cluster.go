@@ -102,7 +102,8 @@ func (r *runner) certificates(ctx context.Context) (string, error) {
 	}
 	err := r.await(ctx, certificate, func() (string, error) {
 		for _, condition := range certificate.Status.Conditions {
-			if condition.Type == cmapi.CertificateConditionReady && condition.Status == cmmeta.ConditionTrue {
+			issued := condition.Type == cmapi.CertificateConditionReady && condition.Status == cmmeta.ConditionTrue
+			if issued {
 				return "", nil
 			}
 		}
@@ -173,14 +174,16 @@ func (r *runner) ownsGateway(gateway *gwv1.Gateway, tenants []corev1.Namespace) 
 func (r *runner) agentGateway(ctx context.Context) (string, error) {
 	const controlPlane = "agentgateway"
 	service := &corev1.Service{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: "agentgateway-system", Name: controlPlane}, service); err != nil {
+	err := r.Get(ctx, client.ObjectKey{Namespace: "agentgateway-system", Name: controlPlane}, service)
+	if err != nil {
 		return "", err
 	}
 	class := &gwv1.GatewayClass{}
 	if err := r.Get(ctx, client.ObjectKey{Name: mcp.GatewayClassName}, class); err != nil {
 		return "", err
 	}
-	if !apimeta.IsStatusConditionTrue(class.Status.Conditions, string(gwv1.GatewayClassConditionStatusAccepted)) {
+	accepted := apimeta.IsStatusConditionTrue(class.Status.Conditions, string(gwv1.GatewayClassConditionStatusAccepted))
+	if !accepted {
 		return "", fmt.Errorf("GatewayClass %s is not accepted", class.Name)
 	}
 
@@ -198,7 +201,10 @@ func (r *runner) agentGateway(ctx context.Context) (string, error) {
 	var foreign []string
 	for i := range gateways.Items {
 		gateway := &gateways.Items[i]
-		if gateway.Spec.GatewayClassName == mcp.GatewayClassName && !r.ownsGateway(gateway, namespaces.Items) {
+		if gateway.Spec.GatewayClassName != mcp.GatewayClassName {
+			continue
+		}
+		if !r.ownsGateway(gateway, namespaces.Items) {
 			foreign = append(foreign, gateway.Namespace+"/"+gateway.Name)
 		}
 	}
@@ -493,9 +499,14 @@ func (r *runner) complete(ctx context.Context, pod *corev1.Pod) error {
 	if err := r.Create(ctx, pod); err != nil {
 		return err
 	}
+	return r.awaitPhase(ctx, pod, corev1.PodSucceeded)
+}
+
+// awaitPhase waits until pod reaches phase, or fails.
+func (r *runner) awaitPhase(ctx context.Context, pod *corev1.Pod, phase corev1.PodPhase) error {
 	return r.await(ctx, pod, func() (string, error) {
 		switch pod.Status.Phase {
-		case corev1.PodSucceeded:
+		case phase:
 			return "", nil
 		case corev1.PodFailed:
 			return "", errors.New(podReason(pod))

@@ -31,17 +31,11 @@ func (s *WorkflowResults) Monitor(ctx context.Context) error {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
-		poll, cancel := context.WithTimeout(ctx, 5*time.Second)
-		id, err := s.Store.Identity(poll)
-		if err == nil {
-			page, listErr := s.Store.List(poll, id, "", 1)
-			err = listErr
-			if err == nil {
-				s.pending.Store(len(page.Contents) > 0)
-			}
-		}
-		cancel()
-		if err != nil && ctx.Err() == nil {
+		pending, err := s.backlog(ctx)
+		switch {
+		case err == nil:
+			s.pending.Store(pending)
+		case ctx.Err() == nil:
 			slog.WarnContext(ctx, "check workflow result backlog", slog.Any("err", err))
 		}
 		select {
@@ -52,12 +46,27 @@ func (s *WorkflowResults) Monitor(ctx context.Context) error {
 	}
 }
 
+func (s *WorkflowResults) backlog(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	id, err := s.Store.Identity(ctx)
+	if err != nil {
+		return false, err
+	}
+	page, err := s.Store.List(ctx, id, "", 1)
+	if err != nil {
+		return false, err
+	}
+	return len(page.Contents) > 0, nil
+}
+
 func (s *WorkflowResults) scope(ctx context.Context, ref *pb.WorkflowResultScope) (api.InstallationIdentity, error) {
 	id, err := s.Store.Identity(ctx)
 	if err != nil {
 		return id, status.Error(codes.Unavailable, "Worker identity unavailable")
 	}
-	if id.InstallationID != ref.GetInstallationId() || id.OrganizationID != ref.GetOrganizationId() {
+	sameScope := id.InstallationID == ref.GetInstallationId() && id.OrganizationID == ref.GetOrganizationId()
+	if !sameScope {
 		return id, status.Error(codes.PermissionDenied, "Workflow result scope changed")
 	}
 	return id, nil
@@ -84,13 +93,13 @@ func (s *WorkflowResults) Pending(ctx context.Context, ref *pb.WorkflowResultSco
 			return out, nil
 		}
 		data, etag, err := s.Store.Read(ctx, id, key)
-		if err != nil {
+		switch {
+		case err != nil:
 			slog.WarnContext(ctx, "read pending workflow result", slog.Any("err", err))
-		} else {
-			if len(data) > remaining {
-				out.More = true
-				return out, nil
-			}
+		case len(data) > remaining:
+			out.More = true
+			return out, nil
+		default:
 			out.Results = append(out.Results, &pb.PendingWorkflowResult{ResultJson: data, Etag: etag})
 			remaining -= len(data)
 		}

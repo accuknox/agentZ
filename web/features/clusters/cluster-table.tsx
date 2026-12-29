@@ -11,12 +11,12 @@ import {
   whileHidden,
 } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
-import { progressColor } from "./cluster-capacity"
 import { Progress } from "@/components/interior/progress-bar"
 import { clusterStatus, Status } from "@/components/status"
 import { EmptyValue, RelativeDateTime } from "@/components/ui/table"
 import type { Cluster } from "@/lib/gateway/client"
 import { cn } from "@/lib/utils"
+import { progressColor } from "./cluster-capacity"
 
 const layout = {
   name: { minWidth: 150, contentMaxWidth: 320 },
@@ -39,24 +39,28 @@ const columns: ColumnDef<AdminTableFeatures, Cluster>[] = [
     header: "Name",
     cell: ({ row: { original: cluster } }) => {
       const agents = currentCapacity(cluster)?.agents
+      let detail = agents ? (
+        <span
+          className={cn(
+            "pl-6 text-xs text-muted-foreground tabular-nums",
+            whileHidden(layout.agents)
+          )}
+        >
+          {agents.allocated} / {agents.limit} slots
+        </span>
+      ) : null
+      if (cluster.encryption_key?.pending && !cluster.removal) {
+        detail = (
+          <span className="block pl-6 text-xs text-warning-foreground">Needs key approval</span>
+        )
+      }
       return (
         <>
           <span className="flex min-w-0 items-center gap-2 font-medium" title={cluster.name}>
             <Server aria-hidden className="size-4 shrink-0 text-muted-foreground" />
             <span className="truncate">{cluster.name}</span>
           </span>
-          {cluster.encryption_key?.pending && !cluster.removal ? (
-            <span className="block pl-6 text-xs text-warning-foreground">Needs key approval</span>
-          ) : agents ? (
-            <span
-              className={cn(
-                "pl-6 text-xs text-muted-foreground tabular-nums",
-                whileHidden(layout.agents)
-              )}
-            >
-              {agents.allocated} / {agents.limit} slots
-            </span>
-          ) : null}
+          {detail}
         </>
       )
     },

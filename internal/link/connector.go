@@ -83,7 +83,8 @@ func (c *Connector) Run(ctx context.Context) {
 		}
 		wait := delay
 		delay = min(time.Duration(float64(delay)*reconnectBackoff.Multiplier), reconnectBackoff.MaxDelay)
-		if code := status.Code(err); code == codes.PermissionDenied || code == codes.FailedPrecondition {
+		code := status.Code(err)
+		if code == codes.PermissionDenied || code == codes.FailedPrecondition {
 			wait = refusedRetry
 		}
 		// Workers that lost the same gateway must not return together.
@@ -124,24 +125,26 @@ func (c *connection) ready(ctx context.Context) bool {
 
 func (c *Connector) dial() (*connection, error) {
 	conn := &connection{}
-	authorize := tlsconfig.AuthorizeID(c.ServerID)
-	creds := clientCredentials(c.Identity, func(id spiffeid.ID, chains [][]*x509.Certificate) error {
-		if err := authorize(id, chains); err != nil {
+	authorizeServer := tlsconfig.AuthorizeID(c.ServerID)
+	authorize := func(id spiffeid.ID, chains [][]*x509.Certificate) error {
+		if err := authorizeServer(id, chains); err != nil {
 			return err
 		}
 		conn.replica.Store(new(chains[0][0].NotAfter))
 		return nil
-	}, tlsconfig.WithTrace(tlsconfig.Trace{
+	}
+	trace := tlsconfig.Trace{
 		GotCertificate: func(got tlsconfig.GotCertificateInfo, _ any) {
 			if got.Err == nil {
 				conn.worker.Store(new(got.Cert.Leaf.NotAfter))
 			}
 		},
-	}))
+	}
+	creds := clientCredentials(c.Identity, authorize, tlsconfig.WithTrace(trace))
 	server, options := c.Server, []grpc.DialOption{grpc.WithContextDialer(c.dialer)}
-	if proxy := c.Proxy; proxy != "" {
+	if c.Proxy != "" {
 		// gRPC resolves and connects to the proxy, which resolves the gateway.
-		server = "dns:///" + proxy
+		server = "dns:///" + c.Proxy
 		options = []grpc.DialOption{grpc.WithContextDialer(connectThrough(c.Server)), grpc.WithAuthority(c.Server)}
 	}
 	var err error

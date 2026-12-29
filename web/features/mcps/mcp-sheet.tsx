@@ -18,11 +18,8 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { DisabledReason } from "@/components/ui/tooltip"
-import {
-  startMcpSignInAction,
-  type McpResult,
-  type McpSignInSettings,
-} from "@/features/mcps/actions"
+import { startMcpSignInAction, type McpResult } from "@/features/mcps/actions"
+import { unconfirmedSave, useAttempt } from "@/hooks/use-attempt"
 import type { Error as GatewayError } from "@/lib/gateway/client"
 import { useSealedSubmission } from "@/features/credentials/use-sealed-submission"
 import { useProviderSignIn } from "@/features/credentials/use-provider-sign-in"
@@ -49,7 +46,13 @@ import {
 import { toast } from "sonner"
 import { ExtraHeaders, McpAuthentication, useAuthRequirements } from "./mcp-authentication"
 import { conditionalFormFields, useMcpDiscovery } from "./mcp-discovery"
-import { credentialDestination, type McpSealing, type McpServerSettings } from "./sealing"
+import {
+  credentialDestination,
+  serverSettings,
+  signInSettings,
+  type McpSealing,
+  type McpServerSettings,
+} from "./sealing"
 import { ServerURLField } from "./server-url-field"
 
 type SubmitMcpAction = (operation: string, action: McpFormInput) => Promise<McpResult>
@@ -118,42 +121,6 @@ function applyServerErrors(
   }
 }
 
-function serverSettings(values: McpFormValues): McpServerSettings {
-  const { bearer_location_header_name: name, bearer_location_header_prefix: prefix } = values
-  return {
-    name: values.name,
-    endpoint: {
-      url: values.endpoint_url,
-      timeout: values.endpoint_timeout,
-      insecure_skip_verify: false,
-      headers: Object.fromEntries(values.extra_headers.map(({ key, value }) => [key, value])),
-    },
-    location: name
-      ? { header: { name, ...(prefix !== undefined && { prefix }) } }
-      : defaultMcpAuthLocation,
-  }
-}
-
-function signInSettings(values: McpFormValues): McpSignInSettings {
-  const { endpoint, name } = serverSettings(values)
-  const { oauth_location_header_name: header, oauth_location_header_prefix: prefix } = values
-  return {
-    name,
-    endpoint,
-    auth: {
-      issuer: values.oauth_issuer,
-      authorization_endpoint: values.oauth_authorization_endpoint,
-      token_endpoint: values.oauth_token_endpoint,
-      registration_endpoint: values.oauth_registration_endpoint,
-      resource: values.oauth_resource,
-      scopes: values.oauth_scopes.length > 0 ? values.oauth_scopes : undefined,
-      location: header
-        ? { header: { name: header, ...(prefix !== undefined && { prefix }) } }
-        : defaultMcpAuthLocation,
-    },
-  }
-}
-
 export function McpSheet({
   setOpen,
   oauthCallbackURL,
@@ -172,17 +139,8 @@ export function McpSheet({
   const signInUnsupported = useUnsupported("Authorizations")
   const router = useRouter()
   const signIn = useProviderSignIn(scope)
-  const attempt = React.useRef<{ draft: string; id: string } | undefined>(undefined)
-  const saveSealed = useSealedSubmission<McpServerSettings>({
-    prepare: (id, settings) =>
-      sealing
-        ? sealing.prepareAction(id, settings)
-        : Promise.reject(new Error("Hosted connections are not encrypted in the browser")),
-    submit: (id, envelope) =>
-      sealing
-        ? sealing.submitAction(id, envelope)
-        : Promise.reject(new Error("Hosted connections are not encrypted in the browser")),
-  })
+  const attempt = useAttempt()
+  const saveSealed = useSealedSubmission<McpServerSettings>()
   const [isSubmitting, startTransition] = React.useTransition()
   const form = useForm<McpFormInput, undefined, McpFormValues>({
     resolver: zodResolver(mcpFormSchema),
@@ -254,7 +212,7 @@ export function McpSheet({
       const { oauth_client_id: client_id, oauth_client_secret: client_secret } = values
       return signIn({
         client: client_id && client_secret ? { client_id, client_secret } : undefined,
-        draft: JSON.stringify(form.getValues()),
+        draft: form.getValues(),
         expected: sealing && {
           configuration: credentialDestination({ endpoint, location, name }),
           installationId: sealing.installationId,
@@ -268,7 +226,8 @@ export function McpSheet({
     }
     if (sealing && values.auth_mode === "bearer") {
       const settings = serverSettings(values)
-      const result = await saveSealed({
+      const actions = { prepare: sealing.prepareAction, submit: sealing.submitAction }
+      const result = await saveSealed(actions, {
         credential: { token: values.bearer_token },
         expected: {
           configuration: credentialDestination(settings),
@@ -282,20 +241,10 @@ export function McpSheet({
       return result.error ? { error: result.error } : { success: true }
     }
     const input = form.getValues()
-    // An unchanged retry after a lost response must find the first attempt.
-    const draft = JSON.stringify(input)
-    if (attempt.current?.draft !== draft) {
-      attempt.current = { draft, id: crypto.randomUUID() }
-    }
     try {
-      return await submitMcpAction(attempt.current.id, input)
+      return await submitMcpAction(attempt(input), input)
     } catch {
-      return {
-        error: {
-          code: "save_unconfirmed",
-          message: "The response was lost. Save again to check whether the connection was created.",
-        },
-      }
+      return { error: { code: "save_unconfirmed", message: unconfirmedSave } }
     }
   }
 

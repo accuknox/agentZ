@@ -66,7 +66,8 @@ func localStepsGateway(t *testing.T) stepsGateway {
 	queue.Namespace = ns
 	g := stepsGatewayIn(t, ns, helperAgent, queue, tenantQueue("4"), ws, tenant, installation, agent, pod)
 	run := &api.WorkflowRun{}
-	if err := g.k8s.Get(t.Context(), client.ObjectKey{Name: "triage-1", Namespace: ns}, run); err != nil {
+	err := g.k8s.Get(t.Context(), client.ObjectKey{Name: "triage-1", Namespace: ns}, run)
+	if err != nil {
 		t.Fatal(err)
 	}
 	run.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(agent, api.SchemeGroupVersion.WithKind("Agent"))}
@@ -74,7 +75,8 @@ func localStepsGateway(t *testing.T) stepsGateway {
 		t.Fatal(err)
 	}
 	tmpl := &wfv1.WorkflowTemplate{}
-	if err := g.k8s.Get(t.Context(), client.ObjectKey{Name: "helper-steps", Namespace: ns}, tmpl); err != nil {
+	err = g.k8s.Get(t.Context(), client.ObjectKey{Name: "helper-steps", Namespace: ns}, tmpl)
+	if err != nil {
 		t.Fatal(err)
 	}
 	tmpl.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(agent, api.SchemeGroupVersion.WithKind("Agent"))}
@@ -174,7 +176,9 @@ func TestWorkerChatStepHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/opencode/helper/api/session/ses_root/model", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("POST /api/opencode/helper/api/session/ses_root/model", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST /api/opencode/helper/api/session/ses_root/prompt", func(w http.ResponseWriter, r *http.Request) {
 		var body gatewayapi.SessionPromptJSONRequestBody
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -238,7 +242,8 @@ func TestWorkerChatStepHandoff(t *testing.T) {
 		t.Fatalf("batches = %d, %v", len(batches), err)
 	}
 	wf := &batches[0]
-	if steps.Held(wf) || wf.Annotations[steps.AuthorAnnotation] != "alice" || wf.Annotations[steps.InputAnnotation] != in.ID.String() {
+	attributed := wf.Annotations[steps.AuthorAnnotation] == "alice" && wf.Annotations[steps.InputAnnotation] == in.ID.String()
+	if steps.Held(wf) || !attributed {
 		t.Fatal("missing authority on released batch")
 	}
 	wf.Status.Phase = wfv1.WorkflowSucceeded
@@ -255,7 +260,8 @@ func TestWorkerChatStepHandoff(t *testing.T) {
 	if err := g.k8s.Get(ctx, client.ObjectKeyFromObject(run), run); err != nil {
 		t.Fatal(err)
 	}
-	if run.Status.Active || len(run.Status.Receipts) != 3 || run.Status.Receipts[wf.Name+".a"].State != "Pending" {
+	pending := len(run.Status.Receipts) == 3 && run.Status.Receipts[wf.Name+".a"].State == "Pending"
+	if run.Status.Active || !pending {
 		t.Fatalf("handoff = %+v", run.Status)
 	}
 	claim := `{"step_ids":["` + wf.Name + `.a"],"message_id":"msg_result","call_id":"call_wait"}`

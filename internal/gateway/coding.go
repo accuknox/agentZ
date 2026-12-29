@@ -31,6 +31,8 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/native"
+	"github.com/accuknox/agentz/internal/runtime"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -1189,7 +1191,7 @@ func (s *Service) codingFilesystem(ctx context.Context, namespace string, tree g
 	if project.Deleting && git.Operation == gatewayapi.CodingGitRemove {
 		method, endpoint = http.MethodDelete, "project"
 	}
-	target, err := s.filesystemTarget(resolved)
+	target, err := runtime.FilesystemURL(resolved.Agent, s.cfg.FilesystemTargetOverride)
 	if err != nil {
 		return result, err
 	}
@@ -1286,7 +1288,7 @@ func (s *Service) resolveCodingSession(ctx context.Context, access resourceAcces
 // enforceCodingSession prevents the generic engine routes from bypassing
 // project-bound creation, directory routing, and shared-worktree revert rules.
 // The returned request carries any project lock the proxied call must hold.
-func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, route *opencodeRouteMatch, agentName string) (*http.Request, func(), *apiutil.APIError) {
+func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, route *native.Match, agentName string) (*http.Request, func(), *apiutil.APIError) {
 	workspace, err := s.db.queries.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
 		ID:             access.workspaceID,
 		OrganizationID: access.organizationID,
@@ -1562,13 +1564,13 @@ func gatewayLocks(ctx context.Context, pool *pgxpool.Pool) (context.Context, *ga
 func (d *database) agentLocks(ctx context.Context, installation string) (context.Context, func(), error) {
 	// A nested scope already has its connection. Waiting here could deadlock.
 	_, nested := ctx.Value(gatewayLockKey{}).(*gatewaydb.Queries)
-	if nested || installation == "" {
-		ctx, _, release, err := gatewayLocks(ctx, d.control)
-		return ctx, release, err
-	}
-	leave, err := d.placed.enter(ctx, installation)
-	if err != nil {
-		return ctx, nil, err
+	leave := func() {}
+	if !nested && installation != "" {
+		var err error
+		leave, err = d.placed.enter(ctx, installation)
+		if err != nil {
+			return ctx, nil, err
+		}
 	}
 	ctx, _, release, err := gatewayLocks(ctx, d.control)
 	if err != nil {

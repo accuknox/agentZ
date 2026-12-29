@@ -21,7 +21,7 @@
   "releaseName" .Release.Name
   "namespace" $namespace
   "service" $name
-  "placement" (dict "nodeSelector" .Values.global.controlPlane.nodeSelector "tolerations" .Values.global.controlPlane.tolerations)
+  "placement" (pick .Values.global.controlPlane "nodeSelector" "tolerations")
   "workloadPlacement" .Values.tier.placement
   "resources" .Values.preflight.resources
   "pullSecrets" ($pullSecrets | uniq)

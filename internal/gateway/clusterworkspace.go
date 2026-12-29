@@ -27,6 +27,7 @@ type provisionWorkspaceArgs struct {
 	InstallationID uuid.UUID `json:"installation_id"`
 }
 
+// Kind identifies the job that creates a workspace on its cluster.
 func (provisionWorkspaceArgs) Kind() string { return "provision_workspace" }
 
 func (s *Service) enqueueWorkspace(ctx context.Context, tx pgx.Tx, org, id string, installation uuid.UUID) error {
@@ -89,10 +90,8 @@ func (s *Service) provisionWorkerWorkspace(ctx context.Context, job *river.Job[p
 		// Members must never see a ready Workspace that is missing what it inherits.
 		refused, err := s.applyInheritance(ctx, row, nil)
 		if refused {
-			_, err = s.failWorkspaceProvisioning(
-				ctx, row,
-				"An inherited resource is no longer available on this cluster. Retry to continue without it.",
-			)
+			_, err = s.failWorkspaceProvisioning(ctx, row,
+				"An inherited resource is no longer available on this cluster. Retry to continue without it.")
 			return err
 		}
 		if err != nil {
@@ -186,19 +185,18 @@ func (s *Service) removeWorkerWorkspace(ctx context.Context, row gatewaydb.Works
 	}
 	const offline = "Waiting for the cluster. Local work may continue until it reconnects."
 	const conflict = "Cleanup paused. Ask the cluster administrator to verify the original workspace, resources and storage."
+	const credentials = "Waiting for the cluster to confirm credential removal."
 	if s.clusters == nil {
 		return wait(removal.Phase, offline)
 	}
 	if !row.WorkerUid.Valid {
 		// A create may have been admitted just before deletion and lost its reply.
-		active, err := s.cleanup.JobList(
-			ctx,
-			river.NewJobListParams().Kinds(provisionWorkspaceArgs{}.Kind()).States(rivertype.JobStateRunning).Where(
-				"args->>'workspace_id' = @workspace", river.NamedArgs{"workspace": row.ID},
-			).First(
-				1,
-			),
-		)
+		running := river.NewJobListParams().
+			Kinds(provisionWorkspaceArgs{}.Kind()).
+			States(rivertype.JobStateRunning).
+			Where("args->>'workspace_id' = @workspace", river.NamedArgs{"workspace": row.ID}).
+			First(1)
+		active, err := s.cleanup.JobList(ctx, running)
 		if err != nil {
 			return err
 		}
@@ -251,7 +249,8 @@ func (s *Service) removeWorkerWorkspace(ctx context.Context, row gatewaydb.Works
 			// A lost save reply must be resolved while the original resource
 			// still exists. Deletes are confirmed by the same removal below.
 			repair := configurationRepairs[item.Kind]
-			if removal.Phase != "work" || item.Outcome != "pending" || item.Action == "delete" || item.Uid == "" || repair == nil {
+			unresolved := removal.Phase == "work" && item.Outcome == "pending" && item.Action != "delete" && item.Uid != ""
+			if !unresolved || repair == nil {
 				continue
 			}
 			change, err := s.db.queries.ConfigurationAttempt(call, item.OperationID)
@@ -306,7 +305,7 @@ func (s *Service) removeWorkerWorkspace(ctx context.Context, row gatewaydb.Works
 			return err
 		}
 		if !settled {
-			return wait(removal.Phase, "Waiting for the cluster to confirm credential removal.")
+			return wait(removal.Phase, credentials)
 		}
 		return nil
 	}
@@ -324,7 +323,7 @@ func (s *Service) removeWorkerWorkspace(ctx context.Context, row gatewaydb.Works
 		return err
 	}
 	if !settled {
-		return wait("resources", "Waiting for the cluster to confirm credential removal.")
+		return wait("resources", credentials)
 	}
 	return wait("namespace", "")
 }

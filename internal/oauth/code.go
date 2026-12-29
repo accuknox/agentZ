@@ -28,7 +28,8 @@ func (p CodeProvider) Start(ctx context.Context, flow *Flow) error {
 	server := flow.Server
 	scopes := slices.Clone(server.Scopes)
 	const offline = "offline_access"
-	if len(scopes) == 0 || slices.Contains(server.SupportedScopes, offline) && !slices.Contains(scopes, offline) {
+	missingOffline := slices.Contains(server.SupportedScopes, offline) && !slices.Contains(scopes, offline)
+	if len(scopes) == 0 || missingOffline {
 		scopes = append(scopes, offline)
 	}
 	registered := ""
@@ -114,7 +115,8 @@ func (p CodeProvider) register(ctx context.Context, flow *Flow, scopes []string)
 	}
 	var client registeredClient
 	var registration map[string]any
-	if json.Unmarshal(answer.Body, &client) != nil || json.Unmarshal(answer.Body, &registration) != nil || client.ID == "" {
+	decoded := json.Unmarshal(answer.Body, &client) == nil && json.Unmarshal(answer.Body, &registration) == nil
+	if !decoded || client.ID == "" {
 		return "", errors.New("register oauth client: the server returned no client ID")
 	}
 	flow.Client.ClientID, flow.Client.ClientSecret = client.ID, client.Secret

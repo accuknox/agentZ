@@ -202,7 +202,7 @@ func (c *Client) load(ctx context.Context, a *agentzv1alpha1.Agent, w window, en
 	}
 	var seed, matrix model.Matrix
 	group, groupCtx := errgroup.WithContext(ctx)
-	read := func(result *model.Matrix, query string, until int64) {
+	fetch := func(result *model.Matrix, query string, until int64) {
 		group.Go(func() (err error) {
 			*result, err = c.queryRange(groupCtx, url.Values{
 				"query":   {query},
@@ -214,8 +214,8 @@ func (c *Client) load(ctx context.Context, a *agentzv1alpha1.Agent, w window, en
 			return err
 		})
 	}
-	read(&seed, volume, first)
-	read(&matrix, usage, end)
+	fetch(&seed, volume, first)
+	fetch(&matrix, usage, end)
 	if err := group.Wait(); err != nil {
 		return nil, err
 	}

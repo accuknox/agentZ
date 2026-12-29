@@ -12,7 +12,6 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -72,11 +71,11 @@ func (m *mcpConnections) List(ctx context.Context, req *pb.ListMCPConnectionsReq
 	if req.Name != "" {
 		return m.withTools(ctx, client.ObjectKey{Namespace: meta.Namespace, Name: req.Name}, requestScope(req.Scope), req.PageToken)
 	}
-	for limit := client.Limit(32); limit > 0; limit /= 2 {
+	return fitPage(m.hosted != nil, func(limit client.Limit) (*pb.MCPConnectionPage, int, error) {
 		var list api.MCPConnectionList
-		err = m.Target.List(ctx, &list, client.InNamespace(meta.Namespace), limit, client.Continue(req.PageToken))
+		err := m.Target.List(ctx, &list, client.InNamespace(meta.Namespace), limit, client.Continue(req.PageToken))
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		page := &pb.MCPConnectionPage{NextPageToken: list.Continue}
 		for i := range list.Items {
@@ -86,18 +85,12 @@ func (m *mcpConnections) List(ctx context.Context, req *pb.ListMCPConnectionsReq
 			}
 			record, err := mcpRecord(conn)
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			page.Items = append(page.Items, record)
 		}
-		if m.hosted != nil || proto.Size(page) <= 250<<10 {
-			return page, nil
-		}
-		if len(page.Items) <= 1 {
-			break
-		}
-	}
-	return nil, status.Error(codes.ResourceExhausted, "The MCP connection is too large")
+		return page, len(list.Items), nil
+	})
 }
 
 func (m *mcpConnections) withTools(ctx context.Context, key client.ObjectKey, scope api.ResourceScope, token string) (*pb.MCPConnectionPage, error) {
@@ -160,27 +153,11 @@ func (m *mcpConnections) consumers(ctx context.Context, conn *api.MCPConnection,
 }
 
 func mcpError(err error) error {
-	switch {
-	case apierrors.IsInvalid(err), apierrors.IsForbidden(err), apierrors.IsBadRequest(err):
-		if message := invalidFields(err); message != "" {
-			return status.Error(codes.InvalidArgument, message)
-		}
-		return status.Error(codes.InvalidArgument, "This cluster did not accept the connection. Check its URL, headers and authentication.")
-	case apierrors.IsNotFound(err):
-		return status.Error(codes.NotFound, "MCP connection not found")
-	case apierrors.IsConflict(err):
-		return status.Error(codes.Aborted, "The MCP connection changed during the request")
+	refused := "This cluster did not accept the connection. Check its URL, headers and authentication."
+	if apierrors.IsForbidden(err) {
+		return admissionError(err, refused)
 	}
-	return err
-}
-
-func invalidFields(err error) string {
-	failed, ok := errors.AsType[*apierrors.StatusError](err)
-	if !ok || failed.ErrStatus.Details == nil || len(failed.ErrStatus.Details.Causes) == 0 {
-		return ""
-	}
-	cause := failed.ErrStatus.Details.Causes[0]
-	return cause.Field + ": " + cause.Message
+	return apiError(err, refused)
 }
 
 // Stage persists a connection that discovery, sandboxes and policies ignore.
@@ -213,7 +190,8 @@ func (m *mcpConnections) Save(ctx context.Context, req *pb.MCPConnectionWrite) (
 	if m.hosted == nil && req.CredentialRevision != "" {
 		return nil, status.Error(codes.PermissionDenied, "Credentials for this cluster must be encrypted")
 	}
-	return m.decide(ctx, req.GetChange(), func(conn *api.MCPConnection) error {
+	conn := &api.MCPConnection{}
+	err := m.decide(ctx, conn, req.GetChange(), func() error {
 		// A Hosted stage owns no runtime until this update activates it.
 		if m.hosted != nil && configuration.Staged(conn) {
 			controllerutil.AddFinalizer(conn, mcp.MCPConnectionFinalizer)
@@ -231,26 +209,16 @@ func (m *mcpConnections) Save(ctx context.Context, req *pb.MCPConnectionWrite) (
 		conn.Spec.LastModifiedByUserID = req.Change.Scope.ActorId
 		return nil
 	})
+	if err != nil {
+		return nil, mcpError(err)
+	}
+	return mcpRecord(conn)
 }
 
 // Resolve closes an uncertain save without submitting its contents again.
 func (m *mcpConnections) Resolve(ctx context.Context, change *pb.ConfigurationChange) (*pb.MCPConnectionRecord, error) {
-	return m.decide(ctx, change, nil)
-}
-
-func (m *mcpConnections) decide(ctx context.Context, change *pb.ConfigurationChange, edit func(*api.MCPConnection) error) (*pb.MCPConnectionRecord, error) {
-	meta, err := m.scope(ctx, change.GetScope())
-	if err != nil {
-		return nil, err
-	}
-	conn := &api.MCPConnection{
-		ObjectMeta: metav1.ObjectMeta{Name: change.Name, Namespace: meta.Namespace},
-	}
-	var apply func() error
-	if edit != nil {
-		apply = func() error { return edit(conn) }
-	}
-	if err := configuration.Decide(ctx, m.Target, conn, change, apply); err != nil {
+	conn := &api.MCPConnection{}
+	if err := m.decide(ctx, conn, change, nil); err != nil {
 		return nil, mcpError(err)
 	}
 	return mcpRecord(conn)
@@ -259,27 +227,8 @@ func (m *mcpConnections) decide(ctx context.Context, change *pb.ConfigurationCha
 // Delete confirms removal of this UID, including its stored credentials,
 // before the name can be used again.
 func (m *mcpConnections) Delete(ctx context.Context, change *pb.ConfigurationChange) (*pb.MCPConnectionDeletion, error) {
-	meta, err := m.scope(ctx, change.GetScope())
-	if err != nil {
-		return nil, err
-	}
-	conn := &api.MCPConnection{
-		ObjectMeta: metav1.ObjectMeta{Name: change.Name, Namespace: meta.Namespace},
-	}
-	// Admission refuses to delete a connection that sandboxes still use.
-	complete, err := m.removeResource(ctx, conn, change, func() error { return nil }, mcpDeleteError)
-	if err != nil {
-		return nil, err
-	}
-	return &pb.MCPConnectionDeletion{Complete: complete}, nil
-}
-
-// mcpDeleteError passes on which sandboxes still use the connection.
-func mcpDeleteError(err error) error {
-	if apierrors.IsForbidden(err) {
-		return status.Error(codes.FailedPrecondition, "Sandboxes still use this MCP connection")
-	}
-	return mcpError(err)
+	complete, err := m.removeResource(ctx, &api.MCPConnection{}, change, nil)
+	return &pb.MCPConnectionDeletion{Complete: complete}, err
 }
 
 // mcpCredentials stores the credentials of a customer cluster's connections.
@@ -325,7 +274,8 @@ func (m *mcpCredentials) activate(ctx context.Context, d custody.Descriptor, usa
 		if err != nil || mcp.Revision(conn) == d.Operation.String() {
 			return err
 		}
-		if mcp.Revision(conn) != expectedRevision(d) || conn.Annotations[configuration.Decision] == closedDecision(d) {
+		closed := conn.Annotations[configuration.Decision] == closedDecision(d)
+		if closed || mcp.Revision(conn) != expectedRevision(d) {
 			return errConflict
 		}
 		if err := usable(); err != nil {

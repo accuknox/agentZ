@@ -27,12 +27,12 @@ import {
 import { serverCall } from "@/data/gateway"
 import type { ResourceCluster } from "@/data/resource-target"
 import { ClusterSelect } from "@/components/cluster-select"
+import { ConfirmedSummaries } from "@/components/cluster-features"
 import { zGuardrailRuntimeEvaluation } from "@/lib/gateway/client/zod.gen"
 import {
   GuardrailPolicyList,
   GuardrailConnectionList,
   GuardrailRolloutRefresh,
-  GuardrailSummaries,
   PolicyEditor,
 } from "./resource-list"
 import { pendingKeys } from "./pending"
@@ -236,7 +236,15 @@ async function GuardrailResources(props: ResourceProps & { section: string }) {
   const summaries =
     section === "providers" ? connectionResult?.data?.summaries : policyResult?.data?.summaries
   if (clusterName !== undefined && summaries)
-    return <GuardrailSummaries clusterName={clusterName} summaries={summaries} />
+    return (
+      <ConfirmedSummaries
+        className="px-4 md:px-6"
+        feature="Guardrails"
+        note="It keeps enforcing its own policies. This is the status it last confirmed."
+        reason={`${clusterName} cannot be reached.`}
+        summaries={summaries}
+      />
+    )
   const connections = connectionResult?.data?.items ?? []
   // Policies can only use providers that the cluster has saved.
   const savedConnections = connections.filter((item) => item.revision)

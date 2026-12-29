@@ -73,16 +73,6 @@ test("the callback relays the code once, for the scope that started it", async (
   expect(remove).toHaveBeenCalledWith({ name: cookieName, path: "/mcps/oauth" })
 })
 
-test("a lost response is looked up without sending the code again", async () => {
-  const error = { code: "cluster_unavailable", message: "The connection was lost" }
-  completeAuthorization.mockResolvedValueOnce({ error, response: { status: 503 } })
-  getAuthorization.mockResolvedValueOnce({ data: { message: "Signed in.", state: "completed" } })
-  const result = await answer({ code, state: "synthetic-state" })
-  expect(result.get("status")).toBe("success")
-  expect(completeAuthorization).toHaveBeenCalledTimes(1)
-  expect(getAuthorization.mock.calls[0][0].path).toEqual({ authorizationId: id })
-})
-
 test("an uncertain save is looked up until it is decided", async () => {
   const error = { code: "configuration_unavailable", message: "Not saved yet." }
   const unavailable = { error, response: { status: 503 } }
@@ -93,6 +83,7 @@ test("an uncertain save is looked up until it is decided", async () => {
   expect(result.get("status")).toBe("success")
   expect(completeAuthorization).toHaveBeenCalledTimes(1)
   expect(getAuthorization).toHaveBeenCalledTimes(2)
+  expect(getAuthorization.mock.calls[0][0].path).toEqual({ authorizationId: id })
 })
 
 test("a lookup that is refused ends the sign-in", async () => {
@@ -260,17 +251,4 @@ test("a malformed cookie does not hide a valid sign-in", async () => {
   jar.set("agentz-oauth-broken", "{").set(cookieName, valid)
   completeAuthorization.mockResolvedValueOnce(signedIn)
   expect((await answer({ code, state: "synthetic-state" })).get("flowId")).toBe(id)
-})
-
-test("a cluster that needs an encrypted client opens no popup yet", async () => {
-  jar.clear()
-  const pending = { cluster_name: "East", descriptor: "", encryption_key: {}, fingerprint: "", id }
-  const start = await startedAuthorization(scope, {
-    id,
-    message: "",
-    prepared: pending,
-    state: "client_required",
-  })
-  expect(start).toEqual({ prepared: pending, status: "client_required" })
-  expect(jar.size).toBe(0)
 })

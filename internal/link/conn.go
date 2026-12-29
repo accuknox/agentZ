@@ -135,7 +135,8 @@ func (s *clientStream) SendMsg(m any) error {
 		s.cancel()
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
-	if s.ctx.Err() != nil || s.x.send(&linkpb.Frame{Kind: &linkpb.Frame_Message{Message: message}}) != nil {
+	frame := &linkpb.Frame{Kind: &linkpb.Frame_Message{Message: message}}
+	if s.ctx.Err() != nil || s.x.send(frame) != nil {
 		return io.EOF
 	}
 	return nil

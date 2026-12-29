@@ -25,6 +25,7 @@ import (
 
 	"github.com/accuknox/agentz/internal/custody"
 	"github.com/accuknox/agentz/internal/custody/custodytest"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/runtime/runtimepb"
 	secretstore "github.com/accuknox/agentz/internal/secret"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -103,7 +104,8 @@ func newWorker(t *testing.T) *worker {
 
 	server := grpc.NewServer()
 	cfg := Config{Client: w.kube, APIReader: w.kube, OpenBao: kv}
-	runtimepb.RegisterCredentialsServer(server, newCredentialServer(cfg))
+	target := scopedTarget{Target: configuration.Target{Reader: w.kube, Writer: w.kube}}
+	runtimepb.RegisterCredentialsServer(server, newCredentialServer(cfg, target))
 	runtimepb.RegisterAgentSecretsServer(server, newAgentSecrets(cfg))
 	listener := bufconn.Listen(1 << 20)
 	go func() { _ = server.Serve(listener) }()
@@ -293,15 +295,18 @@ func TestProvisionAgentSecret(t *testing.T) {
 		t.Fatalf("active revision = %+v", secret.Spec)
 	}
 	agent := &agentzv1alpha1.Agent{}
-	if err := w.kube.Get(t.Context(), client.ObjectKey{Namespace: w.namespace, Name: "researcher"}, agent); err != nil {
+	key := client.ObjectKey{Namespace: w.namespace, Name: "researcher"}
+	if err := w.kube.Get(t.Context(), key, agent); err != nil {
 		t.Fatal(err)
 	}
-	if len(agent.Spec.Env) != 1 || agent.Spec.Env[0].Value != secretstore.PlaceholderPrefix+"API_KEY" {
+	placeholder := secretstore.PlaceholderPrefix + "API_KEY"
+	if len(agent.Spec.Env) != 1 || agent.Spec.Env[0].Value != placeholder {
 		t.Fatalf("agent environment = %v", agent.Spec.Env)
 	}
 
 	listed, err := w.secrets.List(t.Context(), &runtimepb.ListAgentSecretsRequest{Workspace: w.workspace, Agent: "researcher"})
-	if err != nil || len(listed.Secrets) != 1 || listed.Secrets[0].Revision != s.Operation.String() {
+	single := err == nil && len(listed.Secrets) == 1
+	if !single || listed.Secrets[0].Revision != s.Operation.String() {
 		t.Fatalf("list = %v, %v", listed, err)
 	}
 }
@@ -329,11 +334,13 @@ func TestReplaceAgentSecret(t *testing.T) {
 	if refusal := w.activate(t, second); refusal != 0 {
 		t.Fatal(refusal)
 	}
-	if refusal := w.activate(t, stale); refusal != runtimepb.CredentialRefusal_CREDENTIAL_REFUSAL_CONFLICT {
+	conflict := runtimepb.CredentialRefusal_CREDENTIAL_REFUSAL_CONFLICT
+	if refusal := w.activate(t, stale); refusal != conflict {
 		t.Fatalf("a stale replacement = %v, want a conflict", refusal)
 	}
 	spec := w.secret(t).Spec
-	if spec.Revision != second.Operation.String() || !slices.Equal(spec.SupersededRevisions, []string{first.Operation.String()}) {
+	superseded := slices.Equal(spec.SupersededRevisions, []string{first.Operation.String()})
+	if spec.Revision != second.Operation.String() || !superseded {
 		t.Fatalf("after rotation: %+v", spec)
 	}
 	if !strings.Contains(w.bao.Dump(), `"first"`) {
@@ -444,7 +451,8 @@ func TestReplacedResourceKeepsItsOwnSecret(t *testing.T) {
 	w.mustAccept(t, next)
 	w.activate(t, next)
 
-	if _, refusal, err := w.accept(t.Context(), delayed); err != nil || refusal != runtimepb.CredentialRefusal_CREDENTIAL_REFUSAL_RESOURCE_GONE {
+	gone := runtimepb.CredentialRefusal_CREDENTIAL_REFUSAL_RESOURCE_GONE
+	if _, refusal, err := w.accept(t.Context(), delayed); err != nil || refusal != gone {
 		t.Fatalf("delayed delivery = %v, %v", refusal, err)
 	}
 	refusal := w.activate(t, first)
@@ -455,7 +463,8 @@ func TestReplacedResourceKeepsItsOwnSecret(t *testing.T) {
 		t.Fatalf("repeated remove = %v, %v", removal, err)
 	}
 	got := w.secret(t)
-	if got == nil || got.Spec.Revision != next.Operation.String() || !got.DeletionTimestamp.IsZero() {
+	replaced := got != nil && got.Spec.Revision == next.Operation.String()
+	if !replaced || !got.DeletionTimestamp.IsZero() {
 		t.Fatal("a delayed request changed the replacement")
 	}
 }
@@ -474,7 +483,8 @@ func TestCredentialForAnotherInstallation(t *testing.T) {
 		t.Fatalf("accept = %v, want PermissionDenied", err)
 	}
 	installation := &agentzv1alpha1.Installation{}
-	if err := w.kube.Get(t.Context(), client.ObjectKey{Name: agentzv1alpha1.InstallationName}, installation); err != nil {
+	key := client.ObjectKey{Name: agentzv1alpha1.InstallationName}
+	if err := w.kube.Get(t.Context(), key, installation); err != nil {
 		t.Fatal(err)
 	}
 	if installation.Status.EncryptionKey != s.KeyID {

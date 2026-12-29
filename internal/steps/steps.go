@@ -576,7 +576,8 @@ func overQuota(subject, kind string, requests corev1.ResourceList, queue *kueue.
 	quota := func(name corev1.ResourceName) (total resource.Quantity) {
 		for _, group := range queue.Spec.ResourceGroups {
 			for _, flavor := range group.Flavors {
-				if flavor.Name != agentzv1alpha1.StepComputeFlavor && string(flavor.Name) != agentzv1alpha1.StepFlavorPrefix+kind {
+				shared := flavor.Name == agentzv1alpha1.StepComputeFlavor
+				if !shared && string(flavor.Name) != agentzv1alpha1.StepFlavorPrefix+kind {
 					continue
 				}
 				for _, limit := range flavor.Resources {

@@ -71,10 +71,7 @@ func HostedAuthorizations(target configuration.Target, namespace string, owner m
 }
 
 func newAuthorizations(cfg Config, target scopedTarget, credentials *credentialServer) *Authorizations {
-	outbound := cfg.OAuth
-	if outbound == nil {
-		outbound = oauth.NewHTTPClient(cfg.Destinations)
-	}
+	outbound := oauth.NewHTTPClient(cfg.Destinations)
 	return &Authorizations{
 		scopedTarget: target,
 		AuthorizationStore: AuthorizationStore{
@@ -100,8 +97,6 @@ type signIn struct {
 }
 
 func (s signIn) path() string { return flowPath(s.namespace, s.Operation.String()) }
-
-func (s signIn) revisionPath() string { return custody.RevisionPath(s.prefix, s.Operation) }
 
 func flowPath(namespace, id string) string { return namespace + "/oauth-flows/" + id }
 
@@ -160,7 +155,8 @@ func issuedFor(d custody.Descriptor, scope *pb.ConfigurationScope) bool {
 
 func subscriptionConfiguration(d custody.Descriptor) (SubscriptionConfiguration, error) {
 	var cfg SubscriptionConfiguration
-	if err := jsonv2.Unmarshal(d.Configuration, &cfg, jsonv2.RejectUnknownMembers(true)); err != nil {
+	err := jsonv2.Unmarshal(d.Configuration, &cfg, jsonv2.RejectUnknownMembers(true))
+	if err != nil {
 		return cfg, status.Error(codes.InvalidArgument, "the subscription sign-in is invalid")
 	}
 	return cfg, nil
@@ -186,7 +182,7 @@ func (a *Authorizations) current(ctx context.Context, s signIn) error {
 		}
 		var conn api.MCPConnection
 		err = a.Get(ctx, client.ObjectKey{Namespace: s.namespace, Name: cfg.Name}, &conn)
-		return a.unchanged(&conn, s, err, mcp.Revision(&conn) == expectedRevision(s.Descriptor))
+		return unchanged(&conn, s, err, mcp.Revision(&conn) == expectedRevision(s.Descriptor))
 	case custody.KindAgentSecret:
 		secrets := &agentSecrets{reader: a.Reader, destinations: a.destinations}
 		if a.credentials != nil {
@@ -209,12 +205,15 @@ func (a *Authorizations) current(ctx context.Context, s signIn) error {
 	}
 	var provider api.InferenceProvider
 	err = a.Get(ctx, client.ObjectKey{Namespace: s.namespace, Name: cfg.Name}, &provider)
-	return a.unchanged(&provider, s, err, configuration.Revision(&provider) == cfg.Revision)
+	return unchanged(&provider, s, err, configuration.Revision(&provider) == cfg.Revision)
 }
 
-func (a *Authorizations) unchanged(obj client.Object, s signIn, err error, sameRevision bool) error {
+// unchanged reports whether obj, read with err, is still at the revision that
+// s was issued for.
+func unchanged(obj client.Object, s signIn, err error, sameRevision bool) error {
+	replaced := err == nil && (obj.GetUID() != s.Resource.UID || !obj.GetDeletionTimestamp().IsZero())
 	switch {
-	case apierrors.IsNotFound(err) || err == nil && (obj.GetUID() != s.Resource.UID || !obj.GetDeletionTimestamp().IsZero()):
+	case apierrors.IsNotFound(err) || replaced:
 		return errResourceGone
 	case err == nil && !sameRevision:
 		return errConflict
@@ -261,22 +260,19 @@ func (a *Authorizations) Begin(ctx context.Context, req *pb.BeginAuthorizationRe
 	if err != nil {
 		return nil, err
 	}
-	refuse := func(failure pb.AuthorizationFailure) (*pb.AuthorizationChallenge, error) {
-		return &pb.AuthorizationChallenge{Failure: failure}, nil
+	answer := func(action string, err error) (*pb.AuthorizationChallenge, error) {
+		if failure, ok := authorizationFailure(err); ok {
+			return &pb.AuthorizationChallenge{Failure: failure}, nil
+		}
+		return nil, unknownOutcome(ctx, action, err)
 	}
 	if err := a.current(ctx, s); err != nil {
-		if failure, ok := authorizationFailure(err); ok {
-			return refuse(failure)
-		}
-		return nil, unknownOutcome(ctx, "check sign-in resource", err)
+		return answer("check sign-in resource", err)
 	}
 	flow := oauth.Flow{Binding: s.intent, RedirectURL: req.RedirectUrl}
 	known, err := a.client(ctx, req)
 	if err != nil {
-		if failure, ok := authorizationFailure(err); ok {
-			return refuse(failure)
-		}
-		return nil, unknownOutcome(ctx, "read OAuth client", err)
+		return answer("read OAuth client", err)
 	}
 	flow.Client.ClientID, flow.Client.ClientSecret = known.ID, known.Secret
 
@@ -284,15 +280,12 @@ func (a *Authorizations) Begin(ctx context.Context, req *pb.BeginAuthorizationRe
 	defer cancel()
 	if s.endpoint != "" {
 		if flow.Server, err = oauth.Discover(ctx, a.HTTP, s.endpoint, s.known); err != nil {
-			return refuse(discoveryFailure(ctx, err))
+			return &pb.AuthorizationChallenge{Failure: discoveryFailure(ctx, err)}, nil
 		}
 	}
 	challenge, err := oauth.Flows{KV: a.OpenBao}.Begin(ctx, s.path(), flow, s.provider)
 	if err != nil {
-		if failure, ok := authorizationFailure(err); ok {
-			return refuse(failure)
-		}
-		return nil, unknownOutcome(ctx, "start sign-in", err)
+		return answer("start sign-in", err)
 	}
 	return &pb.AuthorizationChallenge{
 		Url:             challenge.URL,
@@ -436,9 +429,7 @@ func (a *Authorizations) result(ctx context.Context, s signIn) (*pb.Authorizatio
 	case oauth.PhaseWaiting:
 		return &pb.AuthorizationResult{State: pb.AuthorizationState_AUTHORIZATION_STATE_WAITING}, nil
 	case oauth.PhaseExchanging:
-		return &pb.AuthorizationResult{
-			State: pb.AuthorizationState_AUTHORIZATION_STATE_EXCHANGING,
-		}, nil
+		return &pb.AuthorizationResult{State: pb.AuthorizationState_AUTHORIZATION_STATE_EXCHANGING}, nil
 	case oauth.PhaseGranted:
 		if s.prefix != "" {
 			return &pb.AuthorizationResult{State: pb.AuthorizationState_AUTHORIZATION_STATE_HELD}, nil
@@ -475,7 +466,8 @@ func (a *Authorizations) store(ctx context.Context, s signIn, record oauth.Recor
 		return err
 	}
 	receipt, err := a.credentials.store.Grant(ctx, s.prefix, []byte(s.intent), data)
-	if errors.Is(err, custody.ErrMismatch) || err == nil && (receipt.Outcome != custody.OutcomeAccepted || !receipt.RetiredAt.IsZero()) {
+	withdrawn := err == nil && (receipt.Outcome != custody.OutcomeAccepted || !receipt.RetiredAt.IsZero())
+	if withdrawn || errors.Is(err, custody.ErrMismatch) {
 		return oauth.ErrWithdrawn
 	}
 	if err != nil {
@@ -512,7 +504,7 @@ func (a *Authorizations) Take(ctx context.Context, ref *pb.AuthorizationRef) err
 		}
 		// Hosted's gateway may write credentials but not read them back. Only
 		// this sign-in writes the revision, so one that is taken is its own.
-		_, err = a.OpenBao.Put(ctx, s.revisionPath(), data, baoapi.WithCheckAndSet(0))
+		_, err = a.OpenBao.Put(ctx, custody.RevisionPath(s.prefix, s.Operation), data, baoapi.WithCheckAndSet(0))
 		if revisionTaken(err) {
 			return nil
 		}
@@ -556,7 +548,8 @@ func secretRecord(s signIn, record oauth.Record) (map[string]any, error) {
 
 func (a *Authorizations) stored(ctx context.Context, s signIn) ([]byte, bool, error) {
 	receipt, found, err := a.credentials.store.Decision(ctx, s.prefix, []byte(s.intent))
-	if err != nil || !found || receipt.Outcome != custody.OutcomeAccepted || !receipt.RetiredAt.IsZero() {
+	accepted := err == nil && found && receipt.Outcome == custody.OutcomeAccepted && receipt.RetiredAt.IsZero()
+	if !accepted {
 		return nil, false, err
 	}
 	raw, err := jsonv2.Marshal(receipt)
@@ -620,7 +613,8 @@ func (a *Authorizations) claimSubscription(ctx context.Context, provider *api.In
 
 // discardSubscription removes tokens that a rejected change had claimed.
 func (a *Authorizations) discardSubscription(ctx context.Context, provider *api.InferenceProvider, revision string) {
-	if a == nil || revision == "" || !provider.Spec.Kind.IsSubscription() || provider.Spec.CredentialRevision == revision {
+	claimed := revision != "" && provider.Spec.Kind.IsSubscription() && provider.Spec.CredentialRevision != revision
+	if a == nil || !claimed {
 		return
 	}
 	path := inference.CredentialPath(provider.Namespace, provider.Name, provider.Spec.Kind, revision)
@@ -640,8 +634,9 @@ func (a *Authorizations) Models(ctx context.Context, req *pb.SubscriptionModelsR
 		return nil, err
 	}
 	var provider api.InferenceProvider
-	if err := a.Get(ctx, client.ObjectKey{Namespace: meta.Namespace, Name: req.Name}, &provider); err != nil {
-		return nil, inferenceError(err)
+	err = a.Get(ctx, client.ObjectKey{Namespace: meta.Namespace, Name: req.Name}, &provider)
+	if err != nil {
+		return nil, apiError(err, inferenceRefused)
 	}
 	if configuration.Revision(&provider) != req.Revision || !configuration.Live(&provider) {
 		return nil, status.Error(codes.Aborted, "The provider changed")
@@ -651,14 +646,10 @@ func (a *Authorizations) Models(ctx context.Context, req *pb.SubscriptionModelsR
 	}
 	record, _, err := inference.ResolveSubscription(ctx, a.Reader, a.HTTP, a.OpenBao, &provider)
 	if errors.Is(err, inference.ErrClaudeSubscriptionDisabled) {
-		return &pb.SubscriptionModels{
-			Failure: pb.AuthorizationFailure_AUTHORIZATION_FAILURE_SUBSCRIPTION_DISABLED,
-		}, nil
+		return &pb.SubscriptionModels{Failure: pb.AuthorizationFailure_AUTHORIZATION_FAILURE_SUBSCRIPTION_DISABLED}, nil
 	}
 	if oauth.NeedsSignIn(err) {
-		return &pb.SubscriptionModels{
-			Failure: pb.AuthorizationFailure_AUTHORIZATION_FAILURE_SIGN_IN_REQUIRED,
-		}, nil
+		return &pb.SubscriptionModels{Failure: pb.AuthorizationFailure_AUTHORIZATION_FAILURE_SIGN_IN_REQUIRED}, nil
 	}
 	if err != nil {
 		return nil, unknownOutcome(ctx, "read subscription", err)
@@ -671,16 +662,13 @@ func (a *Authorizations) models(ctx context.Context, record inference.Subscripti
 	if err != nil {
 		slog.WarnContext(ctx, "list subscription models", slog.String("kind", string(record.Kind)), slog.Any("err", err))
 	}
+	unreachable := &pb.SubscriptionModels{Failure: pb.AuthorizationFailure_AUTHORIZATION_FAILURE_UNREACHABLE}
 	if len(models) == 0 {
-		return &pb.SubscriptionModels{
-			Failure: pb.AuthorizationFailure_AUTHORIZATION_FAILURE_UNREACHABLE,
-		}
+		return unreachable
 	}
 	raw, err := json.Marshal(models)
 	if err != nil {
-		return &pb.SubscriptionModels{
-			Failure: pb.AuthorizationFailure_AUTHORIZATION_FAILURE_UNREACHABLE,
-		}
+		return unreachable
 	}
 	return &pb.SubscriptionModels{ModelsJson: raw, Provenance: string(provenance)}
 }

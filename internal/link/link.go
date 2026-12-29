@@ -169,12 +169,12 @@ func splice(ctx context.Context, served frames, x *exchange, onEOF error) error 
 	go func() {
 		for {
 			frame, err := x.Recv()
+			if errors.Is(err, io.EOF) {
+				done <- onEOF
+				return
+			}
 			if err != nil {
-				if errors.Is(err, io.EOF) {
-					done <- onEOF
-				} else {
-					done <- errLost
-				}
+				done <- errLost
 				return
 			}
 			stalled := time.AfterFunc(stallLimit, func() { done <- errStalled })

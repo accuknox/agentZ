@@ -27,7 +27,7 @@ import (
 // GetSteps handles GET /api/agent/{agentName}/steps/{scope}/{scopeId}.
 func (s *Service) GetSteps(w http.ResponseWriter, r *http.Request, agent string, scope gatewayapi.StepScope, id string, params gatewayapi.GetStepsParams) {
 	ctx := r.Context()
-	if auth, _ := requestAuthState(ctx); auth.installationID != "" && s.worker == nil {
+	if onCustomerCluster(ctx) && s.worker == nil {
 		view, apiErr := s.remoteSteps(ctx, agent, scope, id, params)
 		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
@@ -84,8 +84,7 @@ const stepRefresh = 2 * time.Second
 // the run, its orchestrator tokens, or any of its steps can still change.
 func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
 	s.serveStream(w, r, func(r *http.Request, wake chan<- struct{}) (*stream, *apiutil.APIError) {
-		if auth, _ := requestAuthState(r.Context()); auth.installationID != "" {
-			access := auth.placedAccess()
+		if access, placed := placedAccess(r.Context()); placed {
 			_, apiErr := s.readPlacedRun(r.Context(), access, agentName, workflowName, runName, false)
 			if apiErr != nil {
 				return nil, apiErr
@@ -214,7 +213,8 @@ func (s *Service) ReceiveSteps(w http.ResponseWriter, r *http.Request, agent str
 		if err := s.kube.client.Get(ctx, ctrlclient.ObjectKeyFromObject(run), current); err != nil {
 			return err
 		}
-		if current.UID != run.UID || current.Status.SessionID != run.Status.SessionID || !current.DeletionTimestamp.IsZero() {
+		replaced := current.UID != run.UID || current.Status.SessionID != run.Status.SessionID
+		if replaced || !current.DeletionTimestamp.IsZero() {
 			return errors.New("workflow run was replaced")
 		}
 		patch := ctrlclient.MergeFromWithOptions(current.DeepCopy(), ctrlclient.MergeFromWithOptimisticLock{})

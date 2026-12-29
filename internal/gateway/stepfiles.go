@@ -325,7 +325,7 @@ func (s *Service) CreateArtifactDownload(w http.ResponseWriter, r *http.Request,
 
 // CreateRunFileDownload handles POST /api/agent/{agentName}/steps/{scope}/{scopeId}/files/download.
 func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, agent string, scope gatewayapi.StepScope, id string) {
-	if auth, _ := requestAuthState(r.Context()); auth.installationID != "" {
+	if onCustomerCluster(r.Context()) {
 		s.createRemoteDownload(w, r, agent, scope, id)
 		return
 	}

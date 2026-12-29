@@ -9,9 +9,7 @@ import (
 	secretstore "github.com/accuknox/agentz/internal/secret"
 )
 
-const (
-	maxSecretNameLen = 128
-)
+const maxSecretNameLen = 128
 
 type secretResolver interface {
 	resolve(context.Context, string) (resolvedSecret, error)
@@ -62,8 +60,8 @@ func replaceSecretRefs(ctx context.Context, src string, res secretResolver, targ
 		nameStart := idx + len(secretstore.PlaceholderPrefix)
 		if nameStart >= len(src) || !isSecretNameFirstByte(src[nameStart]) {
 			slog.WarnContext(ctx, "invalid secret placeholder", slog.String("reason", "bad first byte"), slog.Bool("path", inPath))
-			out.WriteString(src[idx : idx+len(secretstore.PlaceholderPrefix)])
-			src = src[idx+len(secretstore.PlaceholderPrefix):]
+			out.WriteString(src[idx:nameStart])
+			src = src[nameStart:]
 			continue
 		}
 		nameEnd := nameStart
@@ -73,15 +71,15 @@ func replaceSecretRefs(ctx context.Context, src string, res secretResolver, targ
 		tooLong := nameEnd-nameStart == maxSecretNameLen && nameEnd < len(src) && isSecretNameByte(src[nameEnd])
 		if tooLong {
 			slog.WarnContext(ctx, "secret placeholder name is too long", slog.Bool("path", inPath))
-			out.WriteString(src[idx : idx+len(secretstore.PlaceholderPrefix)])
-			src = src[idx+len(secretstore.PlaceholderPrefix):]
+			out.WriteString(src[idx:nameStart])
+			src = src[nameStart:]
 			continue
 		}
 		name := src[nameStart:nameEnd]
 		if nameEnd < len(src) && !isPlaceholderDelimiter(src[nameEnd]) {
 			slog.WarnContext(ctx, "invalid secret placeholder delimiter", slog.String("name", name), slog.Bool("path", inPath))
-			out.WriteString(src[idx : idx+len(secretstore.PlaceholderPrefix)])
-			src = src[idx+len(secretstore.PlaceholderPrefix):]
+			out.WriteString(src[idx:nameStart])
+			src = src[nameStart:]
 			continue
 		}
 

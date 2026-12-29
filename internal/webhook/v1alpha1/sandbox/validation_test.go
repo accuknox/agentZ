@@ -204,7 +204,8 @@ func TestValidatorValidateCreateRejectsNonChatDefaultModels(t *testing.T) {
 	sandbox.Spec.Inference.DefaultModel = ref("chat")
 	sandbox.Spec.Inference.SmallModel = nil
 	sandbox.Spec.Inference.AttachmentModel = nil
-	if _, err := NewValidator(reader, networkpolicy.Destinations{}).ValidateCreate(t.Context(), sandbox); err != nil {
+	_, err = NewValidator(reader, networkpolicy.Destinations{}).ValidateCreate(t.Context(), sandbox)
+	if err != nil {
 		t.Fatalf("ValidateCreate() error = %v, want approved embeddings allowed", err)
 	}
 }

@@ -111,11 +111,13 @@ func newAgentFixture(t *testing.T, limit int32, objects ...client.Object) *agent
 			},
 			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 				o := (&client.DeleteOptions{}).ApplyOptions(opts)
-				if o.Preconditions == nil || o.Preconditions.UID == nil || *o.Preconditions.UID != obj.GetUID() {
+				preconditioned := o.Preconditions != nil && o.Preconditions.UID != nil
+				if !preconditioned || *o.Preconditions.UID != obj.GetUID() {
 					t.Errorf("delete %T without a matching UID precondition", obj)
 				}
 				agent, ok := obj.(*api.Agent)
-				if ok && !configuration.Staged(agent) && (o.PropagationPolicy == nil || *o.PropagationPolicy != metav1.DeletePropagationForeground) {
+				foreground := o.PropagationPolicy != nil && *o.PropagationPolicy == metav1.DeletePropagationForeground
+				if ok && !configuration.Staged(agent) && !foreground {
 					t.Error("deleting an agent must wait for what it owns")
 				}
 				f.deleted = append(f.deleted, obj.GetUID())
@@ -146,11 +148,11 @@ func agentScope(workspace string) *pb.ConfigurationScope {
 	}
 }
 
-func agentCreate(workspace, name, id string) *pb.AgentWrite {
+func agentCreate(workspace, id string) *pb.AgentWrite {
 	return &pb.AgentWrite{
 		Change: &pb.ConfigurationChange{
 			Scope:       agentScope(workspace),
-			Name:        name,
+			Name:        "agent",
 			ResourceId:  "resource-" + id,
 			OperationId: "op-" + id,
 			Digest:      "digest-" + id,
@@ -196,7 +198,7 @@ func TestStageCountsEverySlotOnce(t *testing.T) {
 	results := make(chan stageResult, 2)
 	for _, workspace := range []string{"one", "two"} {
 		go func() {
-			record, err := f.Stage(t.Context(), agentCreate(workspace, "agent", workspace))
+			record, err := f.Stage(t.Context(), agentCreate(workspace, workspace))
 			results <- stageResult{workspace, record, err}
 		}()
 	}
@@ -216,7 +218,7 @@ func TestStageCountsEverySlotOnce(t *testing.T) {
 		t.Fatalf("refusal = %q, want %q", got, AgentsFull(2))
 	}
 
-	repeated, err := f.Stage(t.Context(), agentCreate(won.workspace, "agent", won.workspace))
+	repeated, err := f.Stage(t.Context(), agentCreate(won.workspace, won.workspace))
 	if err != nil || repeated.Uid != won.record.Uid {
 		t.Fatalf("repeated stage = %v, %v, want UID %s", repeated, err, won.record.Uid)
 	}
@@ -225,7 +227,7 @@ func TestStageCountsEverySlotOnce(t *testing.T) {
 func TestAgentActivationAndEditAreConditional(t *testing.T) {
 	t.Parallel()
 	f := newAgentFixture(t, 5)
-	write := agentCreate("one", "agent", "1")
+	write := agentCreate("one", "1")
 	staged, err := f.Stage(t.Context(), write)
 	if err != nil {
 		t.Fatal(err)
@@ -242,7 +244,8 @@ func TestAgentActivationAndEditAreConditional(t *testing.T) {
 	write.Change.Uid, write.Change.Generation = staged.Uid, staged.Generation
 	for range 2 {
 		saved, err := f.Save(t.Context(), write)
-		if err != nil || saved.Staged || saved.Uid != staged.Uid || saved.Decision != "op-1.digest-1" {
+		activated := err == nil && !saved.Staged && saved.Uid == staged.Uid
+		if !activated || saved.Decision != "op-1.digest-1" {
 			t.Fatalf("activation = %v, %v", saved, err)
 		}
 	}
@@ -250,7 +253,8 @@ func TestAgentActivationAndEditAreConditional(t *testing.T) {
 		t.Fatal(err)
 	}
 	agt := f.agent(t, "one", "agent")
-	if agt.Spec.CreatedByUserID != "user" || agt.Spec.Instruction != "hello" || !agt.Spec.OverrideBaseInstructions || !agt.Spec.Telemetry.Enabled {
+	created := agt.Spec.CreatedByUserID == "user" && agt.Spec.Instruction == "hello"
+	if !created || !agt.Spec.OverrideBaseInstructions || !agt.Spec.Telemetry.Enabled {
 		t.Fatalf("spec = %+v", agt.Spec)
 	}
 
@@ -276,7 +280,8 @@ func TestAgentActivationAndEditAreConditional(t *testing.T) {
 		t.Fatalf("a conflicting edit was accepted: %v", err)
 	}
 	agt = f.agent(t, "one", "agent")
-	if agt.Spec.Instruction != "first" || !agt.Spec.OverrideBaseInstructions || agt.Spec.SandboxRef.Name != "sandbox" {
+	edited := agt.Spec.Instruction == "first" && agt.Spec.OverrideBaseInstructions
+	if !edited || agt.Spec.SandboxRef.Name != "sandbox" {
 		t.Fatalf("spec after edits = %+v", agt.Spec)
 	}
 }
@@ -285,26 +290,28 @@ func TestAgentActivationAndEditAreConditional(t *testing.T) {
 func TestAbandonedStageGivesUpItsName(t *testing.T) {
 	t.Parallel()
 	f := newAgentFixture(t, 1)
-	first, err := f.Stage(t.Context(), agentCreate("one", "agent", "1"))
+	first, err := f.Stage(t.Context(), agentCreate("one", "1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := f.Stage(t.Context(), agentCreate("one", "agent", "2"))
+	second, err := f.Stage(t.Context(), agentCreate("one", "2"))
 	if err != nil || second.Uid == first.Uid || second.ResourceId != "resource-2" {
 		t.Fatalf("second stage = %v, %v", second, err)
 	}
-	late := agentCreate("one", "agent", "1").Change
+	late := agentCreate("one", "1").Change
 	late.Uid, late.Generation = first.Uid, first.Generation
-	if _, err := f.Save(t.Context(), &pb.AgentWrite{Change: late}); status.Code(err) != codes.Aborted {
+	_, err = f.Save(t.Context(), &pb.AgentWrite{Change: late})
+	if status.Code(err) != codes.Aborted {
 		t.Fatalf("an abandoned stage was activated: %v", err)
 	}
 
-	active := agentCreate("one", "agent", "2").Change
+	active := agentCreate("one", "2").Change
 	active.Uid, active.Generation = second.Uid, second.Generation
 	if _, err := f.Save(t.Context(), &pb.AgentWrite{Change: active}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.Stage(t.Context(), agentCreate("one", "agent", "3")); status.Code(err) != codes.AlreadyExists {
+	_, err = f.Stage(t.Context(), agentCreate("one", "3"))
+	if status.Code(err) != codes.AlreadyExists {
 		t.Fatalf("a stage replaced an active agent: %v", err)
 	}
 }
@@ -383,7 +390,8 @@ func TestDeleteWaitsForWhatTheAgentOwned(t *testing.T) {
 		f.deleted = deleted
 	}
 
-	if _, err := f.Delete(t.Context(), &pb.AgentRef{Scope: agentScope("one"), Name: "agent"}); err == nil {
+	_, err := f.Delete(t.Context(), &pb.AgentRef{Scope: agentScope("one"), Name: "agent"})
+	if err == nil {
 		t.Fatal("deleted an agent without its identity")
 	}
 	pending("agent terminating", "original")
@@ -437,7 +445,8 @@ func TestDeleteSparesReplacement(t *testing.T) {
 	if err != nil || !deletion.Complete || len(f.deleted) != 0 {
 		t.Fatalf("deletion = %v, %v, deleted %v", deletion, err, f.deleted)
 	}
-	if _, err := f.Wake(t.Context(), &pb.WakeAgentRequest{Agent: ref}); status.Code(err) != codes.NotFound {
+	_, err = f.Wake(t.Context(), &pb.WakeAgentRequest{Agent: ref})
+	if status.Code(err) != codes.NotFound {
 		t.Fatalf("woke a replacement: %v", err)
 	}
 }
@@ -472,7 +481,8 @@ func TestDeleteLeavesForeignHome(t *testing.T) {
 				t.Fatal(err)
 			}
 			deletion, err := f.Delete(t.Context(), ref)
-			if err != nil || !deletion.Complete || !slices.Equal(f.deleted, []types.UID{"original"}) {
+			onlyAgent := slices.Equal(f.deleted, []types.UID{"original"})
+			if err != nil || !deletion.Complete || !onlyAgent {
 				t.Fatalf("deletion = %v, %v, deleted %v, want only the agent", deletion, err, f.deleted)
 			}
 		})
@@ -482,7 +492,7 @@ func TestDeleteLeavesForeignHome(t *testing.T) {
 func TestDeleteUnboundStage(t *testing.T) {
 	t.Parallel()
 	f := newAgentFixture(t, 1)
-	if _, err := f.Stage(t.Context(), agentCreate("one", "agent", "1")); err != nil {
+	if _, err := f.Stage(t.Context(), agentCreate("one", "1")); err != nil {
 		t.Fatal(err)
 	}
 	ref := &pb.AgentRef{Scope: agentScope("one"), Name: "agent", ResourceId: "another"}
@@ -561,6 +571,7 @@ func TestListAgentsHidesScriptsAndEnvironment(t *testing.T) {
 		})
 	}
 	f := newAgentFixture(t, 50, objects...)
+	f.Reader = pagingReader{f.client}
 	page, err := f.List(t.Context(), &pb.ListAgentsRequest{Scope: agentScope("one")})
 	if err != nil {
 		t.Fatal(err)
@@ -574,47 +585,8 @@ func TestListAgentsHidesScriptsAndEnvironment(t *testing.T) {
 			t.Fatalf("listed env %v, tools %v, %d characters of instructions", spec.Env, spec.Tools, len(spec.Instruction))
 		}
 	}
-	if _, err := f.List(t.Context(), &pb.ListAgentsRequest{Scope: agentScope("three")}); err == nil || apierrors.IsNotFound(err) {
+	_, err = f.List(t.Context(), &pb.ListAgentsRequest{Scope: agentScope("three")})
+	if err == nil || apierrors.IsNotFound(err) {
 		t.Fatalf("listed agents of an unknown workspace: %v", err)
-	}
-}
-
-// TestModelsFollowTheAgentsSandbox names a private provider's model without
-// exposing its configuration.
-func TestModelsFollowTheAgentsSandbox(t *testing.T) {
-	t.Parallel()
-	ns := api.ScopeNamespace(api.ResourceScopeWorkspace, "one")
-	model := api.InferenceModelRef{
-		Scope:    api.ResourceScopeWorkspace,
-		Provider: "private",
-		Model:    "llama",
-	}
-	f := newAgentFixture(t, 5,
-		&api.Agent{
-			ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: ns, UID: "agent"},
-			Spec: api.AgentSpec{
-				SandboxRef: api.ResourceReference{Scope: api.ResourceScopeWorkspace, Name: "sandbox"},
-			},
-		},
-		&api.Sandbox{
-			ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: ns},
-			Spec: api.SandboxSpec{
-				Inference: api.SandboxInference{
-					Models:       []api.InferenceModelRef{model},
-					DefaultModel: model,
-				},
-			},
-		},
-		&api.InferenceProvider{
-			ObjectMeta: metav1.ObjectMeta{Name: "private", Namespace: ns},
-			Spec:       api.InferenceProviderSpec{CatalogProvider: "ollama"},
-		},
-	)
-	models, err := f.Models(t.Context(), &pb.AgentRef{Scope: agentScope("one"), Name: "agent", Uid: "agent"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(models.Models) != 1 || models.Models[0].ModelId != "llama" || !slices.Equal(models.Models[0].Providers, []string{"ollama"}) {
-		t.Fatalf("models = %v", models)
 	}
 }

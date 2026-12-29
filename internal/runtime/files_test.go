@@ -31,7 +31,6 @@ import (
 
 	"github.com/accuknox/agentz/internal/filesystem"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/runtime/configuration"
 	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	"github.com/accuknox/agentz/internal/steps"
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -43,30 +42,13 @@ const (
 )
 
 func fileAgent() *api.Agent {
-	return &api.Agent{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:   api.ScopeNamespace(api.ResourceScopeWorkspace, "one"),
-			Name:        "helper",
-			UID:         "helper-uid",
-			Annotations: map[string]string{configuration.ResourceID: "resource"},
-		},
-		Status: api.AgentStatus{
-			Conditions: []metav1.Condition{{
-				Type:   api.ConditionTypeReady.String(),
-				Status: metav1.ConditionTrue,
-				Reason: "Ready",
-			}},
-		},
-	}
-}
-
-func fileAgentRef() *pb.AgentRef {
-	return &pb.AgentRef{
-		Scope:      agentScope("one"),
-		Name:       "helper",
-		Uid:        "helper-uid",
-		ResourceId: "resource",
-	}
+	agent := scopedAgent(api.ScopeNamespace(api.ResourceScopeWorkspace, "one"))
+	agent.Status.Conditions = []metav1.Condition{{
+		Type:   api.ConditionTypeReady.String(),
+		Status: metav1.ConditionTrue,
+		Reason: "Ready",
+	}}
+	return agent
 }
 
 // serveFiles runs the real filesystem server and worker services, and connects
@@ -133,7 +115,7 @@ func TestAgentFilesKeepContentAndIdentity(t *testing.T) {
 	content := make([]byte, 5<<20)
 	_, _ = rand.Read(content)
 	upload := &pb.AgentFileRequest{
-		Agent:         fileAgentRef(),
+		Agent:         scopedRef(),
 		Operation:     fileWrite,
 		Path:          "docs/report.bin",
 		ContentLength: new(int64(len(content))),
@@ -154,7 +136,7 @@ func TestAgentFilesKeepContentAndIdentity(t *testing.T) {
 	read := func(conditions *pb.ReadConditions) (*http.Response, []byte) {
 		t.Helper()
 		resp, err := files.Do(ctx, &pb.AgentFileRequest{
-			Agent:      fileAgentRef(),
+			Agent:      scopedRef(),
 			Operation:  fileRead,
 			Path:       "docs/report.bin",
 			Conditions: conditions,
@@ -182,7 +164,8 @@ func TestAgentFilesKeepContentAndIdentity(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "new"), content, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(filepath.Join(home, "new"), filepath.Join(home, "docs/report.bin")); err != nil {
+	report := filepath.Join(home, "docs/report.bin")
+	if err := os.Rename(filepath.Join(home, "new"), report); err != nil {
 		t.Fatal(err)
 	}
 	replaced, _ := read(&pb.ReadConditions{Range: "bytes=1000000-", IfMatch: etag})
@@ -201,7 +184,7 @@ func TestAgentFilesRefuseOtherIncarnations(t *testing.T) {
 		"an unbound request": func(ref *pb.AgentRef) { ref.Uid = "" },
 	}
 	for name, change := range changes {
-		ref := fileAgentRef()
+		ref := scopedRef()
 		change(ref)
 		_, err := files.Do(t.Context(), &pb.AgentFileRequest{Agent: ref, Operation: stat, Path: "x"}, nil)
 		if status.Code(err) == codes.OK || status.Code(err) == codes.Unavailable {
@@ -213,7 +196,7 @@ func TestAgentFilesRefuseOtherIncarnations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := &pb.AgentFileRequest{Agent: fileAgentRef(), Operation: fileRead, Path: "x"}
+	request := &pb.AgentFileRequest{Agent: scopedRef(), Operation: fileRead, Path: "x"}
 	_ = stream.Send(&pb.AgentFileInput{Kind: &pb.AgentFileInput_Request{Request: request}})
 	if _, err := stream.Recv(); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("a read outside the bulk lane returned %v", err)
@@ -230,7 +213,7 @@ func TestInterruptedUploadLeavesNothing(t *testing.T) {
 	for name, length := range map[string]*int64{"known size": new(int64(1 << 20)), "unknown size": nil} {
 		body := io.MultiReader(bytes.NewReader(make([]byte, 200<<10)), iotest.ErrReader(lost))
 		_, err := files.Do(t.Context(), &pb.AgentFileRequest{
-			Agent:         fileAgentRef(),
+			Agent:         scopedRef(),
 			Operation:     fileWrite,
 			Path:          "report.bin",
 			ContentLength: length,
@@ -342,7 +325,7 @@ func TestStepFilesReadOnlyTheLocatedObject(t *testing.T) {
 
 	source := &pb.LocateStepFileRequest{
 		Source: &pb.LocateStepFileRequest_Conversation{
-			Conversation: &pb.ConversationRef{Agent: fileAgentRef(), SessionId: "ses_a", Generation: 3},
+			Conversation: &pb.ConversationRef{Agent: scopedRef(), SessionId: "ses_a", Generation: 3},
 		},
 		RefJson: []byte(`{"upload":"` + upload + `"}`),
 	}
@@ -376,7 +359,7 @@ func TestStepFilesReadOnlyTheLocatedObject(t *testing.T) {
 	later := &pb.LocateStepFileRequest{
 		RefJson: source.RefJson,
 		Source: &pb.LocateStepFileRequest_Conversation{
-			Conversation: &pb.ConversationRef{Agent: fileAgentRef(), SessionId: "ses_a", Generation: 4},
+			Conversation: &pb.ConversationRef{Agent: scopedRef(), SessionId: "ses_a", Generation: 4},
 		},
 	}
 	code := read(&pb.StepFile{Source: later, RunUid: file.RunUid, Etag: file.Etag}, "")

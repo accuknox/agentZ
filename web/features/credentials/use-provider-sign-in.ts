@@ -1,6 +1,6 @@
 "use client"
 
-import * as React from "react"
+import { useAttempt } from "@/hooks/use-attempt"
 import type { OAuthStart } from "@/data/oauth"
 import type { GatewayScope } from "@/lib/gateway/call"
 import { submitAuthorizationClientAction } from "./authorization-actions"
@@ -8,7 +8,7 @@ import { type ExpectedCredential, sealCredential, SealError } from "./seal"
 
 export type ManualClient = { client_id: string; client_secret: string }
 
-export type SignInStart = Extract<OAuthStart, { status: "oauth_pending" } | { error: unknown }>
+type SignInStart = Extract<OAuthStart, { status: "oauth_pending" } | { error: unknown }>
 
 /**
  * useProviderSignIn starts an OAuth sign-in. For a customer cluster it encrypts a manually
@@ -16,7 +16,7 @@ export type SignInStart = Extract<OAuthStart, { status: "oauth_pending" } | { er
  * same sign-in.
  */
 export function useProviderSignIn(scope: GatewayScope) {
-  const attempt = React.useRef<{ draft: string; id: string } | undefined>(undefined)
+  const attempt = useAttempt()
 
   return async function signIn({
     client,
@@ -26,14 +26,13 @@ export function useProviderSignIn(scope: GatewayScope) {
   }: {
     client?: ManualClient
     /** Compared in memory only, to tell a retry from a new sign-in. */
-    draft: string
+    draft: unknown
     /** Set for a customer cluster, whose client must be encrypted for these settings. */
     expected?: ExpectedCredential
     /** Receives the client only for Hosted. An empty one announces that it will follow. */
     start: (id: string, client?: Partial<ManualClient>) => Promise<OAuthStart>
   }): Promise<SignInStart> {
-    if (attempt.current?.draft !== draft) attempt.current = { draft, id: crypto.randomUUID() }
-    const { id } = attempt.current
+    const id = attempt(draft)
     try {
       let result = await start(id, expected && client ? {} : client)
       if ("prepared" in result) {
@@ -55,11 +54,11 @@ export function useProviderSignIn(scope: GatewayScope) {
       // Whatever happens in the popup ends this sign-in, so the next one is new.
       const repeatable =
         "error" in result && ["internal_error", "cluster_unavailable"].includes(result.error.code)
-      if (!repeatable) attempt.current = undefined
+      if (!repeatable) attempt.reset()
       return result
     } catch (error) {
       if (error instanceof SealError) {
-        attempt.current = undefined
+        attempt.reset()
         return { error: { code: "encryption_failed", message: error.message } }
       }
       return {

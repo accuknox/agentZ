@@ -11,9 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/accuknox/agentz/internal/runtime"
-	"github.com/accuknox/agentz/internal/runtime/configuration"
-
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
@@ -22,10 +19,10 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/runtime"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
-
-const providerUpdatedAtAnnotation = runtime.InferenceUpdatedAt
 
 type providerInput struct {
 	DisplayName     string
@@ -125,11 +122,10 @@ func (s *Service) CreateInferenceProvider(w http.ResponseWriter, r *http.Request
 		return
 	}
 	name := inferenceName("ip-", params.IdempotencyKey)
-	access, e := s.inferenceAccess(
-		r.Context(), ptr.Deref(params.XAgentZWorkspaceID, ""), "", authorization.OperationCreateInferenceProvider,
-	)
-	if e != nil {
-		s.rejectResource(w, r, access, name, e)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.inferenceAccess(r.Context(), workspaceID, "", authorization.OperationCreateInferenceProvider)
+	if apiErr != nil {
+		s.rejectResource(w, r, access, name, apiErr)
 		return
 	}
 	s.saveProvider(w, r, access, name, params.IdempotencyKey, "", req.Provider, req.OauthTicket)
@@ -138,9 +134,8 @@ func (s *Service) CreateInferenceProvider(w http.ResponseWriter, r *http.Request
 // GetInferenceProvider handles GET /api/inference/provider/{providerName}.
 func (s *Service) GetInferenceProvider(w http.ResponseWriter, r *http.Request, providerName gatewayapi.InferenceProviderNamePath, params gatewayapi.GetInferenceProviderParams) {
 	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
-	access, apiErr := s.providerReadAccess(
-		r.Context(), workspaceID, providerName, params.Scope, authorization.OperationGetInferenceProvider,
-	)
+	operation := authorization.OperationGetInferenceProvider
+	access, apiErr := s.providerReadAccess(r.Context(), workspaceID, providerName, params.Scope, operation)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -178,16 +173,15 @@ func (s *Service) GetInferenceProvider(w http.ResponseWriter, r *http.Request, p
 // /api/inference/provider/{providerName}/models.
 func (s *Service) RefreshInferenceProviderModels(w http.ResponseWriter, r *http.Request, providerName gatewayapi.InferenceProviderNamePath, params gatewayapi.RefreshInferenceProviderModelsParams) {
 	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
-	access, apiErr := s.providerReadAccess(
-		r.Context(), workspaceID, providerName, params.Scope, authorization.OperationRefreshInferenceProviderModels,
-	)
+	operation := authorization.OperationRefreshInferenceProviderModels
+	access, apiErr := s.providerReadAccess(r.Context(), workspaceID, providerName, params.Scope, operation)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	provider, _, e := s.providerAndUsage(r.Context(), access, providerName)
-	if e != nil {
-		apiutil.WriteError(w, r, e)
+	provider, _, apiErr := s.providerAndUsage(r.Context(), access, providerName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	if inference.Compatible(provider.Spec) != nil {
@@ -204,12 +198,10 @@ func (s *Service) UpdateInferenceProvider(w http.ResponseWriter, r *http.Request
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	access, e := s.inferenceAccess(
-		r.Context(), ptr.Deref(params.XAgentZWorkspaceID, ""), providerName,
-		authorization.OperationUpdateInferenceProvider,
-	)
-	if e != nil {
-		s.rejectResource(w, r, access, providerName, e)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.inferenceAccess(r.Context(), workspaceID, providerName, authorization.OperationUpdateInferenceProvider)
+	if apiErr != nil {
+		s.rejectResource(w, r, access, providerName, apiErr)
 		return
 	}
 	if req.ResourceVersion == "" {
@@ -233,9 +225,8 @@ func (s *Service) DeleteInferenceProvider(w http.ResponseWriter, r *http.Request
 // GetInferenceProviderUsage handles GET /api/inference/provider/{providerName}/usage.
 func (s *Service) GetInferenceProviderUsage(w http.ResponseWriter, r *http.Request, providerName gatewayapi.InferenceProviderNamePath, params gatewayapi.GetInferenceProviderUsageParams) {
 	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
-	access, apiErr := s.providerReadAccess(
-		r.Context(), workspaceID, providerName, params.Scope, authorization.OperationGetInferenceProviderUsage,
-	)
+	operation := authorization.OperationGetInferenceProviderUsage
+	access, apiErr := s.providerReadAccess(r.Context(), workspaceID, providerName, params.Scope, operation)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -398,7 +389,7 @@ func providerFromInput(namespace, name string, input providerInput) *agentzv1alp
 			Name:      name,
 			Namespace: namespace,
 			Annotations: map[string]string{
-				providerUpdatedAtAnnotation: time.Now().UTC().Format(time.RFC3339Nano),
+				runtime.InferenceUpdatedAt: time.Now().UTC().Format(time.RFC3339Nano),
 			},
 		},
 		Spec: agentzv1alpha1.InferenceProviderSpec{
@@ -457,11 +448,8 @@ func providerFromInput(namespace, name string, input providerInput) *agentzv1alp
 			AllowPrivateEndpoint: ptr.Deref(value.AllowPrivateEndpoint, false),
 			SkipTLSVerify:        ptr.Deref(value.SkipTlsVerify, false),
 		}
-		if value.Headers != nil {
-			cfg.Headers = make([]agentzv1alpha1.InferenceProviderHeader, 0, len(*value.Headers))
-			for _, header := range *value.Headers {
-				cfg.Headers = append(cfg.Headers, agentzv1alpha1.InferenceProviderHeader{Name: header.Name, Value: header.Value})
-			}
+		for _, header := range ptr.Deref(value.Headers, nil) {
+			cfg.Headers = append(cfg.Headers, agentzv1alpha1.InferenceProviderHeader(header))
 		}
 		target := &provider.Spec.AnthropicCompatible
 		if input.Kind == gatewayapi.InferenceProviderKindOpenAICompatible {
@@ -477,21 +465,6 @@ func providerToAPI(provider *agentzv1alpha1.InferenceProvider, usage int, access
 	if state == "" {
 		state = gatewayapi.InferenceProviderStateAccepted
 	}
-	conditions := make([]gatewayapi.InferenceProviderCondition, 0, len(provider.Status.Conditions))
-	for _, condition := range provider.Status.Conditions {
-		conditions = append(conditions, gatewayapi.InferenceProviderCondition{
-			Type:    condition.Type,
-			Status:  gatewayapi.InferenceProviderConditionStatus(condition.Status),
-			Reason:  condition.Reason,
-			Message: condition.Message,
-		})
-	}
-	updatedAt := provider.CreationTimestamp.Time
-	if raw := provider.Annotations[providerUpdatedAtAnnotation]; raw != "" {
-		if value, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-			updatedAt = value
-		}
-	}
 	creator := provider.Spec.CreatedByUserID == access.userID && access.allows(authorization.OperationCreateInferenceProvider)
 	out := gatewayapi.InferenceProvider{
 		Scope:           resourceScope(access.workspaceID),
@@ -501,13 +474,13 @@ func providerToAPI(provider *agentzv1alpha1.InferenceProvider, usage int, access
 		CatalogProvider: provider.Spec.CatalogProvider,
 		Models:          modelsToAPI(provider.Spec.Models),
 		State:           state,
-		Conditions:      conditions,
+		Conditions:      inferenceConditions(provider.Status.Conditions),
 		ModelCount:      len(provider.Spec.Models),
 		UsageCount:      usage,
 		CanModify:       access.allows(authorization.OperationUpdateInferenceProvider) || creator,
 		CanDelete:       access.allows(authorization.OperationDeleteInferenceProvider) || creator,
 		CreatedAt:       provider.CreationTimestamp.Time,
-		UpdatedAt:       updatedAt,
+		UpdatedAt:       inferenceUpdatedAt(provider),
 		CreatedBy:       actors[provider.Spec.CreatedByUserID],
 		LastModifiedBy:  actors[provider.Spec.LastModifiedByUserID],
 	}
@@ -586,7 +559,7 @@ func compatibleProviderToAPI(spec agentzv1alpha1.InferenceProviderSpec, value *a
 	formats := inference.Formats(spec)
 	headers := make([]gatewayapi.InferenceProviderHeader, 0, len(value.Headers))
 	for _, header := range value.Headers {
-		headers = append(headers, gatewayapi.InferenceProviderHeader{Name: header.Name, Value: header.Value})
+		headers = append(headers, gatewayapi.InferenceProviderHeader(header))
 	}
 	return gatewayapi.CompatibleProviderConfig{
 		BaseUrl:              value.BaseURL,
@@ -613,23 +586,14 @@ func modelsFromAPI(models []gatewayapi.InferenceModel) []agentzv1alpha1.Inferenc
 	values := make([]agentzv1alpha1.InferenceModel, 0, len(models))
 	for _, model := range models {
 		value := agentzv1alpha1.InferenceModel{
-			ID:          model.Id,
-			DisplayName: model.DisplayName,
-			Capabilities: agentzv1alpha1.InferenceModelCapabilities{
-				Attachment:  model.Capabilities.Attachment,
-				Reasoning:   model.Capabilities.Reasoning,
-				Temperature: model.Capabilities.Temperature,
-				ToolCall:    model.Capabilities.ToolCall,
-			},
+			ID:           model.Id,
+			DisplayName:  model.DisplayName,
+			Capabilities: agentzv1alpha1.InferenceModelCapabilities(model.Capabilities),
 			Modalities: agentzv1alpha1.InferenceModelModalities{
 				Input:  make([]agentzv1alpha1.InferenceModelModality, len(model.Modalities.Input)),
 				Output: make([]agentzv1alpha1.InferenceModelModality, len(model.Modalities.Output)),
 			},
-			Limits: agentzv1alpha1.InferenceModelLimits{
-				Context: model.Limits.Context,
-				Input:   model.Limits.Input,
-				Output:  model.Limits.Output,
-			},
+			Limits: agentzv1alpha1.InferenceModelLimits(model.Limits),
 		}
 		for _, endpoint := range model.Endpoints {
 			value.Endpoints = append(value.Endpoints, agentzv1alpha1.InferenceModelEndpoint(endpoint))
@@ -674,32 +638,14 @@ func modelsToAPI(models []agentzv1alpha1.InferenceModel) []gatewayapi.InferenceM
 	values := make([]gatewayapi.InferenceModel, 0, len(models))
 	for _, model := range models {
 		value := gatewayapi.InferenceModel{
-			Id:          model.ID,
-			DisplayName: model.DisplayName,
-			Capabilities: gatewayapi.InferenceModelCapabilities{
-				Attachment:  model.Capabilities.Attachment,
-				Reasoning:   model.Capabilities.Reasoning,
-				Temperature: model.Capabilities.Temperature,
-				ToolCall:    model.Capabilities.ToolCall,
-			},
-			Modalities: gatewayapi.InferenceModelModalities{
-				Input:  make([]gatewayapi.InferenceModelModality, len(model.Modalities.Input)),
-				Output: make([]gatewayapi.InferenceModelModality, len(model.Modalities.Output)),
-			},
-			Limits: gatewayapi.InferenceModelLimits{
-				Context: model.Limits.Context,
-				Input:   model.Limits.Input,
-				Output:  model.Limits.Output,
-			},
+			Id:           model.ID,
+			DisplayName:  model.DisplayName,
+			Capabilities: gatewayapi.InferenceModelCapabilities(model.Capabilities),
+			Modalities:   modalitiesToAPI(model.Modalities),
+			Limits:       gatewayapi.InferenceModelLimits(model.Limits),
 		}
 		for _, endpoint := range model.Endpoints {
 			value.Endpoints = append(value.Endpoints, gatewayapi.InferenceModelEndpoint(endpoint))
-		}
-		for i, modality := range model.Modalities.Input {
-			value.Modalities.Input[i] = gatewayapi.InferenceModelModality(modality)
-		}
-		for i, modality := range model.Modalities.Output {
-			value.Modalities.Output[i] = gatewayapi.InferenceModelModality(modality)
 		}
 		if model.Catalog != nil {
 			value.CatalogProvider = &model.Catalog.Provider
@@ -711,6 +657,42 @@ func modelsToAPI(models []agentzv1alpha1.InferenceModel) []gatewayapi.InferenceM
 		values = append(values, value)
 	}
 	return values
+}
+
+func modalitiesToAPI(modalities agentzv1alpha1.InferenceModelModalities) gatewayapi.InferenceModelModalities {
+	out := gatewayapi.InferenceModelModalities{
+		Input:  make([]gatewayapi.InferenceModelModality, len(modalities.Input)),
+		Output: make([]gatewayapi.InferenceModelModality, len(modalities.Output)),
+	}
+	for i, modality := range modalities.Input {
+		out.Input[i] = gatewayapi.InferenceModelModality(modality)
+	}
+	for i, modality := range modalities.Output {
+		out.Output[i] = gatewayapi.InferenceModelModality(modality)
+	}
+	return out
+}
+
+func inferenceConditions(conditions []metav1.Condition) []gatewayapi.InferenceProviderCondition {
+	out := make([]gatewayapi.InferenceProviderCondition, 0, len(conditions))
+	for _, condition := range conditions {
+		out = append(out, gatewayapi.InferenceProviderCondition{
+			Type:    condition.Type,
+			Status:  gatewayapi.InferenceProviderConditionStatus(condition.Status),
+			Reason:  condition.Reason,
+			Message: condition.Message,
+		})
+	}
+	return out
+}
+
+// inferenceUpdatedAt falls back to creation for a resource never edited.
+func inferenceUpdatedAt(obj metav1.Object) time.Time {
+	updatedAt, err := time.Parse(time.RFC3339Nano, obj.GetAnnotations()[runtime.InferenceUpdatedAt])
+	if err != nil {
+		return obj.GetCreationTimestamp().Time
+	}
+	return updatedAt
 }
 
 func writeInferenceIssues(w http.ResponseWriter, r *http.Request, issues []inference.Issue) {

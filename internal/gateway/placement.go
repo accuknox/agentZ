@@ -23,7 +23,7 @@ func (s *Service) SetClusterPlacement(w http.ResponseWriter, r *http.Request, id
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	row, apiErr := s.changeCluster(r.Context(), id, "cluster.placement", func(ctx context.Context, tx pgx.Tx, change clusterChange) (bool, error) {
+	place := func(ctx context.Context, tx pgx.Tx, change clusterChange) (bool, error) {
 		if req.Enabled == change.cluster.PlacementEnabled {
 			return false, nil
 		}
@@ -40,7 +40,8 @@ func (s *Service) SetClusterPlacement(w http.ResponseWriter, r *http.Request, id
 			OrganizationID:   change.organizationID,
 			PlacementEnabled: req.Enabled,
 		})
-	})
+	}
+	row, apiErr := s.changeCluster(r.Context(), id, "cluster.placement", place)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -61,7 +62,8 @@ func (s *Service) checkBYOC(ctx context.Context, org, disabledMessage string) *a
 	if err := s.kube.cache.Get(ctx, client.ObjectKeyFromObject(tenant), &current); err != nil {
 		return apiutil.RequestFailed(err)
 	}
-	if tenant.UID != current.UID || current.Spec.OrganizationID != org || !current.DeletionTimestamp.IsZero() || !current.Spec.Experimental.BYOC {
+	same := tenant.UID == current.UID && current.Spec.OrganizationID == org && current.DeletionTimestamp.IsZero()
+	if !same || !current.Spec.Experimental.BYOC {
 		return apiutil.Forbidden(disabledMessage, errors.New("BYOC is disabled"))
 	}
 	return nil
@@ -82,11 +84,10 @@ func (s *Service) workspacePlacement(ctx context.Context, q gatewaydb.Querier, o
 	if !cluster.PlacementEnabled {
 		return "", apiutil.Forbidden("New workspaces are disabled on this cluster", errors.New("placement grant required"))
 	}
-	if cluster.Availability.State != gatewayapi.ClusterAvailable && cluster.Availability.State != gatewayapi.ClusterFull {
-		return "", apiutil.Conflict(
-			ptr.Deref(cluster.Availability.Message, "This cluster is unavailable"),
-			errors.New("cluster is not ready for placement"),
-		)
+	state := cluster.Availability.State
+	if state != gatewayapi.ClusterAvailable && state != gatewayapi.ClusterFull {
+		message := ptr.Deref(cluster.Availability.Message, "This cluster is unavailable")
+		return "", apiutil.Conflict(message, errors.New("cluster is not ready for placement"))
 	}
 	return cluster.Name, nil
 }

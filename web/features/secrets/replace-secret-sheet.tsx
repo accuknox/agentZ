@@ -22,7 +22,8 @@ import { Textarea } from "@/components/ui/textarea"
 import { useSealedSubmission } from "@/features/credentials/use-sealed-submission"
 import type { Error as GatewayError, SecretListItem } from "@/lib/gateway/client"
 import { replaceSecretFormInputSchema } from "@/lib/validation/secrets"
-import type { SecretSealing } from "./sealing"
+import type { PrepareSecretInput } from "./actions"
+import { secretActions, type SecretSealing } from "./sealing"
 
 /** Replaces the value of a secret. The current value stays in use until the cluster switches. */
 export function ReplaceSecretSheet({
@@ -49,17 +50,13 @@ export function ReplaceSecretSheet({
     defaultValues: { value: "" },
     resolver: zodResolver(replaceSecretFormInputSchema),
   })
-  const save = useSealedSubmission({
-    prepare: (id, settings: { key: string; expected_revision: string }) =>
-      sealing.prepareAction(agentName, id, { purpose: "replace", ...settings }),
-    submit: (id, envelope) => sealing.submitAction(agentName, id, envelope),
-  })
+  const save = useSealedSubmission<PrepareSecretInput>()
 
   const submit = (expected_revision: string) =>
     handleSubmit(({ value }) => {
       setError(undefined)
       startTransition(async () => {
-        const result = await save({
+        const result = await save(secretActions(sealing, agentName), {
           credential: { value },
           expected: {
             configuration: { agent: agentName, hosts: item.hosts, key: item.key },
@@ -68,7 +65,7 @@ export function ReplaceSecretSheet({
             purpose: "replace",
             workspaceId: sealing.workspaceId,
           },
-          settings: { key: item.key, expected_revision },
+          settings: { purpose: "replace", key: item.key, expected_revision },
         })
         if (result.error) {
           setError(result.error)

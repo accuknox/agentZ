@@ -39,6 +39,7 @@ func (q *apiKeyQueries) GatewayGetAgentOwner(_ context.Context, arg gatewaydb.Ga
 	}, nil
 }
 
+// GatewayListAgentRelationships returns the fixture relationships.
 func (q *apiKeyQueries) GatewayListAgentRelationships(_ context.Context, arg gatewaydb.GatewayListAgentRelationshipsParams) ([]gatewaydb.GatewayListAgentRelationshipsRow, error) {
 	return []gatewaydb.GatewayListAgentRelationshipsRow{{AgentName: arg.AgentName.String, OwnerUserID: testUserID}}, nil
 }

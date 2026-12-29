@@ -195,7 +195,8 @@ func TestStreamRefusesEndedSession(t *testing.T) {
 // TestStreamAuthorization ends a stream when its browser session logs out or
 // expires, its authority changes, or its client leaves.
 func TestStreamAuthorization(t *testing.T) {
-	for _, cause := range []string{"session notification", "expiry", "permission change", "listener loss", "client disconnect"} {
+	causes := []string{"session notification", "expiry", "permission change", "listener loss", "client disconnect"}
+	for _, cause := range causes {
 		t.Run(cause, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				start := time.Now()
@@ -249,7 +250,8 @@ func TestStreamAuthorization(t *testing.T) {
 				case <-time.After(want + time.Second):
 					t.Fatal("stream still open")
 				}
-				if !strings.HasPrefix(rec.Body.String(), "data: \"0\"\n\n") || rec.Code != http.StatusOK {
+				snapshot := strings.HasPrefix(rec.Body.String(), "data: \"0\"\n\n")
+				if !snapshot || rec.Code != http.StatusOK {
 					t.Fatalf("initial snapshot: %d %q", rec.Code, rec.Body)
 				}
 				if cause == "permission change" || cause == "listener loss" {

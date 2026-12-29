@@ -44,7 +44,8 @@ func TestReleaseRacesCancel(t *testing.T) {
 		if err := c.Get(t.Context(), client.ObjectKeyFromObject(current), current); err != nil {
 			t.Fatal(err)
 		}
-		if len(current.Labels["workflows.argoproj.io/controller-instanceid"]) != 0 || !*current.Spec.Suspend {
+		instance := current.Labels["workflows.argoproj.io/controller-instanceid"]
+		if len(instance) != 0 || !*current.Spec.Suspend {
 			t.Fatalf("canceled batch can run: %v", current.Labels)
 		}
 	})
@@ -56,7 +57,8 @@ func TestReleaseRacesCancel(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if current.Labels["workflows.argoproj.io/controller-instanceid"] != "agentz" || current.Spec.Suspend != nil {
+		instance := current.Labels["workflows.argoproj.io/controller-instanceid"]
+		if instance != "agentz" || current.Spec.Suspend != nil {
 			t.Fatalf("released batch cannot run: %v", current.Labels)
 		}
 		if err := Cancel(t.Context(), c, stale); err != nil {
@@ -85,14 +87,14 @@ func TestReleaseRacesCancel(t *testing.T) {
 		if err := Cancel(t.Context(), c, stale); !apierrors.IsNotFound(err) {
 			t.Fatalf("cancel against replacement: %v", err)
 		}
-		if err := c.Get(t.Context(), client.ObjectKeyFromObject(replacement), replacement); err != nil {
+		err := c.Get(t.Context(), client.ObjectKeyFromObject(replacement), replacement)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if Canceling(replacement) || replacement.Spec.Shutdown != "" {
 			t.Fatal("stopped a same-name replacement")
 		}
 	})
-
 }
 
 type resultPendingCase struct {

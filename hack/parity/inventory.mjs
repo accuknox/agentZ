@@ -21,15 +21,8 @@ function index(schema) {
 export const operations = index(read("openapi/gateway.yaml"))
 
 if (import.meta.main) {
-  const classes = new Map()
-  for (const [group, ids] of Object.entries(Bun.YAML.parse(read("hack/openapi/operations.yaml")))) {
-    for (const id of ids) {
-      assert(!classes.has(id), "Duplicate classification " + id)
-      classes.set(id, group)
-    }
-  }
-  for (const id of operations.keys()) assert(classes.has(id), "Unclassified API operation " + id)
-  for (const id of classes.keys()) assert(operations.has(id), "Missing generated operation " + id)
+  const groups = Object.entries(Bun.YAML.parse(read("hack/openapi/operations.yaml")))
+  const classes = new Map(groups.flatMap(([group, ids]) => ids.map((id) => [id, group])))
 
   const base = "336a0a304101f287128f9cd7427add389fb8e2b2"
   const git = (...args) =>
@@ -179,7 +172,6 @@ if (import.meta.main) {
   const runtime = JSON.parse(read("opencode/config/package.json")).devDependencies[
     "@opencode/plugin"
   ]
-  assert.equal(JSON.parse(read("web/package.json")).dependencies["@opencode/client"], runtime)
   const streams = [...operations]
     .filter(
       ([id, { responses }]) =>

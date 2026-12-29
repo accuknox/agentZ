@@ -18,8 +18,8 @@ package workflowschedule
 
 import (
 	"context"
-	"reflect"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -50,7 +50,8 @@ func (v *Validator) ValidateCreate(ctx context.Context, schedule *agentzv1alpha1
 // ValidateUpdate validates WorkflowSchedule updates.
 func (v *Validator) ValidateUpdate(ctx context.Context, oldSchedule, newSchedule *agentzv1alpha1.WorkflowSchedule) (admission.Warnings, error) {
 	// Foreground deletion can finalize a schedule after its workflow is gone.
-	if !newSchedule.DeletionTimestamp.IsZero() && reflect.DeepEqual(oldSchedule.Spec, newSchedule.Spec) {
+	deleting := !newSchedule.DeletionTimestamp.IsZero()
+	if deleting && apiequality.Semantic.DeepEqual(oldSchedule.Spec, newSchedule.Spec) {
 		return nil, nil
 	}
 	return nil, v.validateSchedule(ctx, newSchedule)

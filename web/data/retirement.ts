@@ -236,3 +236,21 @@ export async function deleteOrganization(orgSlug: string, fingerprint: string) {
     return { success: true as const }
   })
 }
+
+export async function listWorkspaceRemovals(organizationId: string) {
+  const { rows } = await getDB().$client.query<{
+    name: string
+    id: string
+    phase: string
+    problem: string
+  }>(
+    `SELECT w.name, w.id, r.phase, r.problem
+     FROM workspaces w JOIN workspace_removals r ON r.workspace_id = w.id
+     JOIN cleanup_requests c ON c.workspace_id = w.id AND c.organization_id = w.organization_id
+     WHERE w.organization_id = $1 AND w.state = 'deleting'
+       AND c.operation = 'workspace_delete' AND c.completed_at IS NULL
+     ORDER BY c.created_at DESC`,
+    [organizationId]
+  )
+  return rows
+}

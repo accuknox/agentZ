@@ -455,7 +455,7 @@ func (r *MCPConnectionReconciler) deleteRuntime(ctx context.Context, conn *agent
 		return err
 	}
 
-	revisions := mcp.SupersededRevisions(conn)
+	revisions := custody.Superseded(conn)
 	if revision := mcp.Revision(conn); revision != "" {
 		revisions = append(revisions, revision)
 	}
@@ -466,7 +466,7 @@ func (r *MCPConnectionReconciler) deleteRuntime(ctx context.Context, conn *agent
 // with the current one. Until then an operator can still see that rotation
 // failed without the server's last working credential being lost.
 func (r *MCPConnectionReconciler) retireSuperseded(ctx context.Context, conn *agentzv1alpha1.MCPConnection) error {
-	revisions := mcp.SupersededRevisions(conn)
+	revisions := custody.Superseded(conn)
 	healthy := apimeta.FindStatusCondition(conn.Status.Conditions, mcp.ConditionProbeHealthy)
 	works := healthy != nil && healthy.Status == metav1.ConditionTrue && healthy.ObservedGeneration == conn.Generation
 	if len(revisions) == 0 || !works {
@@ -476,7 +476,7 @@ func (r *MCPConnectionReconciler) retireSuperseded(ctx context.Context, conn *ag
 		return err
 	}
 	before := conn.DeepCopy()
-	mcp.ForgetSuperseded(conn)
+	custody.ForgetSuperseded(conn)
 	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
 	if err := r.Patch(ctx, conn, patch); err != nil {
 		return fmt.Errorf("record retired MCP credentials: %w", err)
@@ -485,9 +485,6 @@ func (r *MCPConnectionReconciler) retireSuperseded(ctx context.Context, conn *ag
 }
 
 func (r *MCPConnectionReconciler) retire(ctx context.Context, conn *agentzv1alpha1.MCPConnection, revisions []string) error {
-	if len(revisions) == 0 {
-		return nil
-	}
 	remove := custody.Remover(r.Bao.KVv2(r.OpenBaoSecretMountPath), r.CustomerCluster)
 	for _, revision := range revisions {
 		if err := remove(ctx, mcp.RevisionPath(conn, revision)); err != nil {

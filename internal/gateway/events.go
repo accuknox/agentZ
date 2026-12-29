@@ -288,7 +288,6 @@ func (s *Service) GetGuardrailEvent(w http.ResponseWriter, r *http.Request, even
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	stored := row.ObserverGuardrailEvent
 	event.TraceSource, err = s.guardrailTraceSource(r.Context(), access, eventID)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -297,7 +296,8 @@ func (s *Service) GetGuardrailEvent(w http.ResponseWriter, r *http.Request, even
 	// Request bodies require the same workspace, agent/session, and Lens
 	// permissions as the correlated model call. List responses stay metadata-only.
 	if event.TraceSource != nil && event.Evaluation.Phase == gatewayapi.GuardrailRuntimeEvaluationPhaseRequest {
-		if apiErr := s.readGuardrailRequest(r, access, stored, &event); apiErr != nil {
+		apiErr := s.readGuardrailRequest(r, access, row.ObserverGuardrailEvent, &event)
+		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
 		}

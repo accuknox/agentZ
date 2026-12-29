@@ -51,27 +51,6 @@ func recordedAdmissions(wf *wfv1.Workflow) (map[types.UID]admission, error) {
 	return admissions, nil
 }
 
-// admissions adds to the batch's recorded admissions those its pods and their
-// workloads still show.
-func admissions(wf *wfv1.Workflow, pods []corev1.Pod, workloads []kueue.Workload) (map[types.UID]admission, error) {
-	known, err := recordedAdmissions(wf)
-	if err != nil {
-		return nil, err
-	}
-	capacity := capacityTimes(workloads)
-	for i := range pods {
-		pod := &pods[i]
-		if _, ok := known[pod.UID]; ok || pod.Labels[agentzv1alpha1.ArgoWorkflowLabel] != wf.Name {
-			continue
-		}
-		if at, ok := capacityAt(pod, capacity); ok {
-			node := pod.Annotations[agentzv1alpha1.ArgoNodeIDAnnotation]
-			known[pod.UID] = admission{Node: node, Created: pod.CreationTimestamp.Time, At: at}
-		}
-	}
-	return known, nil
-}
-
 // capacityTimes maps the UIDs of pods to when Kueue admitted their workloads.
 func capacityTimes(workloads []kueue.Workload) map[types.UID]time.Time {
 	times := make(map[types.UID]time.Time, len(workloads))

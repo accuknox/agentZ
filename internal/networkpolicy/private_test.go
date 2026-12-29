@@ -19,7 +19,10 @@ func worker() Destinations {
 	return Destinations{
 		Private:             true,
 		ProtectedNamespaces: []string{"openbao", "agentz-system"},
-		ProtectedAddrs:      []netip.Addr{netip.MustParseAddr("10.96.0.1"), netip.MustParseAddr("172.18.0.4")},
+		ProtectedAddrs: []netip.Addr{
+			netip.MustParseAddr("10.96.0.1"),
+			netip.MustParseAddr("172.18.0.4"),
+		},
 	}
 }
 

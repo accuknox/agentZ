@@ -11,7 +11,7 @@ import type { ReactNode } from "react"
 import { FeaturesNotice, UnavailableFeatures } from "@/components/cluster-features"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { RelativeDateTime } from "@/components/ui/table"
-import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
+import { gatewayAuthenticatedFetch, getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { watchWorkspaceHealth, type WatchWorkspaceHealthEvent } from "@/lib/gateway/client"
 import { follow } from "@/lib/stream"
 
@@ -26,8 +26,10 @@ async function* healthEvents(workspaceId: string, signal: AbortSignal): AsyncGen
       headers: { "X-AgentZ-Workspace-ID": workspaceId },
       signal: connection,
       sseMaxRetryAttempts: 1,
-      onSseError: (error) => {
-        denied = /^SSE failed: 40[134]/.test(error instanceof Error ? error.message : "")
+      fetch: async (input, init) => {
+        const response = await gatewayAuthenticatedFetch(input, init)
+        denied = [401, 403, 404].includes(response.status)
+        return response
       },
     })
     return (async function* () {

@@ -25,17 +25,16 @@ type Store struct {
 // New returns a client for an empty in-memory bucket.
 func New(t *testing.T) (*skill.Client, *Store) {
 	t.Helper()
-	cfg := skill.Config{
+	store := &Store{objects: map[string][]byte{}}
+	server := httptest.NewServer(store)
+	t.Cleanup(server.Close)
+	client, err := skill.New(t.Context(), skill.Config{
+		Endpoint:        server.URL,
 		Region:          "us-east-1",
 		Bucket:          "skills",
 		AccessKeyID:     "id",
 		SecretAccessKey: "secret",
-	}
-	store := &Store{objects: map[string][]byte{}}
-	server := httptest.NewServer(store)
-	t.Cleanup(server.Close)
-	cfg.Endpoint = server.URL
-	client, err := skill.New(t.Context(), cfg)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,20 +46,6 @@ func (s *Store) Refuse(suffix string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refuse = suffix
-}
-
-// Keys returns the stored keys that contain part.
-func (s *Store) Keys(part string) []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var keys []string
-	for key := range s.objects {
-		if strings.Contains(key, part) {
-			keys = append(keys, key)
-		}
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 type object struct {

@@ -46,20 +46,9 @@ const (
 	opencodePrefix              = "/api/opencode"
 	opencodeAgentPath           = opencodePrefix + "/{agentName}"
 	opencodeProxyBodyLimitBytes = 16 * 1024 * 1024
-	opencodeActorMetadataKey    = agentexec.ActorKey
-	opencodeInputMetadataKey    = agentexec.InputKey
-	unprocessedStepsKey         = agentexec.UnprocessedStepsKey
 	opencodeLocationQuery       = "location[directory]"
 	opencodeUser                = "opencode"
 )
-
-var opencodeRoutes = native.Routes
-
-type opencodeRouteMatch = native.Match
-
-type sessionBinding struct {
-	SessionID string `json:"sessionID"`
-}
 
 // handleOpenCodeProxy resolves and proxies supported OpenCode requests.
 func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
@@ -84,7 +73,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	route, methodAllowed := matchOpenCodeRoute(r.Method, path)
+	route, methodAllowed := native.Resolve(r.Method, path)
 	if route == nil {
 		if methodAllowed {
 			apiErr := apiutil.NewError(http.StatusMethodNotAllowed, "method_not_allowed", "method is not allowed for this route", nil)
@@ -133,7 +122,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	access, apiErr := s.resolveAgentAccess(r.Context(), agentName, route.Operation)
 	reason := spec.Restriction()
 	if reason != "" && (scopeAuth.installationID != "" || access.installationID != "") {
-		apiutil.WriteError(w, r, apiutil.NewError(403, "native_operation_unavailable", reason, nil))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusForbidden, "native_operation_unavailable", reason, nil))
 		return
 	}
 	if apiErr != nil {
@@ -489,7 +478,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 type openCodeEvent struct {
 	Type     string                          `json:"type"`
 	Location *gatewayapi.OpencodeLocationRef `json:"location"`
-	Data     openCodeEventData               `json:"data"`
+	Data     sessionBinding                  `json:"data"`
 }
 
 // openCodeSessionResponse is the native session.get response body.
@@ -497,8 +486,8 @@ type openCodeSessionResponse struct {
 	Data gatewayapi.OpencodeSessionInfo `json:"data"`
 }
 
-// openCodeEventData holds the session an event belongs to, if any.
-type openCodeEventData struct {
+// sessionBinding holds the session an event or automation belongs to, if any.
+type sessionBinding struct {
 	SessionID string `json:"sessionID"`
 }
 
@@ -679,11 +668,6 @@ func (s *Service) codingEventVisible(ctx context.Context, access resourceAccess,
 	return sessions[sessionID], nil
 }
 
-// refreshOpenCodeStatus reads runtime status after mutation and stream observations.
-func (s *Service) refreshOpenCodeStatus(ctx context.Context, target *url.URL, workspaceID, agentName string) error {
-	return s.refreshNativeStatus(ctx, &nativeEndpoint{s: s, URL: *target}, workspaceID, agentName)
-}
-
 // refreshViewedStatus is refreshNativeStatus for an event that every viewer of
 // a customer cluster's agent receives. Viewers waiting for the lock share the
 // next read. A failure ends only the stream that made the read.
@@ -719,6 +703,7 @@ func (e *nativeEndpoint) statusRead() string {
 	)
 }
 
+// refreshNativeStatus reads runtime status after mutation and stream observations.
 func (s *Service) refreshNativeStatus(ctx context.Context, target *nativeEndpoint, workspaceID, agentName string) error {
 	identity := "session-status/" + workspaceID + "/" + agentName
 	_, release, err := s.db.lockAgent(ctx, target.ref.GetScope().GetInstallationId(), identity)
@@ -841,11 +826,11 @@ func (s *Service) confirmAgentStatuses(ctx context.Context, agent gatewaydb.Gate
 		return err
 	}
 	if status := agentStatus(agt); status != gatewayapi.SLEEPING {
-		target, err := s.openCodeTarget(ctx, agent.Namespace, agent.AgentName)
+		target, err := s.nativeEndpoint(ctx, resourceAccess{namespace: agent.Namespace}, agent.AgentName)
 		if err != nil {
 			return err
 		}
-		return s.refreshOpenCodeStatus(ctx, target, agent.WorkspaceID, agent.AgentName)
+		return s.refreshNativeStatus(ctx, target, agent.WorkspaceID, agent.AgentName)
 	}
 	identity := "session-status/" + agent.WorkspaceID + "/" + agent.AgentName
 	_, release, err := lockGatewayResource(ctx, s.db.control, identity, false)
@@ -919,7 +904,7 @@ func replaceOpenCodeRequest(r *http.Request, body any) error {
 }
 
 // attributeOpenCodePrompt keeps actor and queue identity server-owned.
-func attributeOpenCodePrompt(r *http.Request, route *opencodeRouteMatch, auth requestAuth) error {
+func attributeOpenCodePrompt(r *http.Request, route *native.Match, auth requestAuth) error {
 	if r.Method != http.MethodPost || auth.actorID == "" {
 		return nil
 	}
@@ -966,15 +951,15 @@ func attributeMessage(metadata *map[string]any, auth requestAuth) *map[string]an
 	if metadata != nil {
 		out = maps.Clone(*metadata)
 	}
-	delete(out, opencodeInputMetadataKey)
-	delete(out, unprocessedStepsKey)
+	delete(out, agentexec.InputKey)
+	delete(out, agentexec.UnprocessedStepsKey)
 	delete(out, inputworkflow.RunMetadataKey)
-	out[opencodeActorMetadataKey] = requestMessageActor(auth)
+	out[agentexec.ActorKey] = requestMessageActor(auth)
 	return &out
 }
 
 // openCodeModifyResponse persists native mutations without changing their wire contracts.
-func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRouteMatch, upstream *nativeEndpoint, auth requestAuth, workspaceID, agentName string) func(*http.Response) error {
+func (s *Service) openCodeModifyResponse(ctx context.Context, route *native.Match, upstream *nativeEndpoint, auth requestAuth, workspaceID, agentName string) func(*http.Response) error {
 	return func(resp *http.Response) error {
 		stripOpenCodeCORSHeaders(resp)
 		if resp.StatusCode == http.StatusSwitchingProtocols {
@@ -1137,7 +1122,7 @@ func openCodeInput(routeID string) bool {
 	return false
 }
 
-func (s *Service) recordOpenCodePrompt(ctx context.Context, route *opencodeRouteMatch, auth requestAuth, workspaceID, agentName string) error {
+func (s *Service) recordOpenCodePrompt(ctx context.Context, route *native.Match, auth requestAuth, workspaceID, agentName string) error {
 	if route.Method != http.MethodPost || auth.actorType == requestActorSystem || !openCodeInput(route.ID) {
 		return nil
 	}
@@ -1383,10 +1368,6 @@ func stripOpenCodeCORSHeaders(resp *http.Response) {
 	resp.Header.Del("Access-Control-Allow-Origin")
 	resp.Header.Del("Access-Control-Expose-Headers")
 	resp.Header.Del("Access-Control-Max-Age")
-}
-
-func matchOpenCodeRoute(method, path string) (*opencodeRouteMatch, bool) {
-	return native.Resolve(method, path)
 }
 
 // openCodeCredential is the cached OpenCode password of one Agent.

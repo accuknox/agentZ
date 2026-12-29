@@ -63,8 +63,10 @@ func (e *nativeEndpoint) client(agent string) (*gatewayapi.ClientWithResponses, 
 	return gatewayapi.NewClientWithResponses("http://opencode", gatewayapi.WithHTTPClient(e), gatewayapi.WithRequestEditorFn(strip))
 }
 
+// Do lets the endpoint serve as the generated client's HTTP client.
 func (e *nativeEndpoint) Do(req *http.Request) (*http.Response, error) { return e.RoundTrip(req) }
 
+// RoundTrip opens one interactive exchange with the agent.
 func (e *nativeEndpoint) RoundTrip(req *http.Request) (*http.Response, error) {
 	open := &pb.InteractiveOpen{Agent: e.ref}
 	if strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
@@ -73,9 +75,10 @@ func (e *nativeEndpoint) RoundTrip(req *http.Request) (*http.Response, error) {
 			Version: req.Header.Get("Sec-WebSocket-Version"),
 		}
 	}
-	if e.browser != nil {
+	switch {
+	case e.browser != nil:
 		open.Service = &pb.InteractiveOpen_Browser{Browser: e.browser}
-	} else {
+	default:
 		m, _ := native.Resolve(req.Method, req.URL.Path)
 		if m == nil {
 			return nil, native.ErrArgument
@@ -84,17 +87,16 @@ func (e *nativeEndpoint) RoundTrip(req *http.Request) (*http.Response, error) {
 		call.ExternalClient = e.external
 		open.Service = &pb.InteractiveOpen_Native{Native: call}
 	}
-	var resp *http.Response
-	var err error
+	roundTrip := e.hosted
 	if e.ref.GetScope().GetInstallationId() != "" {
-		resp, err = e.s.remoteInteractive(req, open)
-	} else {
-		resp, err = e.hosted(req, open)
+		roundTrip = e.remote
 	}
+	resp, err := roundTrip(req, open)
 	if err != nil {
 		auth, _ := requestAuthState(req.Context())
 		if req.Context().Err() != nil && auth.authority != nil && auth.authority.ctx.Err() != nil {
-			return nil, apiutil.NewError(503, "authorization_unavailable", "Permissions changed while connecting. Try again.", err)
+			const message = "Permissions changed while connecting. Try again."
+			return nil, apiutil.NewError(http.StatusServiceUnavailable, "authorization_unavailable", message, err)
 		}
 		return nil, err
 	}
@@ -108,13 +110,14 @@ func (e *nativeEndpoint) hosted(in *http.Request, open *pb.InteractiveOpen) (*ht
 		return nil, interactiveError(err)
 	}
 	var transport http.RoundTripper
-	if e.browser != nil {
+	switch {
+	case e.browser != nil:
 		err = runtime.AuthorizeBrowser(in.Context(), e.s.kube.client, e.localBrowser, req, e.s.cfg.BrowserTargetOverride)
 		if err != nil {
 			return nil, interactiveError(err)
 		}
 		transport = e.s.agents.http.Transport
-	} else {
+	default:
 		req.URL.Scheme, req.URL.Host, req.Host = e.Scheme, e.Host, e.Host
 		if e.User != nil {
 			password, _ := e.User.Password()
@@ -148,24 +151,26 @@ func interactiveError(err error) *apiutil.APIError {
 	}
 	switch status.Code(err) {
 	case codes.PermissionDenied:
-		return apiutil.NewError(403, "native_operation_unavailable", status.Convert(err).Message(), err)
+		return apiutil.NewError(http.StatusForbidden, "native_operation_unavailable", status.Convert(err).Message(), err)
 	case codes.InvalidArgument:
 		return apiutil.BadRequest("Invalid interactive request", err)
 	case codes.NotFound:
 		return apiutil.NotFound("The agent was deleted or replaced", err)
 	case codes.FailedPrecondition:
 		if status.Convert(err).Message() == runtime.BrowserDisabled {
-			return apiutil.NewError(409, "browser_disabled", status.Convert(err).Message(), err)
+			return apiutil.NewError(http.StatusConflict, "browser_disabled", status.Convert(err).Message(), err)
 		}
 		return agentNotReadyError()
 	case codes.Unauthenticated:
-		return apiutil.NewError(502, apiutil.AgentUnreachableCode, "Agent refused the gateway's credential. Retry shortly", err)
+		const message = "Agent refused the gateway's credential. Retry shortly"
+		return apiutil.NewError(http.StatusBadGateway, apiutil.AgentUnreachableCode, message, err)
 	}
-	return apiutil.NewError(503, "agent_unavailable", "The agent is unavailable. Check the connection and try again.", err)
+	const message = "The agent is unavailable. Check the connection and try again."
+	return apiutil.NewError(http.StatusServiceUnavailable, "agent_unavailable", message, err)
 }
 
-func (s *Service) remoteInteractive(req *http.Request, open *pb.InteractiveOpen) (*http.Response, error) {
-	conn, err := s.clusterConn(open.Agent.Scope.InstallationId)
+func (e *nativeEndpoint) remote(req *http.Request, open *pb.InteractiveOpen) (*http.Response, error) {
+	conn, err := e.s.clusterConn(open.Agent.Scope.InstallationId)
 	if err != nil {
 		return nil, interactiveError(err)
 	}
@@ -205,7 +210,10 @@ func newInteractiveWriter(ctx context.Context, w http.ResponseWriter) (writer in
 	}
 }
 
+// Unwrap exposes the writer to http.ResponseController.
 func (w interactiveWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// Write fails once the exchange ends.
 func (w interactiveWriter) Write(p []byte) (int, error) {
 	rc := http.NewResponseController(w.ResponseWriter)
 	_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
@@ -217,6 +225,7 @@ func (w interactiveWriter) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
+// FlushError flushes under the same deadline as Write.
 func (w interactiveWriter) FlushError() error {
 	rc := http.NewResponseController(w.ResponseWriter)
 	_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
@@ -227,6 +236,7 @@ func (w interactiveWriter) FlushError() error {
 	return rc.Flush()
 }
 
+// Hijack closes the connection when the exchange ends.
 func (w interactiveWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err != nil {
@@ -238,6 +248,7 @@ func (w interactiveWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 type interactiveConn struct{ net.Conn }
 
+// Write bounds each write to a hijacked connection.
 func (c interactiveConn) Write(p []byte) (int, error) {
 	if err := c.SetWriteDeadline(time.Now().Add(30 * time.Second)); err != nil {
 		return 0, err
@@ -252,6 +263,7 @@ type interactiveUpload struct {
 	rc *http.ResponseController
 }
 
+// Read bounds each read of the request body.
 func (u interactiveUpload) Read(p []byte) (int, error) {
 	_ = u.rc.SetReadDeadline(time.Now().Add(30 * time.Second))
 	defer u.rc.SetReadDeadline(time.Time{})

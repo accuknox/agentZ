@@ -53,7 +53,7 @@ func TestRenewalFollowsTheSandbox(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := &resolver{kv: kv, http: client, allowed: allowed, private: allowed.Destinations}
+			r := &resolver{kv: kv, http: client, allowed: allowed}
 			secret := &agentzv1alpha1.Secret{}
 			secret.Name, secret.Namespace = "secret-1", "ws-1"
 			secret.Spec = agentzv1alpha1.SecretSpec{
@@ -82,7 +82,8 @@ func TestRenewalFollowsTheSandbox(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := kv.Put(t.Context(), secretstore.SecretPath(secret, "revision-1"), data, baoapi.WithCheckAndSet(cas)); err != nil {
+				_, err = kv.Put(t.Context(), secretstore.SecretPath(secret, "revision-1"), data, baoapi.WithCheckAndSet(cas))
+				if err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -97,7 +98,8 @@ func TestRenewalFollowsTheSandbox(t *testing.T) {
 			save(1)
 			late := r.secretRuntimeStatus(t.Context(), secret)
 			if test.renews {
-				if late.state != agentzv1alpha1.SecretStateReady || provider.Requests("refresh_token") != 1 {
+				renewed := late.state == agentzv1alpha1.SecretStateReady
+				if !renewed || provider.Requests("refresh_token") != 1 {
 					t.Errorf("status = %+v after %d requests", late, provider.Requests("refresh_token"))
 				}
 				return
@@ -105,7 +107,8 @@ func TestRenewalFollowsTheSandbox(t *testing.T) {
 			blocked := late.reason == agentzv1alpha1.SecretReasonTokenHostNotAllowed && strings.Contains(
 				late.message, "Add it to the sandbox's allowed hosts",
 			)
-			if late.state != agentzv1alpha1.SecretStateDegraded || !blocked || provider.Requests("refresh_token") != 0 {
+			degraded := late.state == agentzv1alpha1.SecretStateDegraded && blocked
+			if !degraded || provider.Requests("refresh_token") != 0 {
 				t.Errorf("status = %+v after %d requests", late, provider.Requests("refresh_token"))
 			}
 			// Nothing was spent, so allowing the host is enough to recover.
@@ -114,7 +117,8 @@ func TestRenewalFollowsTheSandbox(t *testing.T) {
 				t.Fatal(err)
 			}
 			again := r.secretRuntimeStatus(t.Context(), secret)
-			if again.state != agentzv1alpha1.SecretStateReady || again.reason != agentzv1alpha1.SecretReasonReady {
+			recovered := again.state == agentzv1alpha1.SecretStateReady && again.reason == agentzv1alpha1.SecretReasonReady
+			if !recovered {
 				t.Errorf("status after allowing the host = %+v", again)
 			}
 		})

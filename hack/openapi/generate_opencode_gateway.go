@@ -220,9 +220,23 @@ var baseOperationCapabilities = map[string][]string{
 		"listInferencePools",
 		"watchInferencePools",
 	},
-	"inference_provider.create": {"createInferenceProvider", "startInferenceProviderAuthorization", "prepareInferenceProviderCredential", "getInferenceProviderCredential", "submitInferenceProviderCredential", "cancelInferenceProviderCredential"},
+	"inference_provider.create": {
+		"createInferenceProvider",
+		"startInferenceProviderAuthorization",
+		"prepareInferenceProviderCredential",
+		"getInferenceProviderCredential",
+		"submitInferenceProviderCredential",
+		"cancelInferenceProviderCredential",
+	},
 	"inference_provider.delete": {"deleteInferenceProvider"},
-	"inference_provider.modify": {"updateInferenceProvider", "startInferenceProviderReauthorization", "prepareInferenceProviderReplacement", "getInferenceProviderReplacement", "submitInferenceProviderReplacement", "cancelInferenceProviderReplacement"},
+	"inference_provider.modify": {
+		"updateInferenceProvider",
+		"startInferenceProviderReauthorization",
+		"prepareInferenceProviderReplacement",
+		"getInferenceProviderReplacement",
+		"submitInferenceProviderReplacement",
+		"cancelInferenceProviderReplacement",
+	},
 	"inference_provider.read": {
 		"getInferenceProvider",
 		"getInferenceProviderUsage",
@@ -342,26 +356,35 @@ var baseOperationCapabilities = map[string][]string{
 //go:embed operations.yaml
 var operationContracts []byte
 
-func checkCoverage(doc map[string]any) error {
+var operationClasses = []string{
+	"cp", "index", "detail", "coordinate", "control", "seal", "local", "return", "excluded",
+	"bytes", "live", "automation", "diagnostics", "nativeSecrets", "nativeNetwork", "nativeSpace", "tickets", "rpc",
+}
+
+// loadClasses maps each reviewed operation ID to its class in operations.yaml.
+func loadClasses() (map[string]string, error) {
 	var groups map[string][]string
 	if err := yaml.UnmarshalStrict(operationContracts, &groups); err != nil {
-		return err
+		return nil, err
 	}
-	remaining := make(map[string]string)
+	classes := make(map[string]string)
 	for group, ids := range groups {
-		switch group {
-		case "cp", "index", "detail", "coordinate", "control", "seal", "local", "return", "excluded",
-			"bytes", "live", "automation", "diagnostics", "nativeSecrets", "nativeNetwork", "nativeSpace", "tickets", "rpc":
-		default:
-			return fmt.Errorf("unknown operation classification %q", group)
+		if !slices.Contains(operationClasses, group) {
+			return nil, fmt.Errorf("unknown operation classification %q", group)
 		}
 		for _, id := range ids {
-			if remaining[id] != "" {
-				return fmt.Errorf("invalid or duplicate classification for %q", id)
+			if classes[id] != "" {
+				return nil, fmt.Errorf("invalid or duplicate classification for %q", id)
 			}
-			remaining[id] = group
+			classes[id] = group
 		}
 	}
+	return classes, nil
+}
+
+// checkCoverage requires every gateway operation to be classified exactly once.
+func checkCoverage(doc map[string]any, classes map[string]string) error {
+	remaining := maps.Clone(classes)
 	for path, raw := range doc["paths"].(map[string]any) {
 		item := raw.(map[string]any)
 		for _, method := range pathMethods(item) {
@@ -430,14 +453,18 @@ func run() error {
 	}
 	rewriteRefs(base, externalRefs)
 	mergeSpec(base, rewritten)
-	if err := checkCoverage(base); err != nil {
+	classes, err := loadClasses()
+	if err != nil {
+		return err
+	}
+	if err := checkCoverage(base, classes); err != nil {
 		return err
 	}
 
 	if err := writeYAML(outputSpecPath, base); err != nil {
 		return err
 	}
-	return writeRoutesGo(routesPath, routes)
+	return writeRoutesGo(routesPath, routes, classes)
 }
 
 func readYAML(path string) (map[string]any, error) {
@@ -540,31 +567,31 @@ func rewriteOpenCode(doc map[string]any) (map[string]any, []routeSpec, error) {
 			params, _ := op["parameters"].([]any)
 			for _, raw := range params {
 				p := raw.(map[string]any)
-				if p["in"] == "query" {
-					name := p["name"].(string)
-					if name == "location" {
-						name = "location[directory]"
-					}
-					query = append(query, name)
+				if p["in"] != "query" {
+					continue
 				}
+				name := p["name"].(string)
+				if name == "location" {
+					name = "location[directory]"
+				}
+				query = append(query, name)
 			}
 			var media string
 			if body, ok := op["requestBody"].(map[string]any); ok {
-				content := body["content"].(map[string]any)
-				if len(content) != 1 {
+				types := slices.Collect(maps.Keys(body["content"].(map[string]any)))
+				if len(types) != 1 {
 					return nil, nil, fmt.Errorf("review native content types for %s", operationID)
 				}
-				for media = range content {
-				}
+				media = types[0]
 			}
 			routes = append(routes, routeSpec{
-				Query:     query,
-				Body:      media,
-				Websocket: op["x-websocket"] == true,
 				Method:    strings.ToUpper(method),
 				Path:      gatewayPath,
 				Operation: operation,
 				ID:        operationID,
+				Query:     query,
+				Body:      media,
+				Websocket: op["x-websocket"] == true,
 			})
 		}
 	}
@@ -1221,30 +1248,20 @@ func writeYAML(path string, doc map[string]any) error {
 	return os.WriteFile(path, raw, 0o644)
 }
 
-func writeRoutesGo(path string, routes []routeSpec) error {
+func writeRoutesGo(path string, routes []routeSpec, classes map[string]string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
 
 	var buf bytes.Buffer
-	var groups map[string][]string
-	if err := yaml.UnmarshalStrict(operationContracts, &groups); err != nil {
-		return err
-	}
-	classes := make(map[string]string)
-	for class, ids := range groups {
-		for _, id := range ids {
-			classes[id] = class
-		}
-	}
 	buf.WriteString("package native\n\n")
 	buf.WriteString("// Code generated by hack/openapi. DO NOT EDIT.\n")
 	buf.WriteString("var Routes = []Route{\n")
 	for _, route := range routes {
-		fmt.Fprintf(
-			&buf, "\t{Method: %q, Path: %q, Operation: %q, ID: %q, Class: %q", route.Method, route.Path,
-			route.Operation, route.ID, classes[route.ID],
-		)
+		fmt.Fprintf(&buf, "\t{Method: %q, Path: %q, Operation: %q, ID: %q", route.Method, route.Path, route.Operation, route.ID)
+		if classes[route.ID] == "nativeSecrets" {
+			buf.WriteString(", Secret: true")
+		}
 		if len(route.Query) != 0 {
 			fmt.Fprintf(&buf, ", Query: %#v", route.Query)
 		}

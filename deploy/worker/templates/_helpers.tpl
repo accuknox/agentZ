@@ -3,13 +3,9 @@
 {{- end -}}
 
 {{- define "worker.preflightLabels" -}}
-helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
+{{ include "worker.labels" . }}
 app.kubernetes.io/name: preflight
-app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/part-of: agentz
 app.kubernetes.io/component: preflight
-app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
-app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{- define "worker.image" -}}

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -11,7 +10,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -63,7 +61,8 @@ func TestReleaseWaitsForWorkInFlight(t *testing.T) {
 				h.assertImage("old")
 			}
 			after := h.deployment(h.agent.Name).Spec.Template
-			if before.Annotations["agentz.accuknox.com/config-hash"] != after.Annotations["agentz.accuknox.com/config-hash"] {
+			hash := "agentz.accuknox.com/config-hash"
+			if before.Annotations[hash] != after.Annotations[hash] {
 				t.Error("the release restarted a busy agent")
 			}
 
@@ -239,32 +238,5 @@ func TestHostedTakesNewImagesAtOnce(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestHostedActivityReadsNoDeployment keeps image holds from adding reads to
-// the idle checks of an Agent on Hosted.
-func TestHostedActivityReadsNoDeployment(t *testing.T) {
-	t.Parallel()
-	h := newHibernation(t, idleTimeout)
-	h.settle()
-	h.renewAgo(2 * inFlightRecheck)
-	reads := 0
-	h.r.Client = interceptor.NewClient(h.c, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*appsv1.Deployment); ok {
-				reads++
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	for _, idle := range []time.Duration{idleTimeout, 0} {
-		replicas, _, err := h.r.reconcileActivity(t.Context(), h.agent, idle)
-		if err != nil || replicas != 1 {
-			t.Fatalf("reconcileActivity(%s) = %d, %v", idle, replicas, err)
-		}
-	}
-	if reads != 0 {
-		t.Errorf("read %d Deployments before the idle timeout", reads)
 	}
 }

@@ -25,7 +25,9 @@ import (
 )
 
 var (
-	ErrClosed  = errors.New("turn is closed by Stop")
+	// ErrClosed rejects work for a turn that Stop already closed.
+	ErrClosed = errors.New("turn is closed by Stop")
+	// ErrBacklog rejects a step batch while too many earlier ones are unfinished.
 	ErrBacklog = errors.New("conversation has too many unfinished step batches")
 )
 
@@ -96,9 +98,14 @@ func (l Local) Register(ctx context.Context, target Target, dispatch int64, work
 			return ErrClosed
 		}
 		if !known {
-			settled, err = l.settledBatches(ctx, target.Namespace, record.Batches)
-			if err != nil {
-				return err
+			for _, b := range record.Batches {
+				_, done, err := l.batch(ctx, target.Namespace, b)
+				if err != nil {
+					return err
+				}
+				if done {
+					settled = append(settled, b)
+				}
 			}
 			known = true
 		}
@@ -119,20 +126,6 @@ func (l Local) Register(ctx context.Context, target Target, dispatch int64, work
 	})
 }
 
-func (l Local) settledBatches(ctx context.Context, namespace string, batches []batch) ([]batch, error) {
-	var settled []batch
-	for _, b := range batches {
-		_, done, err := l.batch(ctx, namespace, b)
-		if err != nil {
-			return nil, err
-		}
-		if done {
-			settled = append(settled, b)
-		}
-	}
-	return settled, nil
-}
-
 // batch reads a registered Workflow and whether it has settled. The Workflow
 // is nil once it is gone, but its pods can outlive it.
 func (l Local) batch(ctx context.Context, namespace string, b batch) (*wfv1.Workflow, bool, error) {
@@ -145,10 +138,8 @@ func (l Local) batch(ctx context.Context, namespace string, b batch) (*wfv1.Work
 		return wf, steps.Settled(wf), nil
 	}
 	var pods corev1.PodList
-	err = l.Resources.List(
-		ctx, &pods, ctrlclient.InNamespace(namespace),
-		ctrlclient.MatchingLabels{agentzv1alpha1.ArgoWorkflowLabel: b.Name},
-	)
+	owned := ctrlclient.MatchingLabels{agentzv1alpha1.ArgoWorkflowLabel: b.Name}
+	err = l.Resources.List(ctx, &pods, ctrlclient.InNamespace(namespace), owned)
 	return nil, len(pods.Items) == 0, err
 }
 
@@ -220,7 +211,7 @@ func (l Local) closeTurn(ctx context.Context, target Target, through int64) ([]b
 	leases := l.Leases.Leases(target.Namespace)
 	fresh := turnLease(target)
 	var batches []batch
-	err := retry.OnError(retry.DefaultBackoff, func(err error) bool { return apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) }, func() error {
+	err := retry.OnError(retry.DefaultBackoff, raced, func() error {
 		lease, err := leases.Get(ctx, fresh.Name, metav1.GetOptions{})
 		create := apierrors.IsNotFound(err)
 		if err != nil && !create {
@@ -284,33 +275,35 @@ func Interrupt(ctx context.Context, client gatewayapi.ClientWithResponsesInterfa
 		if err != nil {
 			return interrupted, false, fmt.Errorf("cancel background job %s: %w", job.Id, err)
 		}
-		if canceled.StatusCode() >= http.StatusBadRequest && canceled.StatusCode() != http.StatusNotFound {
-			return interrupted, false, fmt.Errorf("cancel background job %s returned status %d", job.Id, canceled.StatusCode())
+		status := canceled.StatusCode()
+		if status >= http.StatusBadRequest && status != http.StatusNotFound {
+			return interrupted, false, fmt.Errorf("cancel background job %s returned status %d", job.Id, status)
 		}
 	}
 	settled, err = workflow.SessionSettled(ctx, client, agent, session)
 	return interrupted, settled, err
 }
 
-// Disposition returns the durable closure and latest dispatch for this
-// incarnation. Local cancellation and gateway repair read the same record.
-func (l Local) Disposition(ctx context.Context, target Target) (through, dispatch int64, pending bool, err error) {
+// Disposition returns the durable closure for this incarnation and whether
+// its latest dispatch is pending. Local cancellation and gateway repair read
+// the same record.
+func (l Local) Disposition(ctx context.Context, target Target) (through int64, pending bool, err error) {
 	lease, err := l.Leases.Leases(target.Namespace).Get(ctx, turnLease(target).Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return 0, 0, false, nil
+		return 0, false, nil
 	}
 	if err != nil {
-		return 0, 0, false, err
+		return 0, false, err
 	}
 	current, err := readTurn(lease)
 	if err != nil {
-		return 0, 0, false, err
+		return 0, false, err
 	}
 	if current.DispatchID != 0 && current.Target != target {
-		return 0, 0, false, ErrConflict
+		return 0, false, ErrConflict
 	}
 	closed, err := readClosure(lease)
-	return closed.Through, current.DispatchID, current.DispatchID != 0 && current.pending(), err
+	return closed.Through, current.DispatchID != 0 && current.pending(), err
 }
 
 // InterruptClosed never interrupts a later turn on a delayed Stop.
@@ -333,7 +326,8 @@ func (l Local) InterruptClosed(ctx context.Context, target Target, through int64
 	if err != nil {
 		return false, false, err
 	}
-	if through <= 0 || closed.Through != through || current.DispatchID > through || current.DispatchID != 0 && current.Target != target {
+	foreign := current.DispatchID != 0 && current.Target != target
+	if through <= 0 || closed.Through != through || current.DispatchID > through || foreign {
 		return false, false, ErrConflict
 	}
 	if closed.InterruptUntil > time.Now().UnixMilli() {
@@ -394,7 +388,8 @@ func visitChildren(ctx context.Context, native gatewayapi.ClientWithResponsesInt
 				return errors.New("cannot read conversation descendants")
 			}
 			for _, child := range page.JSON200.Data {
-				if child.Id == "" || child.ParentID == nil || *child.ParentID != parent || seen[child.Id] {
+				direct := child.ParentID != nil && *child.ParentID == parent
+				if child.Id == "" || !direct || seen[child.Id] {
 					return ErrConflict
 				}
 				seen[child.Id] = true
@@ -444,7 +439,8 @@ func DeleteSession(ctx context.Context, native gatewayapi.ClientWithResponsesInt
 		if err != nil {
 			return err
 		}
-		if deleted.StatusCode() != http.StatusNoContent && deleted.StatusCode() != http.StatusNotFound {
+		status := deleted.StatusCode()
+		if status != http.StatusNoContent && status != http.StatusNotFound {
 			return fmt.Errorf("delete conversation: %s", deleted.Status())
 		}
 	}

@@ -4,10 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"time"
-
-	"github.com/accuknox/agentz/internal/runtime"
-	"github.com/accuknox/agentz/internal/runtime/configuration"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -15,10 +11,9 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
-
-const poolUpdatedAtAnnotation = runtime.InferenceUpdatedAt
 
 // ListInferencePools handles GET /api/inference/pool.
 func (s *Service) ListInferencePools(w http.ResponseWriter, r *http.Request, params gatewayapi.ListInferencePoolsParams) {
@@ -82,12 +77,12 @@ func (s *Service) CreateInferencePool(w http.ResponseWriter, r *http.Request, pa
 		return
 	}
 	name := inferenceName("ipl-", params.IdempotencyKey)
-	a, e := s.inferenceAccess(r.Context(), params.XAgentZWorkspaceID, "", authorization.OperationCreateInferencePool)
-	if e != nil {
-		s.rejectResource(w, r, a, name, e)
+	access, apiErr := s.inferenceAccess(r.Context(), params.XAgentZWorkspaceID, "", authorization.OperationCreateInferencePool)
+	if apiErr != nil {
+		s.rejectResource(w, r, access, name, apiErr)
 		return
 	}
-	s.savePool(w, r, a, name, params.IdempotencyKey, "", req)
+	s.savePool(w, r, access, name, params.IdempotencyKey, "", req)
 }
 
 // GetInferencePool handles GET /api/inference/pool/{poolName}.
@@ -113,8 +108,8 @@ func (s *Service) UpdateInferencePool(w http.ResponseWriter, r *http.Request, po
 		return
 	}
 	var req gatewayapi.UpdateInferencePoolRequest
-	if e := apiutil.DecodeJSONBody(r, &req, false); e != nil {
-		apiutil.WriteError(w, r, e)
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	if req.ResourceVersion == "" {
@@ -207,15 +202,6 @@ func poolToAPI(pool *agentzv1alpha1.InferencePool, usage int, access resourceAcc
 			Model:    member.Model,
 		})
 	}
-	conditions := make([]gatewayapi.InferenceProviderCondition, 0, len(pool.Status.Conditions))
-	for _, condition := range pool.Status.Conditions {
-		conditions = append(conditions, gatewayapi.InferenceProviderCondition{
-			Type:    condition.Type,
-			Status:  gatewayapi.InferenceProviderConditionStatus(condition.Status),
-			Reason:  condition.Reason,
-			Message: condition.Message,
-		})
-	}
 	warnings := make([]gatewayapi.InferencePoolWarning, 0, len(pool.Status.Warnings))
 	for _, warning := range pool.Status.Warnings {
 		warnings = append(warnings, gatewayapi.InferencePoolWarning{
@@ -235,12 +221,6 @@ func poolToAPI(pool *agentzv1alpha1.InferencePool, usage int, access resourceAcc
 			Message:  member.Message,
 		})
 	}
-	updatedAt := pool.CreationTimestamp.Time
-	if raw := pool.Annotations[poolUpdatedAtAnnotation]; raw != "" {
-		if value, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-			updatedAt = value
-		}
-	}
 	out := gatewayapi.InferencePool{
 		Id:                pool.Name,
 		DisplayName:       pool.Spec.DisplayName,
@@ -248,12 +228,12 @@ func poolToAPI(pool *agentzv1alpha1.InferencePool, usage int, access resourceAcc
 		AutomaticFailover: pool.Spec.AutomaticFailover,
 		Members:           members,
 		State:             state,
-		Conditions:        conditions,
+		Conditions:        inferenceConditions(pool.Status.Conditions),
 		Warnings:          warnings,
 		MemberStatuses:    statuses,
 		UsageCount:        usage,
 		CreatedAt:         pool.CreationTimestamp.Time,
-		UpdatedAt:         updatedAt,
+		UpdatedAt:         inferenceUpdatedAt(pool),
 	}
 	creator := pool.Spec.CreatorUserID == access.userID &&
 		access.allows(authorization.OperationCreateInferencePool)
@@ -265,28 +245,11 @@ func poolToAPI(pool *agentzv1alpha1.InferencePool, usage int, access resourceAcc
 	}
 	if pool.Status.Contract != nil {
 		contract := pool.Status.Contract
-		input := make([]gatewayapi.InferenceModelModality, len(contract.Modalities.Input))
-		for i, modality := range contract.Modalities.Input {
-			input[i] = gatewayapi.InferenceModelModality(modality)
-		}
-		output := make([]gatewayapi.InferenceModelModality, len(contract.Modalities.Output))
-		for i, modality := range contract.Modalities.Output {
-			output[i] = gatewayapi.InferenceModelModality(modality)
-		}
 		out.Contract = &gatewayapi.InferencePoolContract{
-			Api: gatewayapi.InferenceModelAPI(contract.API),
-			Capabilities: gatewayapi.InferenceModelCapabilities{
-				Attachment:  contract.Capabilities.Attachment,
-				Reasoning:   contract.Capabilities.Reasoning,
-				Temperature: contract.Capabilities.Temperature,
-				ToolCall:    contract.Capabilities.ToolCall,
-			},
-			Modalities: gatewayapi.InferenceModelModalities{Input: input, Output: output},
-			Limits: gatewayapi.InferenceModelLimits{
-				Context: contract.Limits.Context,
-				Input:   contract.Limits.Input,
-				Output:  contract.Limits.Output,
-			},
+			Api:          gatewayapi.InferenceModelAPI(contract.API),
+			Capabilities: gatewayapi.InferenceModelCapabilities(contract.Capabilities),
+			Modalities:   modalitiesToAPI(contract.Modalities),
+			Limits:       gatewayapi.InferenceModelLimits(contract.Limits),
 		}
 	}
 	return out

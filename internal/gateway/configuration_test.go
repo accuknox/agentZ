@@ -46,7 +46,7 @@ func TestWorkerReferenceErrors(t *testing.T) {
 	agent := &api.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: ns, UID: "agent"},
 	}
-	cluster := newTestClusterWithInterceptors(t, testOrganizationID, id, interceptor.Funcs{
+	interceptors := interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
 			box := obj.(*api.Sandbox)
 			fields := skill.ValidateReferences(ctx, c, ns, box.Spec.Skills)
@@ -56,7 +56,8 @@ func TestWorkerReferenceErrors(t *testing.T) {
 			_, err := agentwebhook.NewValidator(c, resources.Tiers{}).ValidateUpdate(ctx, agent, obj.(*api.Agent))
 			return err
 		},
-	}, ws, namespace, agent)
+	}
+	cluster := newTestCluster(t, testOrganizationID, id, interceptors, ws, namespace, agent)
 	scope := resourceAccess{
 		organizationID: testOrganizationID,
 		workspaceID:    testWorkspaceID,
@@ -85,7 +86,8 @@ func TestWorkerReferenceErrors(t *testing.T) {
 			t.Fatal("write accepted with invalid references")
 		}
 		got := configurationError(err)
-		if got.Status != http.StatusBadRequest || got.Code != "invalid_request" || !slices.Equal(got.Fields, expected) {
+		invalid := got.Status == http.StatusBadRequest && got.Code == "invalid_request"
+		if !invalid || !slices.Equal(got.Fields, expected) {
 			t.Fatalf("got %d %s %v (%v), want 400 invalid_request %v", got.Status, got.Code, got.Fields, err, expected)
 		}
 	}

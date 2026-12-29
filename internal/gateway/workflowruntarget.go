@@ -48,9 +48,10 @@ const (
 )
 
 // placedAccess is the authority requireAgentBoundAccess confirmed for an agent on
-// a customer cluster.
-func (auth requestAuth) placedAccess() resourceAccess {
-	return resourceAccess{
+// a customer cluster. It reports false for an agent on Hosted.
+func placedAccess(ctx context.Context) (resourceAccess, bool) {
+	auth, _ := requestAuthState(ctx)
+	access := resourceAccess{
 		installationID: auth.installationID,
 		userID:         cmp.Or(auth.userID, auth.actorID),
 		organizationID: auth.organizationID,
@@ -59,6 +60,7 @@ func (auth requestAuth) placedAccess() resourceAccess {
 		owner:          metav1.OwnerReference{UID: auth.workspaceUID},
 		authorized:     true,
 	}
+	return access, auth.installationID != ""
 }
 
 // placedRunViews shares one incremental read of a workspace's runs among its
@@ -241,7 +243,8 @@ func runView(row gatewaydb.WorkflowRun, confirmed bool) (gatewayapi.WorkflowRunD
 		view.ObservedAt = &row.ObservedAt
 	}
 	// Token accounting ends by itself, which a stored report cannot show.
-	if view.CompletedAt != nil && time.Since(*view.CompletedAt) > agentzv1alpha1.WorkflowRunTokenWindow {
+	settled := view.CompletedAt != nil && time.Since(*view.CompletedAt) > agentzv1alpha1.WorkflowRunTokenWindow
+	if settled {
 		view.OrchestratorTokensPending = nil
 	}
 	switch {
@@ -251,9 +254,8 @@ func runView(row gatewaydb.WorkflowRun, confirmed bool) (gatewayapi.WorkflowRunD
 		view.StopRequested = new(gatewayapi.WorkflowRunDetailStopCancel)
 	}
 	if len(row.Delivery) > 0 {
-		view.DeliveryStatus = new(
-			cmp.Or(gatewayapi.WorkflowDeliveryStatus(row.DeliveryStatus.String), gatewayapi.WorkflowDeliveryStatusPending),
-		)
+		delivery := cmp.Or(gatewayapi.WorkflowDeliveryStatus(row.DeliveryStatus.String), gatewayapi.WorkflowDeliveryStatusPending)
+		view.DeliveryStatus = &delivery
 	}
 	return view, nil
 }
@@ -725,7 +727,8 @@ func (s *Service) applyRunStop(ctx context.Context, a resourceAccess, installati
 	}
 	item, err := client.CancelRun(ctx, &pb.CancelRunRequest{Run: ref, UserId: canceler, Message: message})
 	code := status.Code(err)
-	if err != nil && !link.Undelivered(err) && (code == codes.FailedPrecondition || code == codes.NotFound) {
+	refused := code == codes.FailedPrecondition || code == codes.NotFound
+	if err != nil && !link.Undelivered(err) && refused {
 		clearErr := s.db.queries.GatewayClearWorkflowRunCancel(ctx, gatewaydb.GatewayClearWorkflowRunCancelParams{
 			InstallationID: installation,
 			RunUid:         runUID,
@@ -789,61 +792,62 @@ func (s *Service) watchPlacedRun(a resourceAccess, agent, workflowName, name str
 		sent[key] = string(raw)
 		return true
 	}
-	return &stream{
-		update: func(ctx context.Context, out sseWriter) (time.Duration, error) {
-			run, apiErr := s.readPlacedRun(ctx, a, agent, workflowName, name, false)
-			if apiErr != nil && apiErr.Status == http.StatusNotFound {
-				return 0, io.EOF
-			}
+	update := func(ctx context.Context, out sseWriter) (time.Duration, error) {
+		run, apiErr := s.readPlacedRun(ctx, a, agent, workflowName, name, false)
+		if apiErr != nil && apiErr.Status == http.StatusNotFound {
+			return 0, io.EOF
+		}
+		if apiErr != nil {
+			return 0, apiErr
+		}
+		event := gatewayapi.WatchWorkflowRunEvent{
+			Batches: []gatewayapi.RunBatch{},
+			Steps:   []gatewayapi.RunStep{},
+		}
+		var current gatewayapi.GetStepsResponse
+		if run.view.ObservedAt == nil && !run.pruned {
+			current, apiErr = s.remoteSteps(ctx, agent, gatewayapi.StepScopeKindWorkflow, name, gatewayapi.GetStepsParams{})
 			if apiErr != nil {
-				return 0, apiErr
+				slog.InfoContext(ctx, "read run steps", "workspace", a.workspaceID, "run", name, "err", apiErr.Cause)
 			}
-			event := gatewayapi.WatchWorkflowRunEvent{
-				Batches: []gatewayapi.RunBatch{},
-				Steps:   []gatewayapi.RunStep{},
+		}
+		running := run.view.Status == gatewayapi.WorkflowRunStatusPending || run.view.Status == gatewayapi.WorkflowRunStatusRunning
+		live := running || apiErr != nil || run.view.StopRequested != nil || run.view.OrchestratorTokensPending != nil
+		if !live {
+			live = slices.ContainsFunc(current.Steps, func(step gatewayapi.RunStep) bool { return !steps.Finished(step.Status) })
+		}
+		var refresh time.Duration
+		switch {
+		case run.view.ObservedAt != nil:
+			refresh = runsRetry
+		case live:
+			refresh = stepRefresh
+		case ptr.Deref(run.view.DeliveryStatus, "") == gatewayapi.WorkflowDeliveryStatusPending:
+			refresh = runsRefresh
+		}
+		details := []gatewayapi.WorkflowRunDetail{run.view}
+		if err := s.resolveCanceledBy(ctx, details); err != nil {
+			return 0, err
+		}
+		if changed("run", details[0]) {
+			event.Run = &details[0]
+		}
+		for _, batch := range current.Batches {
+			if changed(batch.Id, batch) {
+				event.Batches = append(event.Batches, batch)
 			}
-			var current gatewayapi.GetStepsResponse
-			if run.view.ObservedAt == nil && !run.pruned {
-				current, apiErr = s.remoteSteps(ctx, agent, gatewayapi.StepScopeKindWorkflow, name, gatewayapi.GetStepsParams{})
-				if apiErr != nil {
-					slog.InfoContext(ctx, "read run steps", "workspace", a.workspaceID, "run", name, "err", apiErr.Cause)
-				}
+		}
+		for _, step := range current.Steps {
+			if changed(step.Id, step) {
+				event.Steps = append(event.Steps, step)
 			}
-			running := run.view.Status == gatewayapi.WorkflowRunStatusPending || run.view.Status == gatewayapi.WorkflowRunStatusRunning
-			live := running || apiErr != nil || run.view.StopRequested != nil || run.view.OrchestratorTokensPending != nil ||
-				slices.ContainsFunc(current.Steps, func(step gatewayapi.RunStep) bool { return !steps.Finished(step.Status) })
-			var refresh time.Duration
-			switch {
-			case run.view.ObservedAt != nil:
-				refresh = runsRetry
-			case live:
-				refresh = stepRefresh
-			case ptr.Deref(run.view.DeliveryStatus, "") == gatewayapi.WorkflowDeliveryStatusPending:
-				refresh = runsRefresh
-			}
-			details := []gatewayapi.WorkflowRunDetail{run.view}
-			if err := s.resolveCanceledBy(ctx, details); err != nil {
-				return 0, err
-			}
-			if changed("run", details[0]) {
-				event.Run = &details[0]
-			}
-			for _, batch := range current.Batches {
-				if changed(batch.Id, batch) {
-					event.Batches = append(event.Batches, batch)
-				}
-			}
-			for _, step := range current.Steps {
-				if changed(step.Id, step) {
-					event.Steps = append(event.Steps, step)
-				}
-			}
-			if event.Run == nil && len(event.Batches) == 0 && len(event.Steps) == 0 {
-				return refresh, nil
-			}
-			return refresh, out.send("", event)
-		},
+		}
+		if event.Run == nil && len(event.Batches) == 0 && len(event.Steps) == 0 {
+			return refresh, nil
+		}
+		return refresh, out.send("", event)
 	}
+	return &stream{update: update}
 }
 
 func (s *Service) watchPlacedRuns(a resourceAccess, agent, workflowName string, names []string) *stream {
@@ -856,55 +860,31 @@ func (s *Service) watchPlacedRuns(a resourceAccess, agent, workflowName string, 
 	if len(names) == 0 {
 		query.PageSize = 200
 	}
+	// A non-nil set sends nothing until there is a run to report.
 	sent := sentItems[gatewayapi.WorkflowRunDetail]{}
-	return &stream{
-		update: func(ctx context.Context, out sseWriter) (time.Duration, error) {
-			rows, confirmed, err := s.placedRunList(ctx, a, query)
-			if err != nil {
-				return 0, err
-			}
-			views := make([]gatewayapi.WorkflowRunDetail, len(rows))
-			live := make(map[string]bool, len(rows))
-			for i, row := range rows {
-				view, err := runView(row, confirmed)
-				if err != nil {
-					return 0, err
-				}
-				views[i] = view
-				live[view.Name] = true
-			}
-			var gone []string
-			for name := range sent {
-				if !live[name] {
-					gone = append(gone, name)
-				}
-			}
-			var deleted []gatewayapi.WorkflowRunDetail
-			for _, name := range gone {
-				item, _ := sent.forget(name)
-				deleted = append(deleted, item)
-			}
-			if len(deleted) > 0 {
-				err := out.send("DELETE", gatewayapi.WatchWorkflowRunsEvent{WorkflowRuns: deleted})
-				if err != nil {
-					return 0, err
-				}
-			}
-			if err := s.resolveCanceledBy(ctx, views); err != nil {
-				return 0, err
-			}
-			changed, err := sent.changed(views, func(item gatewayapi.WorkflowRunDetail) string { return item.Name })
-			if err != nil {
-				return 0, err
-			}
-			refresh := runsRefresh
-			if !confirmed {
-				refresh = runsRetry
-			}
-			if len(changed) == 0 {
-				return refresh, nil
-			}
-			return refresh, out.send("", gatewayapi.WatchWorkflowRunsEvent{WorkflowRuns: changed})
-		},
+	key := func(item gatewayapi.WorkflowRunDetail) string { return item.Name }
+	event := func(runs []gatewayapi.WorkflowRunDetail) any {
+		return gatewayapi.WatchWorkflowRunsEvent{WorkflowRuns: runs}
 	}
+	update := func(ctx context.Context, out sseWriter) (time.Duration, error) {
+		rows, confirmed, err := s.placedRunList(ctx, a, query)
+		if err != nil {
+			return 0, err
+		}
+		views := make([]gatewayapi.WorkflowRunDetail, len(rows))
+		for i, row := range rows {
+			if views[i], err = runView(row, confirmed); err != nil {
+				return 0, err
+			}
+		}
+		if err := s.resolveCanceledBy(ctx, views); err != nil {
+			return 0, err
+		}
+		refresh := runsRefresh
+		if !confirmed {
+			refresh = runsRetry
+		}
+		return refresh, sent.sendChanges(out, views, key, event)
+	}
+	return &stream{update: update}
 }

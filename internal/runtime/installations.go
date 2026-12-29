@@ -33,7 +33,8 @@ type installations struct {
 // the administrator uninstalls the release.
 func (s *installations) Retire(ctx context.Context, req *pb.InstallationRetirement) (*pb.InstallationRetired, error) {
 	ref := req.GetOwner()
-	if ref.GetInstallationId() == "" || ref.GetWorkspaceId() != "" || ref.GetUid() != "" || req.GetActorId() == "" {
+	organization := ref.GetInstallationId() != "" && ref.GetWorkspaceId() == "" && ref.GetUid() == ""
+	if !organization || req.GetActorId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "removal needs an installation and an actor")
 	}
 	tenant, err := workerTenant(ctx, s.reader, ref)

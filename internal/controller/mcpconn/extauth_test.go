@@ -26,6 +26,7 @@ import (
 
 	"github.com/accuknox/agentz/internal/authorization"
 	sandboxcontroller "github.com/accuknox/agentz/internal/controller/sandbox"
+	"github.com/accuknox/agentz/internal/custody"
 	"github.com/accuknox/agentz/internal/custody/custodytest"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
@@ -648,7 +649,7 @@ func TestReplacedCredentialOutlivesDiscovery(t *testing.T) {
 			if !strings.Contains(bao.Dump(), current) {
 				t.Fatal("the credential in use was removed")
 			}
-			if left := len(mcp.SupersededRevisions(conn)); (left == 0) != tc.retired {
+			if left := len(custody.Superseded(conn)); (left == 0) != tc.retired {
 				t.Fatalf("%d superseded revisions recorded, want retired %v", left, tc.retired)
 			}
 		})

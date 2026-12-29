@@ -86,7 +86,8 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 
 	list := func(params gatewayapi.ListWorkflowRunsParams) []gatewayapi.WorkflowRunSummary {
 		t.Helper()
-		runs, _, err := ListRuns(t.Context(), k8s, "tenant", "agent", "triage", params, 50, 0, func(d *agentzv1alpha1.WorkflowDelivery) bool { return d == nil })
+		undelivered := func(d *agentzv1alpha1.WorkflowDelivery) bool { return d == nil }
+		runs, _, err := ListRuns(t.Context(), k8s, "tenant", "agent", "triage", params, 50, 0, undelivered)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -403,7 +404,8 @@ func TestRetriedScheduledRunReturnsFirstRun(t *testing.T) {
 	if !errors.Is(err, lost) {
 		t.Fatalf("start = %v, want the lost reply", err)
 	}
-	if err := k8s.Get(ctx, types.NamespacedName{Namespace: "tenant", Name: "nightly"}, schedule); err != nil {
+	key := types.NamespacedName{Namespace: "tenant", Name: "nightly"}
+	if err := k8s.Get(ctx, key, schedule); err != nil {
 		t.Fatal(err)
 	}
 	schedule.Spec.TimeoutSeconds = 90
@@ -414,7 +416,8 @@ func TestRetriedScheduledRunReturnsFirstRun(t *testing.T) {
 	if got := runs(); len(got) != 1 || got[0].Name != first || got[0].Spec.TimeoutSeconds != 60 {
 		t.Fatalf("runs after a retry = %+v, want only %s with its first settings", got, first)
 	}
-	if _, err := CreateScheduledRun(ctx, k8s, "tenant", "agent", "other", "nightly", "agent\ncall-1"); !errors.Is(err, ErrWorkflowRunScopeMismatch) {
+	_, err = CreateScheduledRun(ctx, k8s, "tenant", "agent", "other", "nightly", "agent\ncall-1")
+	if !errors.Is(err, ErrWorkflowRunScopeMismatch) {
 		t.Fatalf("key reused for another workflow = %v", err)
 	}
 	a, b, c := start("agent\ncall-2"), start(""), start("")

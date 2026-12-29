@@ -184,7 +184,8 @@ func TestClusterAvailability(t *testing.T) {
 			cluster := usable()
 			tc.change(&cluster)
 			got := placementAvailability(cluster)
-			if name == "workspaces unsupported" && clusterAvailability(cluster).State != gatewayapi.ClusterAvailable {
+			existing := clusterAvailability(cluster).State
+			if name == "workspaces unsupported" && existing != gatewayapi.ClusterAvailable {
 				t.Error("existing workspaces should still be available")
 			}
 			if got.State != tc.state {

@@ -31,8 +31,8 @@ func (s *Service) GetWorkflow(w http.ResponseWriter, r *http.Request, agtName ga
 		return
 	}
 
-	if auth, _ := requestAuthState(r.Context()); auth.installationID != "" {
-		workflow, apiErr := s.placedWorkflow(r.Context(), auth.placedAccess(), agtName, workflowName)
+	if access, placed := placedAccess(r.Context()); placed {
+		workflow, apiErr := s.placedWorkflow(r.Context(), access, agtName, workflowName)
 		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
@@ -121,8 +121,8 @@ func (s *Service) CreateWorkflow(w http.ResponseWriter, r *http.Request, agtName
 		return
 	}
 
-	if auth, _ := requestAuthState(r.Context()); auth.installationID != "" {
-		workflow, apiErr := s.publishWorkflow(r.Context(), auth.placedAccess(), agtName, req, params.IdempotencyKey)
+	if access, placed := placedAccess(r.Context()); placed {
+		workflow, apiErr := s.publishWorkflow(r.Context(), access, agtName, req, params.IdempotencyKey)
 		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
@@ -175,8 +175,8 @@ func (s *Service) DeleteWorkflows(w http.ResponseWriter, r *http.Request, agtNam
 		return
 	}
 
-	if auth, _ := requestAuthState(r.Context()); auth.installationID != "" {
-		complete, apiErr := s.deletePlacedWorkflows(r.Context(), auth.placedAccess(), agtName, req.WorkflowNames, params.IdempotencyKey)
+	if access, placed := placedAccess(r.Context()); placed {
+		complete, apiErr := s.deletePlacedWorkflows(r.Context(), access, agtName, req.WorkflowNames, params.IdempotencyKey)
 		writeStopped(w, r, complete, apiErr)
 		return
 	}
@@ -223,8 +223,8 @@ func (s *Service) ListWorkflowSummaries(w http.ResponseWriter, r *http.Request, 
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	if auth, _ := requestAuthState(r.Context()); auth.installationID != "" {
-		workflows, err = s.attachPublications(r.Context(), auth.placedAccess(), []string{agtName}, workflows)
+	if access, placed := placedAccess(r.Context()); placed {
+		workflows, err = s.attachPublications(r.Context(), access, []string{agtName}, workflows)
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
@@ -276,7 +276,8 @@ func (s *Service) ListWorkspaceWorkflows(w http.ResponseWriter, r *http.Request,
 	}
 	var runs map[workflowstore.Key]gatewayapi.WorkflowRunSummary
 	var nextRuns map[workflowstore.Key]*time.Time
-	if access.installationID != "" {
+	switch {
+	case access.installationID != "":
 		workflows, err = s.attachPublications(r.Context(), access, agentNames, workflows)
 		if err == nil {
 			runs, err = s.latestPlacedRuns(r.Context(), access, agentNames)
@@ -284,21 +285,15 @@ func (s *Service) ListWorkspaceWorkflows(w http.ResponseWriter, r *http.Request,
 		if err == nil {
 			nextRuns, err = s.nextPlacedRuns(r.Context(), access, destinations)
 		}
-		if err != nil {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-			return
-		}
-	} else {
+	default:
 		runs, err = workflowstore.LatestRuns(r.Context(), s.kube.client, access.namespace, destinations)
-		if err != nil {
-			apiutil.WriteError(w, r, mapKubeHTTPError("list workflow runs", err))
-			return
+		if err == nil {
+			nextRuns, err = workflowstore.NextRuns(r.Context(), s.kube.client, access.namespace, destinations)
 		}
-		nextRuns, err = workflowstore.NextRuns(r.Context(), s.kube.client, access.namespace, destinations)
-		if err != nil {
-			apiutil.WriteError(w, r, mapKubeHTTPError("list workflow schedules", err))
-			return
-		}
+	}
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("list workflows", err))
+		return
 	}
 	for i := range workflows {
 		key := workflowstore.Key{

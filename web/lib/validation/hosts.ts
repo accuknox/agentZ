@@ -85,7 +85,7 @@ export function spansNonPublic(host: string) {
   )
 }
 
-const serviceHost = /^[^.]+\.[^.]+\.svc\.cluster\.local$/
+const serviceHost = /^[^.*]+\.[^.*]+\.svc\.cluster\.local$/
 
 /** Only a resource on a customer cluster may name a private destination. */
 export function tenantHostError(host: string, allowPrivate = false): string | undefined {
@@ -104,7 +104,7 @@ export function tenantHostError(host: string, allowPrivate = false): string | un
       ? "Must not reach private networks"
       : undefined
   }
-  if (allowPrivate && serviceHost.test(host) && !host.startsWith("*")) return undefined
+  if (allowPrivate && serviceHost.test(host)) return undefined
   const wildcard = host.startsWith("*.") || host.startsWith("**.")
   const labels = host.replace(/^\*{1,2}\./, "").split(".")
   const last = labels.at(-1)!

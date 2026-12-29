@@ -187,7 +187,8 @@ func (s *Service) localSchedules(ctx context.Context, ns, agentName, workflowNam
 	views := make([]gatewayapi.WorkflowSchedule, 0, len(list.Items))
 	for i := range list.Items {
 		schedule := &list.Items[i]
-		if !configuration.Live(schedule) || schedule.Spec.AgentName != agentName || workflowName != "" && schedule.Spec.WorkflowName != workflowName {
+		otherWorkflow := workflowName != "" && schedule.Spec.WorkflowName != workflowName
+		if !configuration.Live(schedule) || schedule.Spec.AgentName != agentName || otherWorkflow {
 			continue
 		}
 		view, err := workflow.ScheduleView(schedule)
@@ -322,7 +323,8 @@ func (s *Service) updatePlacedSchedule(w http.ResponseWriter, r *http.Request, a
 			apiutil.WriteError(w, r, scheduleCreating())
 			return
 		}
-		if _, apiErr := s.restrictSchedule(ctx, access, name, current.row.ID.String(), restrictionPause); apiErr != nil {
+		_, apiErr := s.restrictSchedule(ctx, access, name, current.row.ID.String(), restrictionPause)
+		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
 		}

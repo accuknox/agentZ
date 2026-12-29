@@ -265,14 +265,14 @@ func (s *Service) cleanupRequestAgents(ctx context.Context, key gatewaydb.Gatewa
 			children = append(children, agent.DeletionJobID.Int64)
 			continue
 		}
-		if removal != nil {
-			row, ok := original[agent.AgentName]
-			if !ok || row.TenantNamespace != agent.TenantNamespace {
-				return errors.New("agent does not belong to the workspace removal")
-			}
-			err = s.queueAgentCleanup(ctx, row)
-		} else {
+		row, known := original[agent.AgentName]
+		switch {
+		case removal == nil:
 			err = s.requestAgentCleanup(ctx, agent.TenantNamespace, agent.AgentName, false, notAfter)
+		case !known || row.TenantNamespace != agent.TenantNamespace:
+			return errors.New("agent does not belong to the workspace removal")
+		default:
+			err = s.queueAgentCleanup(ctx, row)
 		}
 		if err != nil {
 			return fmt.Errorf("queue agent %q cleanup: %w", agent.AgentName, err)
@@ -317,12 +317,12 @@ func (s *Service) cleanupWorkspace(ctx context.Context, key gatewaydb.GatewayGet
 	if removal.Phase == "requested" {
 		err := pgx.BeginFunc(ctx, s.db.pool, func(tx pgx.Tx) error {
 			q := gatewaydb.New(tx)
-			revokeErr := q.GatewayRevokeWorkspaceCopilotStudioIntegrations(ctx, gatewaydb.GatewayRevokeWorkspaceCopilotStudioIntegrationsParams{
+			err := q.GatewayRevokeWorkspaceCopilotStudioIntegrations(ctx, gatewaydb.GatewayRevokeWorkspaceCopilotStudioIntegrationsParams{
 				WorkspaceID:    workspace.ID,
 				OrganizationID: key.OrganizationID,
 			})
-			if revokeErr != nil {
-				return revokeErr
+			if err != nil {
+				return err
 			}
 			next := "agents"
 			if workspace.InstallationID.Valid {
@@ -332,7 +332,7 @@ func (s *Service) cleanupWorkspace(ctx context.Context, key gatewaydb.GatewayGet
 				}
 				next = "work"
 			}
-			_, err := q.GatewayAdvanceWorkspaceRemoval(ctx, gatewaydb.GatewayAdvanceWorkspaceRemovalParams{
+			_, err = q.GatewayAdvanceWorkspaceRemoval(ctx, gatewaydb.GatewayAdvanceWorkspaceRemovalParams{
 				WorkspaceID: workspace.ID,
 				Phase:       removal.Phase,
 				NextPhase:   next,
@@ -370,7 +370,9 @@ func (s *Service) cleanupWorkspace(ctx context.Context, key gatewaydb.GatewayGet
 	if err != nil && !missing {
 		return fmt.Errorf("get Workspace %q: %w", workspace.Namespace, err)
 	}
-	if !missing && (object.Spec.WorkspaceID != workspace.ID || object.Spec.OrganizationID != workspace.OrganizationID || removal.Uid != "" && removal.Uid != string(object.UID)) {
+	same := object.Spec.WorkspaceID == workspace.ID && object.Spec.OrganizationID == workspace.OrganizationID &&
+		(removal.Uid == "" || removal.Uid == string(object.UID))
+	if !missing && !same {
 		return errors.New("workspace resource identity conflicts with database state")
 	}
 

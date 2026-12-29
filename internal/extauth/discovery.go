@@ -56,7 +56,9 @@ func (s *Service) runDiscovery(ctx context.Context, queue workqueue.TypedInterfa
 				if err := s.liveReader.Get(ctx, key, &live); err != nil {
 					return err
 				}
-				if live.UID != p.UID || live.Generation != p.Generation || live.Annotations[inference.DiscoveryRequest] != result.Request || !pendingDiscovery(&live) {
+				same := live.UID == p.UID && live.Generation == p.Generation &&
+					live.Annotations[inference.DiscoveryRequest] == result.Request
+				if !same || !pendingDiscovery(&live) {
 					return nil
 				}
 				live.Status.Discovery = result

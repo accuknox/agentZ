@@ -146,13 +146,20 @@ func spanAt(at time.Time, attrs ...*commonpb.KeyValue) *tracepb.Span {
 // modelCall is a native agent's model span with a prompt of its own.
 func (c *testCluster) modelCall(prompt string) *tracev1.ExportTraceServiceRequest {
 	encoded, _ := json.Marshal([]map[string]string{{"role": "user", "content": prompt}})
-	return request("opencode", []*commonpb.KeyValue{
-		stringAttr(
-			attrAgentZAgentName, "agent",
-		), stringAttr(attrAgentZAgentUID, "uid-1"), stringAttr(attrAgentZTenantNamespace, c.namespace),
-	}, spanAt(time.Now(), stringAttr(attrSpanKind, "LLM"), stringAttr(attrSessionID, "session"), stringAttr(attrLLMModelName, "model"),
-		intAttr(attrLLMTokenPrompt, 7), intAttr(attrLLMTokenCompletion, 3),
-		stringAttr(attrLLMInputMessages, string(encoded)), stringAttr(attrLLMOutputMessages, `[{"content":"private answer"}]`)))
+	resource := []*commonpb.KeyValue{
+		stringAttr(attrAgentZAgentName, "agent"),
+		stringAttr(attrAgentZAgentUID, "uid-1"),
+		stringAttr(attrAgentZTenantNamespace, c.namespace),
+	}
+	return request("opencode", resource, spanAt(time.Now(),
+		stringAttr(attrSpanKind, "LLM"),
+		stringAttr(attrSessionID, "session"),
+		stringAttr(attrLLMModelName, "model"),
+		intAttr(attrLLMTokenPrompt, 7),
+		intAttr(attrLLMTokenCompletion, 3),
+		stringAttr(attrLLMInputMessages, string(encoded)),
+		stringAttr(attrLLMOutputMessages, `[{"content":"private answer"}]`),
+	))
 }
 
 func (c *testCluster) mustExport(t *testing.T, req *tracev1.ExportTraceServiceRequest, app bool) {
@@ -189,14 +196,21 @@ func TestProjectionIndexesWhatHostedDoes(t *testing.T) {
 	t.Parallel()
 	const secret = "private content"
 	app := func(kind string, attrs ...*commonpb.KeyValue) []*commonpb.KeyValue {
-		for _, name := range []string{"organization_id", "workspace_id", "client_id", "app_name", "grant_id", "user_id", "resource_namespace", "resource_name", "resource_uid", "target_id", "tenant_namespace"} {
+		names := []string{
+			"organization_id", "workspace_id", "client_id", "app_name", "grant_id", "user_id",
+			"resource_namespace", "resource_name", "resource_uid", "target_id", "tenant_namespace",
+		}
+		for _, name := range names {
 			attrs = append(attrs, stringAttr("agentz."+name, "v-"+name))
 		}
 		return append(attrs, stringAttr("agentz.resource_kind", kind))
 	}
-	native := []*commonpb.KeyValue{stringAttr(
-		attrAgentZAgentName, "agent",
-	), stringAttr(attrAgentZAgentUID, "uid"), stringAttr(attrAgentZTenantNamespace, "ns"), stringAttr(attrSessionID, "s")}
+	native := []*commonpb.KeyValue{
+		stringAttr(attrAgentZAgentName, "agent"),
+		stringAttr(attrAgentZAgentUID, "uid"),
+		stringAttr(attrAgentZTenantNamespace, "ns"),
+		stringAttr(attrSessionID, "s"),
+	}
 	evaluations := `[{"phase":"request","guard":"webhook","action":"allow"},{"phase":"request","guard":"webhook","action":"reject","agentz":{"inspected":["` + secret + `"]}}]`
 	tests := map[string]projectionCase{
 		"model": {
@@ -205,12 +219,13 @@ func TestProjectionIndexesWhatHostedDoes(t *testing.T) {
 				stringAttr(attrLLMInputMessages, `[{"content":"`+secret+`"}]`), stringAttr("custom", secret))),
 		},
 		"failed tool": {
-			req: request("opencode", native, spanAt(time.Now(), stringAttr(attrSpanKind, "TOOL"), stringAttr(attrMCPToolName, "search"),
-				stringAttr(
-					attrMCPConnectionName, "docs",
-				), stringAttr(
-					attrToolParameters, `{"q":"`+secret+`"}`,
-				), stringAttr(attrOutputValue, `{"isError":true,"content":"`+secret+`"}`))),
+			req: request("opencode", native, spanAt(time.Now(),
+				stringAttr(attrSpanKind, "TOOL"),
+				stringAttr(attrMCPToolName, "search"),
+				stringAttr(attrMCPConnectionName, "docs"),
+				stringAttr(attrToolParameters, `{"q":"`+secret+`"}`),
+				stringAttr(attrOutputValue, `{"isError":true,"content":"`+secret+`"}`),
+			)),
 		},
 		"tool error": {
 			req: request("opencode", native, spanAt(time.Now(), stringAttr(attrSpanKind, "TOOL"), stringAttr(attrMCPToolName, "search"),
@@ -218,28 +233,30 @@ func TestProjectionIndexesWhatHostedDoes(t *testing.T) {
 		},
 		"guardrail": {
 			app: true,
-			req: request("agentz-inference-gateway", nil, spanAt(time.Now(), stringAttr(
-				attrAgentZTenantNamespace, "ns",
-			), stringAttr(attrAgentZAgentName, "agent"),
-				stringAttr(attrGuardrailEvaluations, evaluations), stringAttr(attrGuardrailRequest, `{"messages":"`+secret+`"}`))),
+			req: request("agentz-inference-gateway", nil, spanAt(time.Now(),
+				stringAttr(attrAgentZTenantNamespace, "ns"),
+				stringAttr(attrAgentZAgentName, "agent"),
+				stringAttr(attrGuardrailEvaluations, evaluations),
+				stringAttr(attrGuardrailRequest, `{"messages":"`+secret+`"}`),
+			)),
 		},
 		"app model": {
 			app: true,
-			req: request("agentz-oauth-gateway", nil, spanAt(time.Now(), app("inference", intAttr(
-				attrGenAIInputTokens, 9,
-			), stringAttr("agw.ai.usage.cost.total", "0.5"),
-				stringAttr(
-					attrLLMInputMessages, `{"messages":[{"role":"user","content":"`+secret+`"}]}`,
-				), stringAttr(attrLLMOutputMessages, `{"completion":["`+secret+`"]}`))...)),
+			req: request("agentz-oauth-gateway", nil, spanAt(time.Now(), app("inference",
+				intAttr(attrGenAIInputTokens, 9),
+				stringAttr("agw.ai.usage.cost.total", "0.5"),
+				stringAttr(attrLLMInputMessages, `{"messages":[{"role":"user","content":"`+secret+`"}]}`),
+				stringAttr(attrLLMOutputMessages, `{"completion":["`+secret+`"]}`),
+			)...)),
 		},
 		"app tool failure": {
 			app: true,
-			req: request("agentz-oauth-gateway", nil, spanAt(time.Now(), app("mcp", stringAttr(
-				attrMCPMethodName, "tools/call",
-			), stringAttr(attrGenAIToolName, "search"),
-				stringAttr(
-					attrOutputValue, `{"isError":true,"content":"`+secret+`"}`,
-				), stringAttr(attrToolParameters, `{"q":"`+secret+`"}`))...)),
+			req: request("agentz-oauth-gateway", nil, spanAt(time.Now(), app("mcp",
+				stringAttr(attrMCPMethodName, "tools/call"),
+				stringAttr(attrGenAIToolName, "search"),
+				stringAttr(attrOutputValue, `{"isError":true,"content":"`+secret+`"}`),
+				stringAttr(attrToolParameters, `{"q":"`+secret+`"}`),
+			)...)),
 		},
 	}
 	for name, tt := range tests {
@@ -269,10 +286,9 @@ func TestProjectionIndexesWhatHostedDoes(t *testing.T) {
 					}
 				}
 				if !reflect.DeepEqual(original[i], indexed[i]) {
-					t.Errorf(
-						"record %d differs:\nhosted  %+v %+v %+v\ncluster %+v %+v %+v", i, original[i].trace,
-						original[i].app, original[i].guardrail, indexed[i].trace, indexed[i].app, indexed[i].guardrail,
-					)
+					t.Errorf("record %d differs:\nhosted  %+v %+v %+v\ncluster %+v %+v %+v", i,
+						original[i].trace, original[i].app, original[i].guardrail,
+						indexed[i].trace, indexed[i].app, indexed[i].guardrail)
 				}
 			}
 		})
@@ -436,7 +452,8 @@ func TestLongHistoryKeepsPositions(t *testing.T) {
 		}
 		kept++
 		want := fmt.Sprintf("toolu_%040d", ordinal-1)
-		if id != want || protocol != "messages" || block.Get("is_error").Bool() != ((ordinal-1)%2 == 0) {
+		failed := block.Get("is_error").Bool()
+		if id != want || protocol != "messages" || failed != ((ordinal-1)%2 == 0) {
 			t.Fatalf("position %d holds %s", ordinal, block.Raw)
 		}
 	})

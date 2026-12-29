@@ -70,7 +70,8 @@ func (s *Service) configurationPlacement(ctx context.Context, a *resourceAccess)
 	if !row.InstallationID.Valid {
 		return row, nil
 	}
-	if row.DeletedAt.Valid || row.State != gatewaydb.WorkspaceStateReady || row.WorkerUid.String == "" {
+	ready := !row.DeletedAt.Valid && row.State == gatewaydb.WorkspaceStateReady && row.WorkerUid.String != ""
+	if !ready {
 		return row, apiutil.NewError(http.StatusConflict, "workspace_not_ready", "Workspace is not ready", errBadRequest)
 	}
 	a.installationID = uuid.UUID(row.InstallationID.Bytes).String()
@@ -78,13 +79,9 @@ func (s *Service) configurationPlacement(ctx context.Context, a *resourceAccess)
 	return row, nil
 }
 
-// A live call checks the workspace and contract. The report from that same
-// connection also covers the manager and the installation's readiness.
-func (s *Service) configurationReady(ctx context.Context, a resourceAccess) *apiutil.APIError {
-	_, apiErr := s.readyCluster(ctx, a)
-	return apiErr
-}
-
+// readyCluster returns the last report of a ready cluster. A live call checks
+// the workspace and contract. The report from that same connection also covers
+// the manager and the installation's readiness.
 func (s *Service) readyCluster(ctx context.Context, a resourceAccess) (*pb.Status, *apiutil.APIError) {
 	id, err := uuid.Parse(a.installationID)
 	if err != nil {
@@ -237,10 +234,9 @@ func reserveConfiguration(ctx context.Context, q gatewaydb.Querier, a resourceAc
 		Name:           name,
 		Action:         action,
 		Digest:         digest,
+		ResourceID:     uuid.NewString(),
 	}
-	if action == "create" {
-		params.ResourceID = uuid.NewString()
-	} else {
+	if action != "create" {
 		parts := strings.Split(strings.Trim(revision, `"`), ":")
 		// A workflow can be deleted before its cluster reports the stage's UID.
 		unbound := kind == workflowConfiguration && action == "delete"
@@ -256,10 +252,7 @@ func reserveConfiguration(ctx context.Context, q gatewaydb.Querier, a resourceAc
 		params.Predecessor = parts[3]
 	}
 	row, err := q.ReserveConfiguration(ctx, params)
-	if err == nil && !a.mayInherit(kind, action, request) {
-		return row, true, nil
-	}
-	if err == nil {
+	if err == nil && a.mayInherit(kind, action, request) {
 		// The insert's trigger share-locks the workspace, which a deselection locks
 		// exclusively. Whichever commits second sees the other.
 		pending, err := q.GatewayListPendingInheritance(ctx, gatewaydb.GatewayListPendingInheritanceParams{
@@ -269,10 +262,13 @@ func reserveConfiguration(ctx context.Context, q gatewaydb.Querier, a resourceAc
 		if err != nil {
 			return zero, false, apiutil.RequestFailed(err)
 		}
-		if slices.ContainsFunc(pending, func(row gatewaydb.GatewayListPendingInheritanceRow) bool { return !row.Selected }) {
+		deselecting := slices.ContainsFunc(pending, func(row gatewaydb.GatewayListPendingInheritanceRow) bool { return !row.Selected })
+		if deselecting {
 			return zero, false, apiutil.NewError(http.StatusConflict, "inheritance_pending",
 				"This workspace is still removing an inherited resource. Keep your draft and try again after the cluster confirms it.", errBadRequest)
 		}
+	}
+	if err == nil {
 		return row, true, nil
 	}
 	if e, ok := errors.AsType[*pgconn.PgError](err); ok && e.Code == "23503" {
@@ -290,7 +286,8 @@ func reserveConfiguration(ctx context.Context, q gatewaydb.Querier, a resourceAc
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return zero, false, apiutil.RequestFailed(err)
 	}
-	sameScope := row.OrganizationID == a.organizationID && row.WorkspaceID == a.workspaceID && row.InstallationID == a.installationID && row.OwnerUid == params.OwnerUid
+	sameTenant := row.OrganizationID == a.organizationID && row.WorkspaceID == a.workspaceID
+	sameScope := sameTenant && row.InstallationID == a.installationID && row.OwnerUid == params.OwnerUid
 	sameRequest := row.Kind == kind && row.Name == name && row.Action == action && row.ActorID == a.userID && row.Digest == params.Digest
 	if !sameScope || !sameRequest || row.Outcome == "rejected" {
 		return zero, false, configurationConflict()
@@ -380,7 +377,7 @@ func configurationError(err error) *apiutil.APIError {
 	case codes.PermissionDenied:
 		return resourceForbidden(err)
 	case codes.NotFound:
-		return apiutil.NewError(404, "not_found", "The resource no longer exists.", err)
+		return apiutil.NewError(http.StatusNotFound, "not_found", "The resource no longer exists.", err)
 	case codes.InvalidArgument:
 		st := status.Convert(err)
 		var fields []gatewayapi.FieldError
@@ -394,12 +391,12 @@ func configurationError(err error) *apiutil.APIError {
 		if len(fields) > 0 {
 			return invalidRequest(fields...)
 		}
-		return apiutil.NewError(422, "invalid_request", st.Message(), err)
+		return apiutil.NewError(http.StatusUnprocessableEntity, "invalid_request", st.Message(), err)
 	case codes.FailedPrecondition:
-		return apiutil.NewError(409, "configuration_unavailable", status.Convert(err).Message(), err)
+		return apiutil.NewError(http.StatusConflict, "configuration_unavailable", status.Convert(err).Message(), err)
 	default:
 		return apiutil.NewError(
-			503, "configuration_unavailable",
+			http.StatusServiceUnavailable, "configuration_unavailable",
 			"The target is unavailable. Keep your draft and retry the same request to check its outcome.", err,
 		)
 	}
@@ -446,10 +443,8 @@ func decodeConfiguration(item configurationObject, namespace string, meta *metav
 
 // confirms reports whether item is live and row's decision is its latest.
 func confirms(item configurationRecord, row gatewaydb.ConfigurationChange) bool {
-	if item.GetName() != row.Name || item.GetUid() != row.Uid || item.GetResourceId() != row.ResourceID {
-		return false
-	}
-	return !item.GetStaged() && item.GetDecision() == row.OperationID.String()+"."+row.Digest
+	same := item.GetName() == row.Name && item.GetUid() == row.Uid && item.GetResourceId() == row.ResourceID
+	return same && !item.GetStaged() && item.GetDecision() == row.OperationID.String()+"."+row.Digest
 }
 
 // confirmedConfigurations returns what a cluster last confirmed of one kind,
@@ -465,6 +460,24 @@ func (s *Service) confirmedConfigurations(ctx context.Context, a resourceAccess,
 	return slices.DeleteFunc(rows, func(row gatewaydb.ConfigurationSummariesRow) bool { return row.Outcome == "deleted" }), err
 }
 
+// confirmedSummary is a dated summary of a resource that a cluster confirmed.
+type confirmedSummary interface {
+	gatewayapi.GuardrailSummary | gatewayapi.SandboxSummary | gatewayapi.SkillState
+}
+
+func confirmedSummaries[T confirmedSummary](rows []gatewaydb.ConfigurationSummariesRow) []T {
+	summaries := make([]T, len(rows))
+	for i, row := range rows {
+		summaries[i] = T(gatewayapi.GuardrailSummary{
+			Name:        row.Name,
+			Revision:    row.Revision,
+			State:       row.State,
+			ConfirmedAt: row.ConfirmedAt,
+		})
+	}
+	return summaries
+}
+
 type configurationWriter[T configurationRecord] struct {
 	stage   func(context.Context, *pb.ConfigurationChange) (T, error)
 	save    func(context.Context, *pb.ConfigurationChange) (T, error)
@@ -472,7 +485,7 @@ type configurationWriter[T configurationRecord] struct {
 }
 
 // withChange sends write through call with each attempt's change in place.
-func withChange[W, T any](write *W, change **pb.ConfigurationChange, call func(context.Context, *W) (T, error)) func(context.Context, *pb.ConfigurationChange) (T, error) {
+func withChange[W, T any](write *W, change **pb.ConfigurationChange, call func(context.Context, *W, ...grpc.CallOption) (T, error)) func(context.Context, *pb.ConfigurationChange) (T, error) {
 	return func(ctx context.Context, current *pb.ConfigurationChange) (T, error) {
 		*change = current
 		return call(ctx, write)
@@ -566,7 +579,8 @@ func configurationRepairAccess(row gatewaydb.ConfigurationChange) resourceAccess
 func (s *Service) discardRejectedStage(ctx context.Context, row gatewaydb.ConfigurationChange) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
 	defer cancel()
-	if row.Uid != "" || row.Action != "create" || s.confirmConfiguration(ctx, row, "rejected") != nil {
+	staged := row.Uid == "" && row.Action == "create"
+	if !staged || s.confirmConfiguration(ctx, row, "rejected") != nil {
 		return
 	}
 	row.Outcome = "rejected"

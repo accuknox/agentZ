@@ -1367,7 +1367,7 @@ export async function removeWorkspace(
   const keyIds = await tx
     .update(schema.apiKeyScopes)
     .set({
-      revokedAt: dayjs().toDate(),
+      revokedAt: now,
       revokedReason: `Workspace ${workspace.name} deleted.`,
     })
     .where(
@@ -1381,7 +1381,7 @@ export async function removeWorkspace(
   if (keyIds.length) {
     await tx
       .update(schema.apikeys)
-      .set({ enabled: false, updatedAt: dayjs().toDate() })
+      .set({ enabled: false, updatedAt: now })
       .where(
         and(
           eq(schema.apikeys.referenceId, organizationId),

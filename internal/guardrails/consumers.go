@@ -65,9 +65,10 @@ func ValidateConsumers(ctx context.Context, reader client.Reader, tenant *api.Te
 		}
 	}
 	namespaces := []string{tenant.Name}
-	if policy != nil && policy.Namespace != tenant.Name {
+	switch {
+	case policy != nil && policy.Namespace != tenant.Name:
 		namespaces = []string{policy.Namespace}
-	} else {
+	default:
 		var workspaces api.WorkspaceList
 		if err := reader.List(ctx, &workspaces); err != nil {
 			return err

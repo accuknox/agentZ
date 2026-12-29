@@ -55,6 +55,7 @@ import { toast } from "sonner"
 import type { AgentDialogProps } from "./agent-dialog"
 import { infiniteQueryOptions, useInfiniteQuery } from "@tanstack/react-query"
 import { browserCall, unwrap } from "@/lib/gateway/call"
+import { unconfirmedSaveCodes, useAttempt } from "@/hooks/use-attempt"
 
 const AgentInstructions = dynamic(() => import("./agent-instructions"), {
   loading: () => (
@@ -354,14 +355,11 @@ export default function AgentForm({
   const skills = resourceOptions([...immutableSkills, ...defaultValues.skills])
   // The agent keeps updating behind the form. Save against what was opened.
   const [revision] = useState(agent?.revision)
-  const attempt = useRef<{ draft: string; id: string } | null>(null)
+  const attempt = useAttempt()
 
   const submit = (values: AgentFormValues) => {
     startTransition(async () => {
-      // Retrying an unchanged draft resolves the first attempt.
-      const draft = JSON.stringify(values)
-      if (attempt.current?.draft !== draft) attempt.current = { draft, id: crypto.randomUUID() }
-      const { id } = attempt.current
+      const id = attempt(values)
       let result: FormState
       try {
         result = agent
@@ -375,9 +373,7 @@ export default function AgentForm({
           },
         }
       }
-      // Only an unconfirmed save may resolve to its first attempt.
-      const unconfirmed = ["network_error", "configuration_unavailable"]
-      if (result.error && !unconfirmed.includes(result.error.code)) attempt.current = null
+      if (result.error && !unconfirmedSaveCodes.has(result.error.code)) attempt.reset()
       // A save can finish after dismissal and must not close a newly opened form.
       if (!active.current) return
       if (result.error) {

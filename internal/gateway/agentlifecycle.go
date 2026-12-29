@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/singleflight"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -42,54 +43,34 @@ const (
 	placedAgentWakePoll = 2 * time.Second
 )
 
-type agentTarget struct {
-	list    func(context.Context, *pb.ListAgentsRequest) (*pb.AgentPage, error)
-	stage   func(context.Context, *pb.AgentWrite) (*pb.AgentRecord, error)
-	save    func(context.Context, *pb.AgentWrite) (*pb.AgentRecord, error)
-	resolve func(context.Context, *pb.ConfigurationChange) (*pb.AgentRecord, error)
-	remove  func(context.Context, *pb.AgentRef) (*pb.AgentDeletion, error)
+// hostedAgents admits one agent of an organization at a time. Hosted tiers are
+// known only to admission, which counts without a lock.
+type hostedAgents struct {
+	pb.AgentLifecycleServer
+	locks        *pgxpool.Pool
+	organization string
 }
 
-func (s *Service) agentTarget(a resourceAccess) (agentTarget, error) {
-	if a.installationID == "" {
-		target := configuration.Target{Reader: s.kube.authorityReader(), Writer: s.kube.client}
-		local := runtime.HostedAgents(target, a.namespace, a.owner)
-		stage := func(ctx context.Context, write *pb.AgentWrite) (*pb.AgentRecord, error) {
-			// Hosted tiers are known only to admission, which counts without a
-			// lock. Admit one agent of an organization at a time.
-			_, release, err := lockGatewayResource(ctx, s.db.locks, "agent-slots/"+a.organizationID, false)
-			if err != nil {
-				return nil, err
-			}
-			defer release()
-			return local.Stage(ctx, write)
-		}
-		return agentTarget{local.List, stage, local.Save, local.Resolve, local.Delete}, nil
-	}
-	remote, err := s.placedAgentClient(a)
-	if err != nil {
-		return agentTarget{}, err
-	}
-	return agentTarget{
-		list:    remoteCall(remote.List),
-		stage:   remoteCall(remote.Stage),
-		save:    remoteCall(remote.Save),
-		resolve: remoteCall(remote.Resolve),
-		remove:  remoteCall(remote.Delete),
-	}, nil
-}
-
-func (s *Service) placedAgentClient(a resourceAccess) (pb.AgentLifecycleClient, error) {
-	conn, err := s.clusterConn(a.installationID)
+// Stage takes a slot while holding the organization's lock.
+func (h hostedAgents) Stage(ctx context.Context, write *pb.AgentWrite) (*pb.AgentRecord, error) {
+	_, release, err := lockGatewayResource(ctx, h.locks, "agent-slots/"+h.organization, false)
 	if err != nil {
 		return nil, err
 	}
-	return pb.NewAgentLifecycleClient(conn), nil
+	defer release()
+	return h.AgentLifecycleServer.Stage(ctx, write)
+}
+
+func (s *Service) agentTarget(a resourceAccess) (pb.AgentLifecycleClient, error) {
+	return runtimeClient(s, a, &pb.AgentLifecycle_ServiceDesc, pb.NewAgentLifecycleClient, func(target configuration.Target) any {
+		return hostedAgents{runtime.HostedAgents(target, a.namespace, a.owner), s.db.locks, a.organizationID}
+	})
 }
 
 func decodeAgent(item *pb.AgentRecord, namespace string) (*agentzv1alpha1.Agent, error) {
 	agt := &agentzv1alpha1.Agent{}
-	if err := decodeConfiguration(item, namespace, &agt.ObjectMeta, &agt.Spec, &agt.Status); err != nil {
+	err := decodeConfiguration(item, namespace, &agt.ObjectMeta, &agt.Spec, &agt.Status)
+	if err != nil {
 		return nil, fmt.Errorf("decode agent %s: %w", item.Name, err)
 	}
 	if len(item.ToolsJson) == 0 {
@@ -142,7 +123,8 @@ func agentView(row gatewaydb.Agent, agt *agentzv1alpha1.Agent) (gatewayapi.Agent
 		ModifiedAt:   row.UpdatedAt,
 		LastActivity: row.UpdatedAt,
 	}
-	if agt == nil {
+	switch agt {
+	case nil:
 		agt = &agentzv1alpha1.Agent{}
 		if err := json.Unmarshal(row.Observation, agt); err != nil {
 			return view, fmt.Errorf("decode summary of agent %q: %w", row.AgentName, err)
@@ -151,7 +133,7 @@ func agentView(row gatewaydb.Agent, agt *agentzv1alpha1.Agent) (gatewayapi.Agent
 		if row.KubernetesUid != "" {
 			view.ObservedAt = &row.ObservedAt.Time
 		}
-	} else {
+	default:
 		view.Opencode = &gatewayapi.AgentOpencodeConfig{
 			Instruction:              &agt.Spec.Instruction,
 			OverrideBaseInstructions: &agt.Spec.OverrideBaseInstructions,
@@ -271,7 +253,8 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request, params gat
 // cluster checks references itself.
 func (s *Service) validateAgentSettings(ctx context.Context, access resourceAccess, req gatewayapi.UpdateAgentRequest, fields []gatewayapi.FieldError) *apiutil.APIError {
 	auth, _ := requestAuthState(ctx)
-	if auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding && req.Memory != nil && req.Memory.Enabled {
+	memory := req.Memory != nil && req.Memory.Enabled
+	if auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding && memory {
 		return apiutil.NewError(http.StatusForbidden, "feature_disabled", "memory is disabled in coding workspaces", nil)
 	}
 	if access.installationID == "" {
@@ -440,7 +423,7 @@ func (s *Service) readAgent(ctx context.Context, a resourceAccess, name string) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, agentCallTimeout)
 	defer cancel()
-	page, err := target.list(ctx, &pb.ListAgentsRequest{Scope: a.configurationScope(), Name: name})
+	page, err := target.List(ctx, &pb.ListAgentsRequest{Scope: a.configurationScope(), Name: name})
 	if err != nil {
 		return nil, configurationError(err)
 	}
@@ -566,9 +549,9 @@ func (s *Service) submitAgent(ctx context.Context, a resourceAccess, change gate
 	ctx, cancel := context.WithTimeout(ctx, agentWriteTimeout)
 	defer cancel()
 	change, item, apiErr := submitConfiguration(ctx, s, a, change, fresh, configurationWriter[*pb.AgentRecord]{
-		stage:   withChange(write, &write.Change, target.stage),
-		save:    withChange(write, &write.Change, target.save),
-		resolve: target.resolve,
+		stage:   withChange(write, &write.Change, target.Stage),
+		save:    withChange(write, &write.Change, target.Save),
+		resolve: remoteCall(target.Resolve),
 	})
 	if apiErr != nil {
 		if change.Action == "create" {
@@ -689,7 +672,7 @@ func (s *Service) releaseRejectedAgent(ctx context.Context, a resourceAccess, ch
 		if err != nil {
 			return err
 		}
-		deletion, err := target.remove(ctx, &pb.AgentRef{
+		deletion, err := target.Delete(ctx, &pb.AgentRef{
 			Scope:      a.configurationScope(),
 			Name:       change.Name,
 			ResourceId: change.ResourceID,
@@ -740,7 +723,7 @@ func (s *Service) repairAgent(ctx context.Context, a resourceAccess, change gate
 	if err != nil {
 		return configurationError(err)
 	}
-	item, err := target.resolve(ctx, configurationChange(a, change))
+	item, err := target.Resolve(ctx, configurationChange(a, change))
 	if err != nil {
 		failure := s.failedConfiguration(ctx, change, err)
 		if failure.Status < http.StatusInternalServerError && change.Action == "create" {
@@ -761,7 +744,7 @@ func (s *Service) wakePlacedAgent(ctx context.Context, a resourceAccess, name st
 	if apiErr != nil {
 		return apiErr
 	}
-	client, err := s.placedAgentClient(a)
+	client, err := s.agentTarget(a)
 	if err != nil {
 		return configurationError(err)
 	}
@@ -780,7 +763,7 @@ func (s *Service) placedAgentModels(w http.ResponseWriter, r *http.Request, a re
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	client, err := s.placedAgentClient(a)
+	client, err := s.agentTarget(a)
 	if err != nil {
 		apiutil.WriteError(w, r, configurationError(err))
 		return
@@ -895,39 +878,29 @@ func (s *Service) readPlacedAgents(ctx context.Context, a resourceAccess) (map[s
 	if err != nil {
 		return nil, err
 	}
-	agents := map[string]*agentzv1alpha1.Agent{}
 	req := &pb.ListAgentsRequest{Scope: a.configurationScope()}
-	for {
-		page, err := target.list(ctx, req)
+	items, err := listAll(func(token string) (*pb.AgentPage, error) {
+		req.PageToken = token
+		return target.List(ctx, req)
+	})
+	if err != nil {
+		return nil, err
+	}
+	agents := make(map[string]*agentzv1alpha1.Agent, len(items))
+	for _, item := range items {
+		agt, err := decodeAgent(item, a.namespace)
 		if err != nil {
 			return nil, err
 		}
-		for _, item := range page.Items {
-			agt, err := decodeAgent(item, a.namespace)
-			if err != nil {
-				return nil, err
-			}
-			agents[item.Uid] = agt
-		}
-		if page.NextPageToken == "" {
-			return agents, nil
-		}
-		req.PageToken = page.NextPageToken
+		agents[item.Uid] = agt
 	}
+	return agents, nil
 }
 
 func placedAgentAccess(workspace gatewaydb.Workspace) resourceAccess {
-	access := resourceAccess{
-		organizationID: workspace.OrganizationID,
-		workspaceID:    workspace.ID,
-		namespace:      workspace.Namespace,
-		userID:         "system",
-		owner:          metav1.OwnerReference{UID: types.UID(workspace.WorkerUid.String)},
-	}
-	if workspace.InstallationID.Valid {
-		access.installationID = uuid.UUID(workspace.InstallationID.Bytes).String()
-	}
-	return access
+	return remoteChatAccess(
+		workspace.ID, workspace.OrganizationID, workspace.Namespace, "system", workspace.InstallationID, workspace.WorkerUid,
+	)
 }
 
 // syncPlacedAgentRows releases agents that were deleted on their cluster

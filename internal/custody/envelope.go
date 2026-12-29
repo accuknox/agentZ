@@ -39,7 +39,6 @@ type Kind string
 const (
 	// KindInferenceProvider authenticates one upstream model provider.
 	KindInferenceProvider Kind = "inference_provider"
-
 	// KindAgentSecret is a secret injected into one Agent's requests.
 	KindAgentSecret Kind = "agent_secret"
 	// KindMCPConnection authenticates requests to an MCP server.

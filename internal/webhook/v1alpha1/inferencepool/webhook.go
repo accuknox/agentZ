@@ -85,7 +85,8 @@ func (v *Validator) ValidateDelete(ctx context.Context, pool *agentzv1alpha1.Inf
 
 func (v *Validator) validate(ctx context.Context, pool *agentzv1alpha1.InferencePool) error {
 	reader := scope.Snapshot(v.client)
-	if _, err := scope.Namespace(ctx, reader, pool.Namespace, agentzv1alpha1.ResourceScopeWorkspace); err != nil {
+	_, err := scope.Namespace(ctx, reader, pool.Namespace, agentzv1alpha1.ResourceScopeWorkspace)
+	if err != nil {
 		return apierrors.NewForbidden(
 			agentzv1alpha1.Resource("inferencepools"), pool.Name, fmt.Errorf("pools require a workspace: %w", err),
 		)

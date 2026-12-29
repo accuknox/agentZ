@@ -54,10 +54,8 @@ case "$retries" in
 esac
 ```
 
-If a service finishes a request but the response is lost or returns a server error, a retry can
-repeat the action or incur another charge. AgentZ leaves this setting unchanged. Setting
-`envoy.httpRetryCount=0` affects every workload using Cilium's HTTP proxy, so review the impact on
-other applications first.
+AgentZ leaves this setting unchanged. Setting `envoy.httpRetryCount=0` affects every workload that
+uses Cilium's HTTP proxy, so review the impact on other applications first.
 
 ## Create secrets
 
@@ -152,8 +150,8 @@ helm upgrade --install agentz deploy/worker \
 helm test agentz --namespace agentz-system --logs --timeout 20m
 ```
 
-Fix every `FAIL`. A `WARN` marks an optional feature that will be unavailable. Repeat the checks as
-often as you like. They remove what they create.
+Fix every `FAIL`. A `WARN` marks an optional feature that will be unavailable. The checks clean up
+after themselves, so you can rerun them.
 
 ## Install AgentZ
 
@@ -189,8 +187,8 @@ Then turn on **Allow new workspaces**.
 
 ## Run a canary
 
-The canary runs in a workspace of its own and doesn't change the release, so you can repeat it
-whenever you like. You need a model the cluster can use and an HTTP service on your private network.
+The canary uses its own workspace and can be repeated at any time. You need a model the cluster can
+use and an HTTP service on your private network.
 
 1. Run `echo "canary-$(openssl rand -hex 6)"`. Use the printed name for a new General workspace and
    its agent. Choose this cluster as the workspace's **Placement**. In it, create a sandbox named

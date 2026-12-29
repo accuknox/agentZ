@@ -87,13 +87,17 @@ func Discover(ctx context.Context, transport http.RoundTripper, spec api.Inferen
 	}
 	const limit = 1 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(body) > limit {
+		return nil, failure
+	}
 	var page modelPage
-	if err != nil || len(body) > limit || json.Unmarshal(body, &page) != nil || page.Data == nil || len(page.Data) > 500 {
+	if json.Unmarshal(body, &page) != nil || page.Data == nil || len(page.Data) > 500 {
 		return nil, failure
 	}
 	ids := make([]string, 0, len(page.Data))
 	for _, m := range page.Data {
-		if strings.TrimSpace(m.ID) == "" || utf8.RuneCountInString(m.ID) > 128 || strings.IndexFunc(m.ID, unicode.IsControl) >= 0 || key != "" && strings.Contains(m.ID, key) {
+		valid := strings.TrimSpace(m.ID) != "" && utf8.RuneCountInString(m.ID) <= 128 && strings.IndexFunc(m.ID, unicode.IsControl) < 0
+		if !valid || key != "" && strings.Contains(m.ID, key) {
 			return nil, failure
 		}
 		ids = append(ids, m.ID)

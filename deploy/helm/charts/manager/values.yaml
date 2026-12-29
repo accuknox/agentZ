@@ -183,9 +183,10 @@ config:
   agentImage: ""
   # agentNixStoreSize sizes the claim of Agents that set no nixStoreSize.
   agentNixStoreSize: 5Gi
+  # worker runs the manager on a customer cluster. Set by the worker chart.
+  worker: false
   # gatewayURL is required for standalone installs. Umbrella installs default
   # to the bundled gateway Service.
-  worker: false
   gatewayURL: ""
   # inferenceMaxBufferSize is the body buffer for inference gateway CEL
   # authorization. Use a Kubernetes quantity from 1 to 4294967295 bytes.

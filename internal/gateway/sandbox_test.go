@@ -286,6 +286,8 @@ func TestSandboxEnvironmentFollowsCurrentCondition(t *testing.T) {
 	}
 }
 
+// TestSandboxMutationAuthorizationIncludesCreatorPrivilege lets a creator with
+// Create permission change only their own sandbox.
 func TestSandboxMutationAuthorizationIncludesCreatorPrivilege(t *testing.T) {
 	t.Parallel()
 
@@ -353,6 +355,8 @@ func TestSandboxMutationAuthorizationIncludesCreatorPrivilege(t *testing.T) {
 	}
 }
 
+// TestValidateSandboxDependenciesAllowsWorkspaceReadForInheritedResources accepts
+// inherited references that the Workspace may read.
 func TestValidateSandboxDependenciesAllowsWorkspaceReadForInheritedResources(t *testing.T) {
 	t.Parallel()
 
@@ -424,6 +428,8 @@ func TestValidateSandboxDependenciesAllowsWorkspaceReadForInheritedResources(t *
 	}
 }
 
+// TestUpdateSecretSandboxHostsAllowsInheritedSandbox warns instead of widening an
+// Organisation sandbox.
 func TestUpdateSecretSandboxHostsAllowsInheritedSandbox(t *testing.T) {
 	t.Parallel()
 
@@ -574,6 +580,7 @@ func TestUpdateSecretSandboxHostsRequiresSandboxUpdate(t *testing.T) {
 	}
 }
 
+// TestUpdateSecretSandboxHostsRejectsMetadata refuses metadata hosts.
 func TestUpdateSecretSandboxHostsRejectsMetadata(t *testing.T) {
 	t.Parallel()
 	svc := sandboxTestService(t, &sandboxQueries{})
@@ -598,11 +605,6 @@ func TestUpdateSecretSandboxHostsRejectsMetadata(t *testing.T) {
 
 func sandboxTestService(t *testing.T, queries gatewaydb.Querier) *Service {
 	t.Helper()
-	return sandboxTestServiceForWorkspace(t, queries, testWorkspaceID, testWorkspaceNS)
-}
-
-func sandboxTestServiceForWorkspace(t *testing.T, queries gatewaydb.Querier, workspaceID, namespace string) *Service {
-	t.Helper()
 
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -626,9 +628,9 @@ func sandboxTestServiceForWorkspace(t *testing.T, queries gatewaydb.Querier, wor
 		},
 		&corev1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{
-				Name: namespace,
+				Name: testWorkspaceNS,
 				Labels: map[string]string{
-					agentzv1alpha1.WorkspaceNameLabel:        namespace,
+					agentzv1alpha1.WorkspaceNameLabel:        testWorkspaceNS,
 					agentzv1alpha1.TenantOrganizationIDLabel: organizationNamespace,
 				},
 			},
@@ -646,7 +648,7 @@ func sandboxTestServiceForWorkspace(t *testing.T, queries gatewaydb.Querier, wor
 			},
 		},
 		&agentzv1alpha1.Sandbox{
-			ObjectMeta: metav1.ObjectMeta{Name: "workspace-sandbox", Namespace: namespace},
+			ObjectMeta: metav1.ObjectMeta{Name: "workspace-sandbox", Namespace: testWorkspaceNS},
 			Spec: agentzv1alpha1.SandboxSpec{
 				ResourceAudit: agentzv1alpha1.ResourceAudit{
 					CreatedByUserID:      testUserID,
@@ -655,15 +657,15 @@ func sandboxTestServiceForWorkspace(t *testing.T, queries gatewaydb.Querier, wor
 			},
 		},
 		&agentzv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: namespace},
+			ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceNS},
 			Spec: agentzv1alpha1.WorkspaceSpec{
-				WorkspaceID:    workspaceID,
+				WorkspaceID:    testWorkspaceID,
 				OrganizationID: testOrganizationID,
 				SelectedOrganizationResources: agentzv1alpha1.SelectedOrganizationResources{
 					InferenceProviders: []string{"provider"},
 				},
 			},
-			Status: agentzv1alpha1.WorkspaceStatus{Namespace: namespace},
+			Status: agentzv1alpha1.WorkspaceStatus{Namespace: testWorkspaceNS},
 		},
 		&agentzv1alpha1.InferenceProvider{
 			ObjectMeta: metav1.ObjectMeta{Name: "provider", Namespace: organizationNamespace},
@@ -727,6 +729,7 @@ func TestSandboxPackageNames(t *testing.T) {
 	}
 }
 
+// TestSandboxAllowedHostsReportsEveryInvalidEntryByName names each rejected host.
 func TestSandboxAllowedHostsReportsEveryInvalidEntryByName(t *testing.T) {
 	_, apiErr := sandboxAllowedHosts([]string{"localhost", "api.example.com", " 10.0.0.0/8 "}, networkpolicy.Destinations{})
 	if apiErr == nil {

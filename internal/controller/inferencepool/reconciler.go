@@ -9,8 +9,6 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/accuknox/agentz/internal/runtime/configuration"
-
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	externalsecretsv1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,6 +25,7 @@ import (
 
 	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -162,7 +161,8 @@ func (r *Reconciler) reconcileCredentialProjections(ctx context.Context, pool *a
 			return fmt.Errorf("get inherited provider credentials %q: %w", member.Provider.Name, err)
 		}
 
-		if !metav1.IsControlledBy(source, member.Provider) || source.UID == "" || !source.DeletionTimestamp.IsZero() {
+		owned := metav1.IsControlledBy(source, member.Provider) && source.UID != ""
+		if !owned || !source.DeletionTimestamp.IsZero() {
 			return errors.New("inherited credential source does not belong to the selected provider")
 		}
 		name := inference.PoolProviderSecretName(pool.Name, member.Provider.Name)
@@ -326,7 +326,8 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, pool *agentzv1alpha1.I
 	case !metav1.IsControlledBy(backend, pool):
 		return ctrl.Result{}, errors.New("pool backend name is owned by another resource")
 	}
-	if err := r.Delete(ctx, backend, client.Preconditions{UID: &backend.UID}); err != nil && !apierrors.IsNotFound(err) {
+	err = r.Delete(ctx, backend, client.Preconditions{UID: &backend.UID})
+	if err != nil && !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, fmt.Errorf("delete pool backend: %w", err)
 	}
 	return ctrl.Result{RequeueAfter: 500 * time.Millisecond}, nil

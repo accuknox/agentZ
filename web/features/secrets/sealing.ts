@@ -14,3 +14,13 @@ export type SecretSealing = {
   submitAction: (agentName: string, ...args: Parameters<Submit>) => ReturnType<Submit>
   cancelAction: (agentName: string, state: FormState, formData: FormData) => Promise<FormState>
 }
+
+export function secretActions(
+  sealing: SecretSealing,
+  agentName: string
+): SealedActions<PrepareSecretInput> {
+  return {
+    prepare: (id, input) => sealing.prepareAction(agentName, id, input),
+    submit: (id, envelope) => sealing.submitAction(agentName, id, envelope),
+  }
+}

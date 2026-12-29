@@ -9,6 +9,8 @@ import (
 	"strings"
 	"text/template"
 
+	"k8s.io/utils/ptr"
+
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 )
 
@@ -37,16 +39,13 @@ func (in Input) selected(ctx context.Context, client gatewayapi.ClientWithRespon
 		return false
 	}
 	current, want := session.JSON200.Data, in.Content
-	if current.Model == nil || current.Model.ProviderID != want.Model.ProviderID || current.Model.Id != want.Model.ModelID {
+	if current.Model == nil {
 		return false
 	}
-	variant := func(name *string) string {
-		if name == nil {
-			return "default"
-		}
-		return *name
+	if current.Model.ProviderID != want.Model.ProviderID || current.Model.Id != want.Model.ModelID {
+		return false
 	}
-	if variant(current.Model.Variant) != variant(want.Variant) {
+	if ptr.Deref(current.Model.Variant, "default") != ptr.Deref(want.Variant, "default") {
 		return false
 	}
 	return want.Agent == nil || current.Agent != nil && *current.Agent == *want.Agent
@@ -79,7 +78,6 @@ func (in Input) selectModel(ctx context.Context, client gatewayapi.ClientWithRes
 			return rejection(agent.StatusCode())
 		}
 	}
-
 	return 0, nil
 }
 
@@ -88,7 +86,7 @@ func (in Input) send(ctx context.Context, client gatewayapi.ClientWithResponsesI
 	if in.Synthetic {
 		body := gatewayapi.SessionSyntheticJSONRequestBody{
 			Id:       &in.MessageID,
-			Text:     in.Content.Text,
+			Text:     strings.TrimSpace(workflowInstruction) + "\n\n" + strings.TrimSpace(in.Content.Text),
 			Delivery: &in.Delivery,
 			Metadata: &metadata,
 		}
@@ -97,10 +95,9 @@ func (in Input) send(ctx context.Context, client gatewayapi.ClientWithResponsesI
 			if len(in.StepIDs) == 1 {
 				description = "1 step finished"
 			}
+			body.Text = in.Content.Text
 			body.Description = &description
 			metadata["agentz.dev/steps"] = in.StepIDs
-		} else {
-			body.Text = strings.TrimSpace(workflowInstruction) + "\n\n" + strings.TrimSpace(body.Text)
 		}
 		resp, err := client.SessionSyntheticWithResponse(ctx, in.Agent, in.Session, body)
 		if err != nil {
@@ -108,7 +105,8 @@ func (in Input) send(ctx context.Context, client gatewayapi.ClientWithResponsesI
 		}
 		if resp.JSON200 != nil {
 			data := resp.JSON200.Data
-			if data.SessionID == in.Session && data.Payload.Text == body.Text && in.matches(data.Id, data.Payload.Metadata) {
+			sent := data.SessionID == in.Session && data.Payload.Text == body.Text
+			if sent && in.matches(data.Id, data.Payload.Metadata) {
 				return http.StatusOK, nil
 			}
 		}
@@ -152,7 +150,8 @@ func (in Input) send(ctx context.Context, client gatewayapi.ClientWithResponsesI
 	}
 	if resp.JSON200 != nil {
 		data := resp.JSON200.Data
-		if data.SessionID == in.Session && data.Payload.Text == body.Text && in.matches(data.Id, data.Payload.Metadata) {
+		sent := data.SessionID == in.Session && data.Payload.Text == body.Text
+		if sent && in.matches(data.Id, data.Payload.Metadata) {
 			return http.StatusOK, nil
 		}
 	}
@@ -215,13 +214,15 @@ func (in Input) resolve(ctx context.Context, client gatewayapi.ClientWithRespons
 			}
 			if kind == "user" && !in.Synthetic {
 				data, err := item.AsOpencodeSessionInboxUser()
-				if err == nil && data.SessionID == in.Session && in.matches(data.Id, data.Payload.Metadata) {
+				queued := err == nil && data.SessionID == in.Session
+				if queued && in.matches(data.Id, data.Payload.Metadata) {
 					return nil
 				}
 			}
 			if kind == "synthetic" && in.Synthetic {
 				data, err := item.AsOpencodeSessionInboxSynthetic()
-				if err == nil && data.SessionID == in.Session && in.matches(data.Id, data.Payload.Metadata) {
+				queued := err == nil && data.SessionID == in.Session
+				if queued && in.matches(data.Id, data.Payload.Metadata) {
 					return nil
 				}
 			}

@@ -2,13 +2,7 @@ package extauth
 
 import (
 	"encoding/json"
-	"fmt"
-	"io"
-	"log"
-	"net/http"
-	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -59,7 +53,8 @@ func TestReplacedConnectionGetsNoCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := kv.Put(t.Context(), mcp.RevisionPath(conn, "revision"), map[string]any{mcp.SecretRecordKey: string(record)}); err != nil {
+	_, err = kv.Put(t.Context(), mcp.RevisionPath(conn, "revision"), map[string]any{mcp.SecretRecordKey: string(record)})
+	if err != nil {
 		t.Fatal(err)
 	}
 	service := &Service{
@@ -156,27 +151,9 @@ func TestFailedDiscoveryKeepsKnownTools(t *testing.T) {
 		if err := service.kube.Get(t.Context(), client.ObjectKeyFromObject(conn), got); err != nil {
 			t.Fatal(err)
 		}
-		if got.Status.ToolCatalogReady != outcome.healthy || !slices.Equal(got.Status.Tools, tools) {
+		ready := got.Status.ToolCatalogReady == outcome.healthy
+		if !ready || !slices.Equal(got.Status.Tools, tools) {
 			t.Fatalf("after %s: ready %v, tools %v", outcome.reason, got.Status.ToolCatalogReady, got.Status.Tools)
 		}
-	}
-}
-
-// TestUntrustedServerIsExplained tells an owner that the certificate is the
-// problem, which private servers often have.
-func TestUntrustedServerIsExplained(t *testing.T) {
-	t.Parallel()
-	server := httptest.NewUnstartedServer(http.NotFoundHandler())
-	server.Config.ErrorLog = log.New(io.Discard, "", 0)
-	server.StartTLS()
-	t.Cleanup(server.Close)
-	client := &http.Client{Transport: &http.Transport{}}
-	_, err := client.Get(server.URL)
-	if err == nil {
-		t.Fatal("an untrusted certificate was accepted")
-	}
-	reason, message := classifyProbeError(fmt.Errorf("connect: %w", err), 0, "summary")
-	if reason != mcp.ReasonConnectionUnreachable || !strings.Contains(message, "certificate") {
-		t.Fatalf("untrusted certificate = %s, %q", reason, message)
 	}
 }

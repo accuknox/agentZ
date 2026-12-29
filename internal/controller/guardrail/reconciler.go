@@ -137,20 +137,20 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 // retireSuperseded removes replaced credentials after every projected copy has
 // synchronized the current one. It reports false while a copy is behind.
 func (r *ConnectionReconciler) retireSuperseded(ctx context.Context, connection *api.GuardrailConnection) (bool, error) {
-	revisions := guardrails.Superseded(connection)
+	revisions := custody.Superseded(connection)
 	if len(revisions) == 0 {
 		return true, nil
 	}
 	path := connection.CredentialPath()
 	copies := &eso.ExternalSecretList{}
-	if err := r.List(ctx, copies, client.MatchingLabels{guardrails.ConnectionUIDLabel: string(connection.UID)}); err != nil {
+	owned := client.MatchingLabels{guardrails.ConnectionUIDLabel: string(connection.UID)}
+	if err := r.List(ctx, copies, owned); err != nil {
 		return false, err
 	}
 	settled := true
 	for i := range copies.Items {
 		item := &copies.Items[i]
-		current := len(item.Spec.DataFrom) == 1 && item.Spec.DataFrom[0].Extract != nil
-		if !current {
+		if len(item.Spec.DataFrom) != 1 || item.Spec.DataFrom[0].Extract == nil {
 			return false, fmt.Errorf("credential projection %s/%s has an unexpected source", item.Namespace, item.Name)
 		}
 		if item.Spec.DataFrom[0].Extract.Key != path {
@@ -175,7 +175,7 @@ func (r *ConnectionReconciler) retireSuperseded(ctx context.Context, connection 
 		}
 	}
 	patch := client.MergeFromWithOptions(connection.DeepCopy(), client.MergeFromWithOptimisticLock{})
-	guardrails.SetSuperseded(connection, nil)
+	custody.ForgetSuperseded(connection)
 	if err := r.Patch(ctx, connection, patch); err != nil {
 		return false, fmt.Errorf("record retired guardrail credentials: %w", err)
 	}
@@ -185,7 +185,8 @@ func (r *ConnectionReconciler) retireSuperseded(ctx context.Context, connection 
 // synchronized reports whether the copy holds the source its spec names. The
 // operator prefixes the synchronized version with the generation it read.
 func synchronized(item *eso.ExternalSecret) bool {
-	if !strings.HasPrefix(item.Status.SyncedResourceVersion, strconv.FormatInt(item.Generation, 10)+"-") {
+	generation := strconv.FormatInt(item.Generation, 10) + "-"
+	if !strings.HasPrefix(item.Status.SyncedResourceVersion, generation) {
 		return false
 	}
 	return slices.ContainsFunc(item.Status.Conditions, func(condition eso.ExternalSecretStatusCondition) bool {
@@ -251,7 +252,8 @@ func (r *ConnectionReconciler) reconcileDelete(ctx context.Context, connection *
 	for _, key := range keys.Data.Keys {
 		// Hosted stores a credential before its connection, so another creation
 		// waiting for this name may already have one here.
-		if !r.CustomerCluster && configuration.Staged(connection) && key != connection.Spec.CredentialRevision {
+		staged := !r.CustomerCluster && configuration.Staged(connection)
+		if staged && key != connection.Spec.CredentialRevision {
 			continue
 		}
 		if err := remove(ctx, path+"/"+key); err != nil {

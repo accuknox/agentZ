@@ -401,7 +401,7 @@ func (s *Service) recordWorkspaceInheritanceFailure(r *http.Request, claims gate
 		},
 	})
 	if err != nil {
-		slog.ErrorContext(r.Context(), "event trail failed Workspace inheritance mutation", slog.Any("err", err))
+		slog.ErrorContext(r.Context(), "event trail failed Workspace inheritance mutation", "error", err)
 	}
 }
 
@@ -464,10 +464,6 @@ func insertWorkspaceResourceSelection(ctx context.Context, q gatewaydb.Querier, 
 	return nil
 }
 
-func (s *Service) selectedOrganizationResourceConflict(ctx context.Context, access resourceAccess, kind agentzv1alpha1.OrganizationResourceKind, name string) (*apiutil.APIError, error) {
-	return organizationResourceConflict(ctx, s.db.queries, access, kind, name)
-}
-
 // organizationResourceConflict refuses to delete a resource that a Workspace on
 // the same target inherits. Call it under GatewayLockOrganization with the delete
 // it guards: replaceWorkerInheritance takes that lock to look for the delete.
@@ -491,15 +487,13 @@ func organizationResourceConflict(ctx context.Context, q gatewaydb.Querier, acce
 			return nil, fmt.Errorf("parse resource installation: %w", err)
 		}
 	}
-	rows, err := q.GatewayListWorkspacesSelectingOrganizationResource(
-		ctx,
-		gatewaydb.GatewayListWorkspacesSelectingOrganizationResourceParams{
-			OrganizationID: access.organizationID,
-			Resource:       resource,
-			ResourceName:   name,
-			InstallationID: installation,
-		},
-	)
+	params := gatewaydb.GatewayListWorkspacesSelectingOrganizationResourceParams{
+		OrganizationID: access.organizationID,
+		Resource:       resource,
+		ResourceName:   name,
+		InstallationID: installation,
+	}
+	rows, err := q.GatewayListWorkspacesSelectingOrganizationResource(ctx, params)
 	if err != nil {
 		return nil, fmt.Errorf("list Workspaces selecting Organisation resource: %w", err)
 	}
@@ -721,7 +715,8 @@ func (s *Service) addExternalAgentConsumers(ctx context.Context, workspace gatew
 				Kind: gatewayapi.InheritedResourceConsumerKindExternalAgent,
 				Name: assignment.ClientID,
 			}
-			if ref.Scope == agentzv1alpha1.ResourceScopeOrganisation && !slices.Contains(consumers[ref.Name], consumer) {
+			organisation := ref.Scope == agentzv1alpha1.ResourceScopeOrganisation
+			if organisation && !slices.Contains(consumers[ref.Name], consumer) {
 				consumers[ref.Name] = append(consumers[ref.Name], consumer)
 			}
 		}

@@ -23,7 +23,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"path"
 	"strings"
 
@@ -126,7 +125,8 @@ func (s *Service) serveAgentFile(w http.ResponseWriter, r *http.Request, rawAgen
 			return
 		}
 		paths := []string{r.URL.Query().Get("path")}
-		if operation != pb.AgentFileOperation_AGENT_FILE_OPERATION_WRITE && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+		upload := r.Method == http.MethodPost || r.Method == http.MethodPut
+		if operation != pb.AgentFileOperation_AGENT_FILE_OPERATION_WRITE && upload {
 			raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, filesystemProxyBodyLimit))
 			if err != nil {
 				apiutil.WriteError(w, r, apiutil.BadRequest("Invalid file request", err))
@@ -288,8 +288,4 @@ func (s *Service) deleteChatAttachments(ctx context.Context, namespace, agent, s
 		return err
 	}
 	return s.localFiles().DeleteChatAttachments(ctx, resolved.Agent, sessionID)
-}
-
-func (s *Service) filesystemTarget(resolved *resolvedAgent) (*url.URL, error) {
-	return runtime.FilesystemURL(resolved.Agent, s.cfg.FilesystemTargetOverride)
 }

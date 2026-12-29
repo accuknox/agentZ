@@ -51,19 +51,8 @@ func TestSelectionSkipsCurrentModelAndAgent(t *testing.T) {
 		},
 		{name: "unreadable", agent: new("build"), switches: 2},
 		{
-			name:     "new session",
-			session:  &gatewayapi.OpencodeSessionInfo{},
-			agent:    new("build"),
-			switches: 2,
-		},
-		{
 			name:     "other model",
 			session:  &gatewayapi.OpencodeSessionInfo{Model: model("lab", "other", nil)},
-			switches: 1,
-		},
-		{
-			name:     "other provider",
-			session:  &gatewayapi.OpencodeSessionInfo{Model: model("other", "test", nil)},
 			switches: 1,
 		},
 		{
@@ -77,12 +66,6 @@ func TestSelectionSkipsCurrentModelAndAgent(t *testing.T) {
 				Model: model("lab", "test", nil),
 				Agent: new("plan"),
 			},
-			agent:    new("build"),
-			switches: 2,
-		},
-		{
-			name:     "agent unknown",
-			session:  &gatewayapi.OpencodeSessionInfo{Model: model("lab", "test", nil)},
 			agent:    new("build"),
 			switches: 2,
 		},

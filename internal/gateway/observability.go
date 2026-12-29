@@ -38,14 +38,14 @@ func (s *Service) authorizeObservability(ctx context.Context, agentName string, 
 	if sessionID == nil {
 		return access, nil
 	}
-	_, _, err := s.authorizeChat(ctx, access, agentName, strings.TrimSpace(*sessionID))
+	session := strings.TrimSpace(*sessionID)
+	_, _, err := s.authorizeChat(ctx, access, agentName, session)
 	if err != nil {
 		return resourceAccess{}, mapGatewayStoreError("get conversation", err)
 	}
 	if access.workspaceType != gatewaydb.WorkspaceTypeCoding {
 		return access, nil
 	}
-	session := strings.TrimSpace(*sessionID)
 	if session == "" {
 		return resourceAccess{}, resourceForbidden(errors.New("a coding conversation is required for observability"))
 	}
@@ -80,7 +80,8 @@ func (s *Service) stillObserves(agentName, sessionID string, before playbackAgen
 			return apiErr
 		}
 		// Older Hosted agents acquire a UID on the first edit. Their creation time stays fixed.
-		if !before.createdAt.Equal(after.createdAt) || (before.uid != "" && before.uid != after.uid) {
+		replaced := before.uid != "" && before.uid != after.uid
+		if !before.createdAt.Equal(after.createdAt) || replaced {
 			return agentNotFound(agentName)
 		}
 		return nil
@@ -114,16 +115,9 @@ func (s *Service) ListTraceSessions(w http.ResponseWriter, r *http.Request, agen
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	startedAfter := time.Unix(0, 0).UTC()
-	startedBefore := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
-	if params.StartedAfter != nil {
-		startedAfter = params.StartedAfter.UTC()
-	}
-	if params.StartedBefore != nil {
-		startedBefore = params.StartedBefore.UTC()
-	}
-	if startedAfter.After(startedBefore) {
-		apiutil.WriteError(w, r, apiutil.BadRequest("started_after must be before or equal to started_before", errBadRequest))
+	startedAfter, startedBefore, apiErr := startedRange(params.StartedAfter, params.StartedBefore)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
@@ -212,7 +206,9 @@ func (s *Service) ListSpans(w http.ResponseWriter, r *http.Request, agentName ga
 	}
 
 	items := make([]gatewayapi.Span, 0, limit)
+	// Content requests point into content, so it must never grow past limit.
 	content := make([]gatewayapi.SpanRecording, 0, limit)
+	var missing contentRequest
 	var next string
 	for i, row := range rows {
 		if i == limit {
@@ -262,13 +258,10 @@ func (s *Service) ListSpans(w http.ResponseWriter, r *http.Request, agentName ga
 			},
 			ToolError: "null",
 		})
-	}
-	var missing contentRequest
-	for i := range content {
-		row, item := rows[i], &content[i]
 		if !row.InstallationID.Valid {
 			continue
 		}
+		item := &content[len(content)-1]
 		from := contentSource{
 			kind:    pb.ObservedValue_TRACE,
 			owner:   owner.uid,
@@ -357,10 +350,11 @@ func (s *Service) GetSpanDetail(w http.ResponseWriter, r *http.Request, agentNam
 			start:   row.StartTime,
 			expires: row.DetailExpiresAt,
 		}
-		if row.SpanClass == "tool" {
+		switch row.SpanClass {
+		case "tool":
 			missing.field(from, pb.ObservedValue_TOOL_ARGUMENTS, &gap, func(data []byte) { row.ToolArguments = data })
 			missing.field(from, pb.ObservedValue_TOOL_RESULT, &gap, func(data []byte) { row.ToolResult = data })
-		} else {
+		default:
 			missing.field(from, pb.ObservedValue_INPUT_MESSAGES, &gap, func(data []byte) { row.InputMessages = data })
 			missing.field(from, pb.ObservedValue_OUTPUT_MESSAGES, &gap, func(data []byte) { row.OutputMessages = data })
 		}

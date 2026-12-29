@@ -78,22 +78,17 @@ func (a *callerAuth) authorize(ctx context.Context, method string) error {
 	if err := a.reviewCaller(ctx); err != nil {
 		return err
 	}
-	if want := runtimeContract(method); want != "" {
-		got := metadata.ValueFromIncomingContext(ctx, contractHeader)
-		if len(got) != 1 || got[0] != want {
-			st, err := status.New(
-				codes.FailedPrecondition,
-				"Worker components on this cluster have incompatible versions. Ask its administrator to finish the upgrade.",
-			).WithDetails(
-				&runtimepb.ContractMismatch{},
-			)
-			if err != nil {
-				return err
-			}
-			return st.Err()
-		}
+	want := runtimeContract(method)
+	got := metadata.ValueFromIncomingContext(ctx, contractHeader)
+	if want == "" || len(got) == 1 && got[0] == want {
+		return nil
 	}
-	return nil
+	const upgrade = "Worker components on this cluster have incompatible versions. Ask its administrator to finish the upgrade."
+	st, err := status.New(codes.FailedPrecondition, upgrade).WithDetails(&runtimepb.ContractMismatch{})
+	if err != nil {
+		return err
+	}
+	return st.Err()
 }
 
 const contractHeader = "agentz-runtime-contract"

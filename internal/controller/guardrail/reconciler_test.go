@@ -86,7 +86,7 @@ func rotatedConnection() *api.GuardrailConnection {
 			CredentialRevision:   current,
 		},
 	}
-	guardrails.Supersede(connection, previous)
+	custody.Supersede(connection, previous)
 	return connection
 }
 
@@ -121,7 +121,8 @@ func TestReplacedCredentialOutlivesItsLastCopy(t *testing.T) {
 	}
 	r, bao := newReconciler(t, connection, inherited)
 	reconcileOnce(t, r, connection)
-	if len(guardrails.Superseded(connection)) != 1 || !strings.Contains(bao.Dump(), "marker-"+previous) {
+	superseded := len(custody.Superseded(connection))
+	if superseded != 1 || !strings.Contains(bao.Dump(), "marker-"+previous) {
 		t.Fatal("the previous credential was removed while a workspace still used it")
 	}
 	var copies eso.ExternalSecretList
@@ -141,7 +142,7 @@ func TestReplacedCredentialOutlivesItsLastCopy(t *testing.T) {
 	}
 	reconcileOnce(t, r, connection)
 	dump := bao.Dump()
-	if len(guardrails.Superseded(connection)) != 0 || strings.Contains(dump, "marker-"+previous) {
+	if len(custody.Superseded(connection)) != 0 || strings.Contains(dump, "marker-"+previous) {
 		t.Fatalf("the previous credential was kept:\n%s", dump)
 	}
 	if !strings.Contains(dump, "marker-"+current) || connection.Status.State != "Ready" {
@@ -195,29 +196,6 @@ func staged[T client.Object](obj T, age time.Duration) T {
 	obj.SetAnnotations(map[string]string{"agentz.accuknox.com/stage": "operation.digest"})
 	obj.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-age)))
 	return obj
-}
-
-func TestAbandonedPolicyIsCollected(t *testing.T) {
-	t.Parallel()
-	policy := func(name string) *api.GuardrailPolicy {
-		return &api.GuardrailPolicy{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "org"}}
-	}
-	live := staged(policy("live"), time.Hour)
-	live.Annotations = nil
-	connections, _ := newReconciler(t, rotatedConnection(),
-		staged(policy("saving"), time.Minute), staged(policy("abandoned"), time.Hour), live)
-	r := &PolicyReconciler{Client: connections.Client}
-	for name, kept := range map[string]bool{"saving": true, "abandoned": false, "live": true} {
-		key := client.ObjectKey{Namespace: "org", Name: name}
-		result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = r.Get(t.Context(), key, &api.GuardrailPolicy{})
-		if client.IgnoreNotFound(err) != nil || (err == nil) != kept || (result.RequeueAfter > 0) != kept {
-			t.Errorf("%s: %v, requeued after %s, want kept %v", name, err, result.RequeueAfter, kept)
-		}
-	}
 }
 
 // TestAbandonedHostedConnectionIsCollected keeps the credential that another

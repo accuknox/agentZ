@@ -343,7 +343,8 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 			"create_workflow", "get_workflow", "list_workflows", "delete_workflows",
 			"create_workflow_schedule", "list_workflow_schedules", "delete_workflow_schedule", "update_workflow_schedule",
 			"list_workflow_runs", "get_workflow_run", "start_workflow_run", "cancel_workflow_run",
-			"create_dashboard", "get_dashboard", "query_dashboard", "update_dashboard", "list_dashboards", "delete_dashboard", "publish_dashboard_data",
+			"create_dashboard", "get_dashboard", "query_dashboard", "update_dashboard", "list_dashboards", "delete_dashboard",
+			"publish_dashboard_data",
 		)
 	}
 	if !general || !agt.Spec.Memory.Enabled {

@@ -17,6 +17,7 @@ limitations under the License.
 package workflowrun
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -140,7 +141,8 @@ func (r *BatchReconciler) release(ctx context.Context, wf *wfv1.Workflow) (ctrl.
 	case err != nil:
 		return ctrl.Result{}, fmt.Errorf("read registration of batch %s: %w", wf.Name, err)
 	case registered:
-		if err := steps.Release(ctx, r.Client, wf); err != nil && !errors.Is(err, steps.ErrCanceled) {
+		err := steps.Release(ctx, r.Client, wf)
+		if err != nil && !errors.Is(err, steps.ErrCanceled) {
 			return ctrl.Result{}, fmt.Errorf("release batch %s: %w", wf.Name, err)
 		}
 		return ctrl.Result{}, nil
@@ -273,28 +275,25 @@ func (r *BatchReconciler) failUnstartable(ctx context.Context, wf *wfv1.Workflow
 		}
 		failed := pod.DeepCopy()
 		failed.Status.Phase = corev1.PodFailed
+		failed.Status.Reason, failed.Status.Message = steps.UnschedulableReason, steps.Unschedulable(pod)
 		if never {
 			queue := &kueue.ClusterQueue{}
 			err := r.Get(ctx, client.ObjectKey{Name: pod.Labels[agentzv1alpha1.TenantNameLabel]}, queue)
 			if client.IgnoreNotFound(err) != nil {
 				return fmt.Errorf("get step quota: %w", err)
 			}
-			failed.Status.Reason = steps.InadmissibleReason
-			failed.Status.Message = steps.Inadmissible(pod, queue)
-		} else {
-			failed.Status.Reason = steps.UnschedulableReason
-			failed.Status.Message = steps.Unschedulable(pod)
-			cause = failed.Status.Message
-			if cause == "" {
-				continue
-			}
+			failed.Status.Reason, failed.Status.Message = steps.InadmissibleReason, steps.Inadmissible(pod, queue)
+		}
+		if failed.Status.Message == "" {
+			continue
 		}
 		// The scheduler may bind the pod meanwhile.
 		patch := client.MergeFromWithOptions(pod, client.MergeFromWithOptimisticLock{})
 		if err := r.Status().Patch(ctx, failed, patch); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("fail pod %s: %w", pod.Name, err)
 		}
-		slog.WarnContext(ctx, "step cannot start", "namespace", pod.Namespace, "pod", pod.Name, "cause", cause)
+		slog.WarnContext(ctx, "step cannot start",
+			"namespace", pod.Namespace, "pod", pod.Name, "cause", cmp.Or(cause, failed.Status.Message))
 	}
 	return nil
 }

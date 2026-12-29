@@ -10,7 +10,6 @@ import (
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	esv1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	corev1 "k8s.io/api/core/v1"
-
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
@@ -38,10 +37,8 @@ type kubeClients struct {
 
 func (k kubeClients) chatStepsActive(ctx context.Context, namespace, agent, session string) (bool, error) {
 	var runs agentzv1alpha1.StepRunList
-	err := k.cache.List(
-		ctx, &runs, ctrlclient.InNamespace(namespace),
-		ctrlclient.MatchingFields{workerruntime.ActiveChatIndex: agent + "/" + session},
-	)
+	active := ctrlclient.MatchingFields{workerruntime.ActiveChatIndex: agent + "/" + session}
+	err := k.cache.List(ctx, &runs, ctrlclient.InNamespace(namespace), active)
 	return len(runs.Items) != 0, err
 }
 

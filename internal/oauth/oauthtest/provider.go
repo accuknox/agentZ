@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -127,7 +128,8 @@ func (p *Provider) grant(form url.Values) (int, map[string]any) {
 		delete(p.codes, form.Get("code"))
 		sum := sha256.Sum256([]byte(form.Get("code_verifier")))
 		proven := base64.RawURLEncoding.EncodeToString(sum[:]) == asked.Get("code_challenge")
-		if !ok || !proven || form.Get("redirect_uri") != asked.Get("redirect_uri") || form.Get("client_id") != asked.Get("client_id") {
+		same := form.Get("redirect_uri") == asked.Get("redirect_uri") && form.Get("client_id") == asked.Get("client_id")
+		if !ok || !proven || !same {
 			return http.StatusBadRequest, invalid
 		}
 	case "refresh_token":
@@ -177,14 +179,14 @@ func (p *Provider) Requests(grantType string) int {
 func (p *Provider) Replayed() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return append([]string(nil), p.spent...)
+	return slices.Clone(p.spent)
 }
 
 // Revoked returns the tokens that were revoked.
 func (p *Provider) Revoked() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return append([]string(nil), p.revoked...)
+	return slices.Clone(p.revoked)
 }
 
 // Drop is an Intercept that closes the connection without an answer.
@@ -205,7 +207,8 @@ func reply(w http.ResponseWriter, status int, body map[string]any) {
 // Leaks returns the secret markers found in text.
 func Leaks(text string) []string {
 	var found []string
-	for _, marker := range []string{"synthetic-code", "synthetic-access", "synthetic-refresh", "synthetic-client-secret"} {
+	markers := []string{"synthetic-code", "synthetic-access", "synthetic-refresh", "synthetic-client-secret"}
+	for _, marker := range markers {
 		if strings.Contains(text, marker) {
 			found = append(found, marker)
 		}

@@ -281,7 +281,8 @@ func TestOneOffPastStartDeadline(t *testing.T) {
 	if err := r.List(t.Context(), &runs, client.InNamespace(schedule.Namespace)); err != nil {
 		t.Fatal(err)
 	}
-	if len(runs.Items) != 1 || runs.Items[0].Annotations[agentzv1alpha1.WorkflowRunAnnotationSkipped] == "" {
+	recorded := len(runs.Items) == 1 && runs.Items[0].Annotations[agentzv1alpha1.WorkflowRunAnnotationSkipped] != ""
+	if !recorded {
 		t.Fatal("a one-off run missed its 60-second deadline without a skip record")
 	}
 }

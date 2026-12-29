@@ -43,36 +43,10 @@ func init() {
 	configurationRepairs["GuardrailPolicy"] = (*Service).repairGuardrail
 }
 
-type guardrailTarget struct {
-	list      func(context.Context, *pb.ListGuardrailsRequest) (*pb.GuardrailPage, error)
-	stage     func(context.Context, *pb.GuardrailWrite) (*pb.GuardrailRecord, error)
-	save      func(context.Context, *pb.GuardrailWrite) (*pb.GuardrailRecord, error)
-	resolve   func(context.Context, *pb.GuardrailChange) (*pb.GuardrailRecord, error)
-	remove    func(context.Context, *pb.GuardrailChange) (*pb.GuardrailDeletion, error)
-	effective func(context.Context, *pb.EffectiveGuardrailsRequest) (*pb.EffectiveGuardrails, error)
-	browse    func(context.Context, *pb.BrowseGuardrailsRequest) (*pb.BrowseGuardrailsResponse, error)
-}
-
-func (s *Service) guardrailTarget(a resourceAccess) (guardrailTarget, error) {
-	if a.installationID == "" {
-		target := configuration.Target{Reader: s.kube.authorityReader(), Writer: s.kube.client}
-		local := runtime.HostedGuardrails(target, s.baoKV, a.namespace, a.owner)
-		return guardrailTarget{local.List, local.Stage, local.Save, local.Resolve, local.Delete, local.Effective, local.Browse}, nil
-	}
-	conn, err := s.clusterConn(a.installationID)
-	if err != nil {
-		return guardrailTarget{}, err
-	}
-	remote := pb.NewGuardrailsClient(conn)
-	return guardrailTarget{
-		list:      remoteCall(remote.List),
-		stage:     remoteCall(remote.Stage),
-		save:      remoteCall(remote.Save),
-		resolve:   remoteCall(remote.Resolve),
-		remove:    remoteCall(remote.Delete),
-		effective: remoteCall(remote.Effective),
-		browse:    remoteCall(remote.Browse),
-	}, nil
+func (s *Service) guardrailTarget(a resourceAccess) (pb.GuardrailsClient, error) {
+	return runtimeClient(s, a, &pb.Guardrails_ServiceDesc, pb.NewGuardrailsClient, func(target configuration.Target) any {
+		return runtime.HostedGuardrails(target, s.baoKV, a.namespace, a.owner)
+	})
 }
 
 // listGuardrails reads every page of one kind in a's own scope.
@@ -82,18 +56,10 @@ func (s *Service) listGuardrails(ctx context.Context, a resourceAccess, kind pb.
 		return nil, err
 	}
 	req := &pb.ListGuardrailsRequest{Scope: a.configurationScope(), Kind: kind, Name: name}
-	var records []*pb.GuardrailRecord
-	for {
-		page, err := target.list(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		records = append(records, page.Items...)
-		if page.NextPageToken == "" {
-			return records, nil
-		}
-		req.PageToken = page.NextPageToken
-	}
+	return listAll(func(token string) (*pb.GuardrailPage, error) {
+		req.PageToken = token
+		return target.List(ctx, req)
+	})
 }
 
 func (s *Service) getGuardrail(ctx context.Context, a resourceAccess, kind pb.GuardrailKind, name string) (*pb.GuardrailRecord, *apiutil.APIError) {
@@ -164,7 +130,7 @@ func (s *Service) saveGuardrail(ctx context.Context, a resourceAccess, w guardra
 		return nil, configurationError(err)
 	}
 	if a.installationID != "" {
-		_, err := target.list(ctx, &pb.ListGuardrailsRequest{
+		_, err := target.List(ctx, &pb.ListGuardrailsRequest{
 			Scope: a.configurationScope(),
 			Kind:  w.kind,
 			Name:  w.name,
@@ -196,19 +162,21 @@ func (s *Service) saveGuardrail(ctx context.Context, a resourceAccess, w guardra
 		}
 	}
 	row, item, apiErr := submitConfiguration(ctx, s, a, row, fresh, configurationWriter[*pb.GuardrailRecord]{
-		stage: withChange(write, &write.Change, target.stage),
-		save:  withChange(write, &write.Change, target.save),
+		stage: withChange(write, &write.Change, target.Stage),
+		save:  withChange(write, &write.Change, target.Save),
 		resolve: func(ctx context.Context, change *pb.ConfigurationChange) (*pb.GuardrailRecord, error) {
-			return target.resolve(ctx, &pb.GuardrailChange{Kind: w.kind, Change: change})
+			return target.Resolve(ctx, &pb.GuardrailChange{Kind: w.kind, Change: change})
 		},
 	})
 	if apiErr != nil {
-		if w.kind == guardrailConnections && a.installationID != "" && row.Uid == "" && apiErr.Status < 500 {
+		rejected := apiErr.Status < 500
+		if w.kind == guardrailConnections && a.installationID != "" && row.Uid == "" && rejected {
 			s.discardRejectedStage(ctx, row)
 		}
 		// A concurrent retry can lose the binding while the first request still needs the credential.
-		if w.credentials != nil && apiErr.Status < 500 && s.confirmConfiguration(ctx, row, "rejected") == nil {
-			if err := custody.Remover(s.baoKV, false)(context.WithoutCancel(ctx), path); err != nil {
+		if w.credentials != nil && rejected && s.confirmConfiguration(ctx, row, "rejected") == nil {
+			remove := custody.Remover(s.baoKV, false)
+			if err := remove(context.WithoutCancel(ctx), path); err != nil {
 				apiErr.Cause = errors.Join(apiErr.Cause, err)
 			}
 		}
@@ -259,7 +227,7 @@ func (s *Service) removeGuardrail(ctx context.Context, a resourceAccess, row gat
 	if row.Kind == guardrailKinds[guardrailPolicies] {
 		kind = guardrailPolicies
 	}
-	deletion, err := target.remove(ctx, &pb.GuardrailChange{Kind: kind, Change: configurationChange(a, row)})
+	deletion, err := target.Delete(ctx, &pb.GuardrailChange{Kind: kind, Change: configurationChange(a, row)})
 	if err != nil {
 		return s.failedConfiguration(ctx, row, err)
 	}
@@ -312,7 +280,7 @@ func (s *Service) repairGuardrail(ctx context.Context, a resourceAccess, row gat
 	if err != nil {
 		return configurationError(err)
 	}
-	item, err := target.resolve(ctx, &pb.GuardrailChange{Kind: kind, Change: configurationChange(a, row)})
+	item, err := target.Resolve(ctx, &pb.GuardrailChange{Kind: kind, Change: configurationChange(a, row)})
 	if err != nil {
 		return s.failedConfiguration(ctx, row, err)
 	}
@@ -320,35 +288,19 @@ func (s *Service) repairGuardrail(ctx context.Context, a resourceAccess, row gat
 }
 
 func (s *Service) guardrailCredentialAuthorized(ctx context.Context, op gatewaydb.CredentialOperation) (bool, error) {
-	if op.WorkspaceID.Valid {
-		workspace, err := s.credentialWorkspace(ctx, op)
-		if err != nil {
-			return false, err
-		}
-		if workspace.DeletedAt.Valid || workspace.InstallationID.Bytes != op.InstallationID {
-			return false, nil
-		}
-	}
 	cfg, err := runtime.ParseGuardrailConfiguration(op.Configuration)
 	if err != nil {
 		return false, err
 	}
-	effective, err := authorization.New(s.db.queries).Resolve(ctx, authorization.Subject{
-		UserID:         op.ActorID,
-		OrganizationID: op.OrganizationID,
-	})
-	if err != nil {
+	author, live, err := s.credentialAuthor(ctx, op)
+	if err != nil || !live {
 		return false, err
 	}
 	operation := authorization.OperationUpdateGuardrailConnection
 	if cfg.New {
 		operation = authorization.OperationCreateGuardrailConnection
 	}
-	scope := authorization.Scope{
-		OrganizationID: op.OrganizationID,
-		WorkspaceID:    op.WorkspaceID.String,
-	}
-	return effective.Allows(scope, operation), nil
+	return author.allows(operation), nil
 }
 
 // reserveGuardrailConnection stages the connection that op's credential creates.

@@ -1,3 +1,4 @@
+-- +goose Up
 CREATE TABLE sources (
   id BLOB PRIMARY KEY,
   sequence INTEGER NOT NULL
@@ -59,3 +60,11 @@ CREATE TABLE purged (
 CREATE TABLE retired (
   scope TEXT PRIMARY KEY
 ) STRICT;
+
+-- +goose Down
+DROP TABLE retired;
+DROP TABLE purged;
+DROP TABLE gaps;
+DROP TABLE detail;
+DROP TABLE reports;
+DROP TABLE sources;

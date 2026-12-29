@@ -48,7 +48,8 @@ func Discover(ctx context.Context, client *http.Client, endpoint string, known S
 	if err != nil {
 		return server, fmt.Errorf("parse endpoint: %w", err)
 	}
-	for _, value := range []string{endpoint, known.Issuer, known.AuthorizationEndpoint, known.TokenEndpoint, known.RegistrationEndpoint, known.Resource} {
+	given := []string{endpoint, known.Issuer, known.AuthorizationEndpoint, known.TokenEndpoint, known.RegistrationEndpoint, known.Resource}
+	for _, value := range given {
 		if value == "" {
 			continue
 		}
@@ -132,7 +133,10 @@ func discoverResource(ctx context.Context, client *http.Client, target *url.URL)
 // coversResource reports whether resource names target or one of its parents.
 func coversResource(resource string, target *url.URL) bool {
 	parent, err := url.Parse(resource)
-	if err != nil || !strings.EqualFold(parent.Host, target.Host) || parent.Scheme != target.Scheme {
+	if err != nil {
+		return false
+	}
+	if !strings.EqualFold(parent.Host, target.Host) || parent.Scheme != target.Scheme {
 		return false
 	}
 	return strings.HasPrefix(strings.TrimRight(target.Path, "/")+"/", strings.TrimRight(parent.Path, "/")+"/")
@@ -171,10 +175,12 @@ func checkServer(meta oauthex.AuthServerMeta, issuer string) error {
 	if strings.TrimRight(meta.Issuer, "/") != strings.TrimRight(issuer, "/") {
 		return fmt.Errorf("%w: its metadata names another issuer", ErrNotDiscovered)
 	}
-	if len(meta.ResponseTypesSupported) > 0 && !slices.Contains(meta.ResponseTypesSupported, "code") {
+	supportsCode := len(meta.ResponseTypesSupported) == 0 || slices.Contains(meta.ResponseTypesSupported, "code")
+	if !supportsCode {
 		return fmt.Errorf("%w: it does not support authorization codes", ErrNotDiscovered)
 	}
-	if len(meta.CodeChallengeMethodsSupported) > 0 && !slices.Contains(meta.CodeChallengeMethodsSupported, "S256") {
+	supportsPKCE := len(meta.CodeChallengeMethodsSupported) == 0 || slices.Contains(meta.CodeChallengeMethodsSupported, "S256")
+	if !supportsPKCE {
 		return fmt.Errorf("%w: it does not support PKCE with S256", ErrNotDiscovered)
 	}
 	for _, endpoint := range []string{meta.RegistrationEndpoint, meta.RevocationEndpoint} {

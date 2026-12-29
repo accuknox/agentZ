@@ -38,11 +38,12 @@ export function useClusters(organizationId: string, initial: Cluster[], clusterI
       )
       for await (const { clusters, snapshot } of events) {
         if (controller.signal.aborted) return
-        if (snapshot) setRows(clusters)
-        else {
-          const changes = new Map(clusters.map((row) => [row.id, row]))
-          setRows((previous) => previous?.map((row) => changes.get(row.id) ?? row))
+        if (snapshot) {
+          setRows(clusters)
+          continue
         }
+        const changes = new Map(clusters.map((row) => [row.id, row]))
+        setRows((previous) => previous?.map((row) => changes.get(row.id) ?? row))
       }
     }
     void watch()

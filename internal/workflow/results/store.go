@@ -46,7 +46,8 @@ func (c *Completion) Validate(identity api.InstallationIdentity) error {
 	}
 	if ref := run.Spec.ScheduleRef; ref != nil {
 		owner := metav1.GetControllerOf(run)
-		if owner == nil || owner.Kind != "WorkflowSchedule" || owner.Name != ref.Name || owner.UID == "" {
+		scheduled := owner != nil && owner.Kind == "WorkflowSchedule"
+		if !scheduled || owner.Name != ref.Name || owner.UID == "" {
 			return errors.New("workflow result has no original schedule")
 		}
 	}
@@ -66,10 +67,11 @@ func (s *Store) Identity(ctx context.Context) (api.InstallationIdentity, error) 
 	if err := s.Reader.Get(ctx, client.ObjectKey{Name: api.InstallationName}, &inst); err != nil {
 		return api.InstallationIdentity{}, err
 	}
-	if inst.Spec.Identity == nil || inst.Spec.Identity.InstallationID == "" || inst.Spec.Identity.OrganizationID == "" {
+	identity := inst.Spec.Identity
+	if identity == nil || identity.InstallationID == "" || identity.OrganizationID == "" {
 		return api.InstallationIdentity{}, errors.New("unbound workflow result store")
 	}
-	return *inst.Spec.Identity, nil
+	return *identity, nil
 }
 
 func prefix(id api.InstallationIdentity) string {
@@ -207,7 +209,8 @@ func (s *Store) Read(ctx context.Context, id api.InstallationIdentity, k string)
 		return nil, "", err
 	}
 	var result Completion
-	if len(data) > MaxBytes || json.Unmarshal(data, &result) != nil || result.Validate(id) != nil || aws.ToString(obj.ETag) == "" {
+	valid := len(data) <= MaxBytes && json.Unmarshal(data, &result) == nil && result.Validate(id) == nil
+	if !valid || aws.ToString(obj.ETag) == "" {
 		return nil, "", errors.New("invalid stored workflow result")
 	}
 	want, err := key(id, result.Run.Spec.Delivery.WorkspaceUID, string(result.Run.UID))

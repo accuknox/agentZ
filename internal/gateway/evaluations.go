@@ -25,7 +25,6 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/gateway/workflow"
 	workflowdb "github.com/accuknox/agentz/internal/gateway/workflow/db"
 	"github.com/accuknox/agentz/internal/link"
 	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
@@ -49,16 +48,7 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	var definition gatewayapi.Workflow
-	if access.installationID != "" {
-		definition, apiErr = s.placedWorkflow(r.Context(), access, agentName, workflowName)
-	} else {
-		var err error
-		definition, err = workflow.Get(r.Context(), s.db.pool, access.namespace, agentName, workflowName)
-		if err != nil {
-			apiErr = workflow.MapGetError(err)
-		}
-	}
+	definition, apiErr := s.placedWorkflow(r.Context(), access, agentName, workflowName)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -95,7 +85,8 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		apiutil.WriteError(w, r, apiutil.BadRequest("Review the highlighted fields", nil, fields...))
 		return
 	}
-	if apiErr := target.validate(r.Context(), &definition, input.Models, input.Judge, raw); apiErr != nil {
+	apiErr = target.validate(r.Context(), &definition, input.Models, input.Judge, raw)
+	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
@@ -163,7 +154,8 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 			apiutil.WriteError(w, r, apiutil.RequestFailed(marshalErr))
 			return
 		}
-		if previous.OwnerID != access.userID || previous.AgentUid != target.agent.Uid || !bytes.Equal(canonical, request) {
+		same := previous.OwnerID == access.userID && previous.AgentUid == target.agent.Uid
+		if !same || !bytes.Equal(canonical, request) {
 			apiutil.WriteError(w, r, apiutil.Conflict("Evaluation ID belongs to different settings", nil))
 			return
 		}
@@ -582,7 +574,8 @@ func (s *evaluationWork) advanceEvaluationRuns(ctx context.Context, result *gate
 			ModelJson:      model,
 			TimeoutSeconds: result.Request.TimeoutSeconds,
 		}
-		if execution.State == gatewayapi.EvaluationExecutionStateQueued && !slices.Contains(s.job.Issued, name) {
+		queued := execution.State == gatewayapi.EvaluationExecutionStateQueued
+		if queued && !slices.Contains(s.job.Issued, name) {
 			if req.WorkflowJson, err = json.Marshal(result.Workflow); err != nil {
 				return err
 			}
@@ -603,7 +596,9 @@ func (s *evaluationWork) advanceEvaluationRuns(ctx context.Context, result *gate
 			}
 			return err
 		}
-		if next.RunName != name || req.Uid != "" && req.Uid != uid || uid == "" && next.State != gatewayapi.EvaluationExecutionStateError {
+		replaced := req.Uid != "" && req.Uid != uid
+		untracked := uid == "" && next.State != gatewayapi.EvaluationExecutionStateError
+		if next.RunName != name || replaced || untracked {
 			return errors.New("evaluation candidate identity changed")
 		}
 		s.uids[name] = uid
@@ -684,7 +679,8 @@ func (s *Service) deleteEvaluation(ctx context.Context, claim workflowdb.RunEval
 func (s *evaluationWork) cleanup(ctx context.Context, result *gatewayapi.WorkflowEvaluation, deleting bool) (bool, error) {
 	runs := map[string]string{}
 	for _, execution := range result.Executions {
-		if deleting || execution.State == gatewayapi.EvaluationExecutionStateRunning || execution.State == gatewayapi.EvaluationExecutionStateQueued {
+		active := execution.State == gatewayapi.EvaluationExecutionStateRunning || execution.State == gatewayapi.EvaluationExecutionStateQueued
+		if deleting || active {
 			runs[execution.RunName] = s.uids[execution.RunName]
 		}
 	}
@@ -768,7 +764,7 @@ func (s *evaluationWork) judgeEvaluation(ctx context.Context, result *gatewayapi
 		return fmt.Errorf("read session status: HTTP %d", active.StatusCode())
 	}
 	for _, i := range judging {
-		err := s.advanceJudge(ctx, upstream, job, result, i, active.JSON200.Data)
+		err := s.advanceJudge(ctx, upstream, result, i, active.JSON200.Data)
 		var failure judgeFailure
 		if errors.As(err, &failure) {
 			execution := &result.Executions[i]
@@ -797,7 +793,8 @@ func judgeSession(job workflowdb.WorkflowRunEvaluation, index int) string {
 }
 
 // advanceJudge starts, polls or finishes one execution's judgment.
-func (s *evaluationWork) advanceJudge(ctx context.Context, upstream gatewayapi.ClientWithResponsesInterface, job workflowdb.WorkflowRunEvaluation, result *gatewayapi.WorkflowEvaluation, index int, active map[string]gatewayapi.OpencodeSessionActive) error {
+func (s *evaluationWork) advanceJudge(ctx context.Context, upstream gatewayapi.ClientWithResponsesInterface, result *gatewayapi.WorkflowEvaluation, index int, active map[string]gatewayapi.OpencodeSessionActive) error {
+	job := s.job
 	agent := job.AgentName
 	session := judgeSession(job, index)
 	execution := &result.Executions[index]
@@ -810,7 +807,7 @@ func (s *evaluationWork) advanceJudge(ctx context.Context, upstream gatewayapi.C
 		if slices.Contains(job.Issued, prompt) {
 			return judgeFailure{errors.New("the issued judge session disappeared")}
 		}
-		return s.startJudge(ctx, upstream, job, result, index, prompt)
+		return s.startJudge(ctx, upstream, result, index, prompt)
 	}
 	if info.JSON200 == nil {
 		return judgeResponse("read judge session", info.StatusCode())
@@ -836,7 +833,7 @@ func (s *evaluationWork) advanceJudge(ctx context.Context, upstream gatewayapi.C
 		if slices.Contains(job.Issued, prompt) {
 			return nil
 		}
-		return s.promptJudge(ctx, upstream, job, result, index, prompt, "workflow-evaluation.tmpl")
+		return s.promptJudge(ctx, upstream, result, index, prompt, "workflow-evaluation.tmpl")
 	}
 	answer, err := reply.AsOpencodeSessionMessageAssistant()
 	if err != nil {
@@ -872,7 +869,7 @@ func (s *evaluationWork) advanceJudge(ctx context.Context, upstream gatewayapi.C
 			if slices.Contains(job.Issued, resume) {
 				return nil
 			}
-			return s.promptJudge(ctx, upstream, job, result, index, resume, "workflow-evaluation-resume")
+			return s.promptJudge(ctx, upstream, result, index, resume, "workflow-evaluation-resume")
 		}
 		if question.Id > answer.Id {
 			if expired {
@@ -903,7 +900,8 @@ func (s *evaluationWork) advanceJudge(ctx context.Context, upstream gatewayapi.C
 	return nil
 }
 
-func (s *evaluationWork) startJudge(ctx context.Context, upstream gatewayapi.ClientWithResponsesInterface, job workflowdb.WorkflowRunEvaluation, result *gatewayapi.WorkflowEvaluation, index int, prompt string) error {
+func (s *evaluationWork) startJudge(ctx context.Context, upstream gatewayapi.ClientWithResponsesInterface, result *gatewayapi.WorkflowEvaluation, index int, prompt string) error {
+	job := s.job
 	judge := result.Request.Judge
 	session, err := upstream.SessionCreateWithResponse(ctx, job.AgentName, gatewayapi.SessionCreateJSONRequestBody{
 		Agent:    new(inputworkflow.JudgeAgent),
@@ -925,10 +923,10 @@ func (s *evaluationWork) startJudge(ctx context.Context, upstream gatewayapi.Cli
 	if session.JSON200 == nil {
 		return judgeResponse("create judge session", session.StatusCode())
 	}
-	return s.promptJudge(ctx, upstream, job, result, index, prompt, "workflow-evaluation.tmpl")
+	return s.promptJudge(ctx, upstream, result, index, prompt, "workflow-evaluation.tmpl")
 }
 
-func (s *evaluationWork) promptJudge(ctx context.Context, upstream gatewayapi.ClientWithResponsesInterface, job workflowdb.WorkflowRunEvaluation, result *gatewayapi.WorkflowEvaluation, index int, id, template string) error {
+func (s *evaluationWork) promptJudge(ctx context.Context, upstream gatewayapi.ClientWithResponsesInterface, result *gatewayapi.WorkflowEvaluation, index int, id, template string) error {
 	schema := s.openAPI.Components.Schemas["EvaluationJudgment"].Value
 	// The judge receives a standalone schema. Inline its evidence reference
 	// without modifying the OpenAPI document shared with request validation.
@@ -962,7 +960,7 @@ func (s *evaluationWork) promptJudge(ctx context.Context, upstream gatewayapi.Cl
 	if err := s.reserve(ctx, id); err != nil {
 		return err
 	}
-	response, err := upstream.SessionPromptWithResponse(ctx, job.AgentName, judgeSession(job, index), body)
+	response, err := upstream.SessionPromptWithResponse(ctx, s.job.AgentName, judgeSession(s.job, index), body)
 	if err != nil {
 		apiErr, ok := errors.AsType[*apiutil.APIError](err)
 		if ok && apiErr.Cause != nil && link.Undelivered(apiErr.Cause) {

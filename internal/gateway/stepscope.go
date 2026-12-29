@@ -21,8 +21,6 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-const stepInputAnnotation = steps.InputAnnotation
-
 type stepTarget struct {
 	run      *agentzv1alpha1.StepRun
 	workflow *agentzv1alpha1.WorkflowRun
@@ -339,14 +337,16 @@ func (w *workerTools) lock(ctx context.Context, key string) (func(), error) {
 func (s *Service) workerStepScope(ctx context.Context, auth requestAuth, kind gatewayapi.StepScope, id, session string, input *gatewayapi.StepInputHeader, write, create bool) (stepTarget, *apiutil.APIError) {
 	agt := auth.workerAgent
 	denied := resourceForbidden(errors.New("expected the originating session and input"))
-	if agt == nil || session == "" || agt.Name != auth.actorName || agt.Namespace != auth.tenantNamespace {
+	sameActor := agt != nil && agt.Name == auth.actorName && agt.Namespace == auth.tenantNamespace
+	if !sameActor || session == "" {
 		return stepTarget{}, denied
 	}
 	access := resourceAccess{namespace: agt.Namespace, workspaceID: auth.workspaceID}
 	if kind == gatewayapi.StepScopeKindWorkflow && input == nil {
 		return s.workflowSteps(ctx, access, agt.Name, id, session, create)
 	}
-	if input == nil || kind == gatewayapi.StepScopeKindChat && session != id || write && kind != gatewayapi.StepScopeKindChat {
+	chat := kind == gatewayapi.StepScopeKindChat
+	if input == nil || chat && session != id || write && !chat {
 		return stepTarget{}, denied
 	}
 	scope := agentexec.Target{
@@ -358,7 +358,7 @@ func (s *Service) workerStepScope(ctx context.Context, auth requestAuth, kind ga
 	}
 	in, err := s.execution().StepInput(ctx, scope, *input, write)
 	if errors.Is(err, agentexec.ErrClosed) {
-		return stepTarget{}, apiutil.NewError(409, "turn_stopped", "This turn was stopped. Its steps will not run", err)
+		return stepTarget{}, stepsStopped(err)
 	}
 	if errors.Is(err, agentexec.ErrConflict) {
 		return stepTarget{}, denied

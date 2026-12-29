@@ -1,7 +1,8 @@
 "use client"
 
-import { FeatureButton, UnsupportedReason, type Feature } from "@/components/cluster-features"
+import { ConfirmedSummaries, FeatureButton, type Feature } from "@/components/cluster-features"
 import { ClusterSelect } from "@/components/cluster-select"
+import type { ResourceCluster } from "@/data/resource-target"
 import { AgentAvatar } from "@/components/interior/agent-presence"
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 
@@ -90,7 +91,6 @@ import {
 
 import { SkillTable } from "./skill-table"
 import { TokenTablePagination } from "@/components/table-pagination"
-import { RelativeDateTime } from "@/components/ui/table"
 import { useAttempt } from "@/hooks/use-attempt"
 import { browserCall, type GatewayScope } from "@/lib/gateway/call"
 import { resourceLabels } from "@/lib/resource-labels"
@@ -120,7 +120,7 @@ type SkillsClientProps = {
   canCreateImmutable: boolean
   canReadImmutable: boolean
   /** Clusters an organization page can switch to. */
-  clusters?: { id: string; name: string }[]
+  clusters?: ResourceCluster[]
   pageScope: AdministrationPageScope
   scope: GatewayScope
 }
@@ -562,21 +562,15 @@ function Skills({
         </Alert>
       ) : null}
       {offline ? (
-        <section className="space-y-4 px-4 py-2 md:px-6">
-          <p className="text-sm text-muted-foreground">
-            <UnsupportedReason feature="Skills">This cluster cannot be reached.</UnsupportedReason>{" "}
-            Showing the last confirmed skills. Agents there keep the skills they already have.
-          </p>
-          <ul className="divide-y">
-            {offline.map((skill) => (
-              <li key={skill.name} className="flex items-center gap-4 py-3 text-sm">
-                <span className="flex-1 font-medium">{skill.name}</span>
-                <RelativeDateTime value={skill.confirmed_at} />
-              </li>
-            ))}
-          </ul>
+        <ConfirmedSummaries
+          className="px-4 py-2 md:px-6"
+          feature="Skills"
+          note="Showing the last confirmed skills. Agents there keep the skills they already have."
+          reason="This cluster cannot be reached."
+          summaries={offline}
+        >
           <TokenTablePagination nextPageToken={query.data?.nextPageToken ?? ""} />
-        </section>
+        </ConfirmedSummaries>
       ) : null}
       {empty ? (
         <AdministrationState

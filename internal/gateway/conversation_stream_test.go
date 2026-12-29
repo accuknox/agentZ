@@ -76,7 +76,9 @@ func TestChatStreamRevocationAndRepair(t *testing.T) {
 	listener := bufconn.Listen(1 << 20)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
-	conn, err := grpc.NewClient("passthrough:///chat", grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	dial := func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }
+	insecureCredentials := grpc.WithTransportCredentials(insecure.NewCredentials())
+	conn, err := grpc.NewClient("passthrough:///chat", grpc.WithContextDialer(dial), insecureCredentials)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +142,8 @@ func TestChatStreamRevocationAndRepair(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if !strings.Contains(w.Body.String(), "before") || strings.Contains(w.Body.String(), "private") {
+	body := w.Body.String()
+	if !strings.Contains(body, "before") || strings.Contains(body, "private") {
 		t.Fatalf("revoked stream: %s", w.Body)
 	}
 	if _, release, err := svc.authorizeStream(ctx); err == nil {
@@ -161,7 +164,8 @@ func TestChatStreamRevocationAndRepair(t *testing.T) {
 		t.Fatalf("fresh reader: %s", next.Body)
 	}
 	queries.busy = true
-	if err := svc.refreshNativeStatus(fresh, endpoint, testWorkspaceID, readinessAgentName); err != nil || queries.busy {
+	err = svc.refreshNativeStatus(fresh, endpoint, testWorkspaceID, readinessAgentName)
+	if err != nil || queries.busy {
 		t.Fatalf("missed completion not repaired: busy=%v %v", queries.busy, err)
 	}
 }

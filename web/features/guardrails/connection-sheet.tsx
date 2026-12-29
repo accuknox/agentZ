@@ -7,7 +7,13 @@ import { useRouter } from "next/navigation"
 import { ChevronsUpDown, CircleAlert, Save } from "lucide-react"
 import { toast } from "sonner"
 import { GuardrailProviderIcon, guardrailProviderLabels } from "./provider-shared"
-import type { GuardrailConnection } from "@/lib/gateway/client"
+import {
+  getGuardrailConnectionCredential,
+  getGuardrailConnectionReplacement,
+  type Credential,
+  type GuardrailConnection,
+} from "@/lib/gateway/client"
+import { browserCall, unwrap } from "@/lib/gateway/call"
 import {
   cancelGuardrailCredentialAction,
   prepareGuardrailCredentialAction,
@@ -18,8 +24,8 @@ import {
 } from "@/features/guardrails/actions"
 import { useSealedSubmission } from "@/features/credentials/use-sealed-submission"
 import { CredentialProgress } from "@/features/credentials/credential-progress"
+import { useCredentialStatus } from "@/features/credentials/use-credential-status"
 import { unconfirmedSave, useAttempt } from "@/hooks/use-attempt"
-import { useConnectionCredential } from "./use-connection-credential"
 import { zGuardrailConnectionInputWritable } from "@/lib/gateway/client/zod.gen"
 import { LoadingButton } from "@/components/interior/loading-button"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -149,19 +155,28 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
   )
   const [advanced, setAdvanced] = useState(false)
   const attempt = useAttempt()
-  const saveSealed = useSealedSubmission({
-    prepare: (id, settings: GuardrailCredentialSettings) =>
-      prepareGuardrailCredentialAction(scope, id, settings),
-    submit: (id, envelope) =>
-      submitGuardrailCredentialAction(scope, connection?.name, id, envelope),
-  })
+  const saveSealed = useSealedSubmission<GuardrailCredentialSettings>()
+  const [submitted, setSubmitted] = useState<Credential>()
   const {
     credential,
     error: progressError,
     recheck,
-    setSubmitted,
     unresolved,
-  } = useConnectionCredential(scope, connection?.name)
+  } = useCredentialStatus(
+    ["guardrail-credential", scope, connection?.name],
+    submitted,
+    (credentialId, signal) => {
+      const call = browserCall(scope, signal)
+      return unwrap<Credential>(
+        connection
+          ? getGuardrailConnectionReplacement({
+              ...call,
+              path: { name: connection.name, credentialId },
+            })
+          : getGuardrailConnectionCredential({ ...call, path: { credentialId } })
+      )
+    }
+  )
   const [canceling, startCanceling] = useTransition()
   const busy = pending || unresolved
   const form = useForm({
@@ -271,7 +286,13 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                 const { credentials, ...settings } = values
                 if (scope.cluster && credentials) {
                   // The credentials stay in this browser. Only their encrypted form is sent.
-                  const sealed = await saveSealed({
+                  const actions = {
+                    prepare: (id: string, settings: GuardrailCredentialSettings) =>
+                      prepareGuardrailCredentialAction(scope, id, settings),
+                    submit: (id: string, envelope: string) =>
+                      submitGuardrailCredentialAction(scope, connection?.name, id, envelope),
+                  }
+                  const sealed = await saveSealed(actions, {
                     credential: credentials,
                     expected: {
                       configuration: {

@@ -132,8 +132,8 @@ rules:
       - guardrailconnections/status
       - guardrailpolicies/status
       - inferenceproviders/status
-      - mcpconnections/status
       - installations/status
+      - mcpconnections/status
       - sandboxes/status
       - secrets/status
       - tenants/status

@@ -722,17 +722,15 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		return fmt.Errorf("create gateway control client: %w", err)
 	}
 	reconciler := &agent.Reconciler{
-		Client:        mgr.GetClient(),
-		APIReader:     mgr.GetAPIReader(),
-		Scheme:        mgr.GetScheme(),
-		Config:        runtimeConfig,
-		Bao:           agent.NewOpenBaoProvisioner(baoClient),
-		GatewayClient: controlClient,
-		TokenPath:     cfg.managerGatewayTokenPath,
-
+		Client:          mgr.GetClient(),
+		APIReader:       mgr.GetAPIReader(),
+		Scheme:          mgr.GetScheme(),
+		Config:          runtimeConfig,
+		Bao:             agent.NewOpenBaoProvisioner(baoClient),
+		GatewayClient:   controlClient,
+		TokenPath:       cfg.managerGatewayTokenPath,
 		CustomerCluster: cfg.worker,
 	}
-
 	guardrailConnectionReconciler := &guardrailcontroller.ConnectionReconciler{
 		CustomerCluster:        cfg.worker,
 		Destinations:           destinations,
@@ -913,8 +911,8 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		Tiers:                          resourcesConfig.Tiers,
 	}
 	workspaceReconciler := &workspacecontroller.Reconciler{
-		Worker:                         cfg.worker,
 		Client:                         mgr.GetClient(),
+		CustomerCluster:                cfg.worker,
 		Direct:                         directClient,
 		CertClient:                     cmClient,
 		GatewayClient:                  gwClient,

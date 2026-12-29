@@ -4,9 +4,9 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
-	_ "embed"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -17,12 +17,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/klauspost/compress/zstd"
+	"github.com/pressly/goose/v3"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/accuknox/agentz/internal/link/linkpb"
+	"github.com/accuknox/agentz/internal/observer/archivedb"
 	"github.com/accuknox/agentz/internal/runtime/runtimepb"
 )
 
@@ -35,6 +37,7 @@ const (
 
 	// rowOverhead approximates what SQLite stores beyond each body.
 	rowOverhead = 256
+	pageSize    = 4096
 	groupLimit  = 64
 	evictBatch  = 64
 	sweepBatch  = 500
@@ -50,9 +53,6 @@ var (
 	errTooLarge    = errors.New("the record is too large to report")
 	errNoDetail    = errors.New("the cluster no longer keeps this detail")
 )
-
-//go:embed archive.sql
-var archiveSchema string
 
 // Reports come from other machines, so their limit stops a decompression bomb.
 // Detail is this observer's own, and as large as an export can be.
@@ -152,10 +152,12 @@ func (a *archive) open(ctx context.Context, dir string, capacity int64) error {
 	if err := syscall.Flock(int(a.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("another observer is using this volume: %w", err)
 	}
-	dsn := "file:" + filepath.Join(dir, "observer.db") +
-		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=journal_size_limit(67108864)"
+	// page_size takes effect only when the database is created, so it comes first.
+	dsn := "file:" + filepath.Join(dir, "observer.db") + "?_pragma=page_size(4096)&_pragma=busy_timeout(5000)" +
+		"&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=journal_size_limit(67108864)"
+	pages := fmt.Sprintf("&_pragma=max_page_count(%d)", capacity/10*9/pageSize)
 	var err error
-	if a.db, err = sql.Open("sqlite", dsn+"&_txlock=immediate"); err != nil {
+	if a.db, err = sql.Open("sqlite", dsn+pages+"&_txlock=immediate"); err != nil {
 		return err
 	}
 	a.db.SetMaxOpenConns(1)
@@ -163,67 +165,66 @@ func (a *archive) open(ctx context.Context, dir string, capacity int64) error {
 		return err
 	}
 	a.reads.SetMaxOpenConns(4)
-
-	var version, pageSize int64
-	if err := a.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+	if err := migrate(ctx, a.db); err != nil {
 		return fmt.Errorf("open observer database: %w", err)
-	}
-	if err := a.db.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); err != nil {
-		return err
-	}
-	if _, err := a.db.ExecContext(ctx, fmt.Sprintf("PRAGMA max_page_count = %d", capacity/10*9/pageSize)); err != nil {
-		return err
-	}
-	switch version {
-	case 0:
-		tx, err := a.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		if _, err := tx.ExecContext(ctx, archiveSchema+"PRAGMA user_version = 1;"); err != nil {
-			return fmt.Errorf("create observer database: %w", err)
-		}
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-	case 1:
-	default:
-		return fmt.Errorf("the observer database has version %d, from a newer release", version)
 	}
 	return a.load(ctx)
 }
 
+// migrate brings the schema up to date, and refuses a database that a newer
+// release has changed.
+func migrate(ctx context.Context, db *sql.DB) error {
+	migrations, err := fs.Sub(archivedb.Migrations, "migrations")
+	if err != nil {
+		return err
+	}
+	provider, err := goose.NewProvider(goose.DialectSQLite3, db, migrations, goose.WithDisableGlobalRegistry(true))
+	if err != nil {
+		return err
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		return err
+	}
+	current, err := provider.GetDBVersion(ctx)
+	if err != nil {
+		return err
+	}
+	sources := provider.ListSources()
+	if known := sources[len(sources)-1].Version; current > known {
+		return fmt.Errorf("the observer database has version %d, from a newer release", current)
+	}
+	return nil
+}
+
 func (a *archive) load(ctx context.Context) error {
-	a.usage = usage{samples: map[string]int64{}, detail: map[string]int64{}}
-	rows, err := a.db.QueryContext(ctx, `
-		SELECT 'evidence', '', COALESCE(SUM(size), 0) FROM reports WHERE sample = 0
-		UNION ALL SELECT 'evidence', '', COALESCE(SUM(size), 0) FROM detail WHERE kind = 'guardrail'
-		UNION ALL SELECT 'samples', namespace, SUM(size) FROM reports WHERE sample = 1 GROUP BY namespace
-		UNION ALL SELECT 'detail', namespace, SUM(size) FROM detail WHERE kind <> 'guardrail' GROUP BY namespace
-		UNION ALL SELECT 'retired', scope, 0 FROM retired`)
+	q := archivedb.New(a.db)
+	evidence, err := q.EvidenceSize(ctx)
 	if err != nil {
 		return fmt.Errorf("measure observer database: %w", err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var class, scope string
-		var size int64
-		if err := rows.Scan(&class, &scope, &size); err != nil {
-			return err
-		}
-		switch class {
-		case "evidence":
-			a.usage.evidence += size
-		case "samples":
-			a.usage.samples[scope] = size
-		case "detail":
-			a.usage.detail[scope] = size
-		case "retired":
-			a.retired[scope] = true
-		}
+	samples, err := q.SampleSizes(ctx)
+	if err != nil {
+		return fmt.Errorf("measure observer database: %w", err)
 	}
-	return rows.Err()
+	detail, err := q.DetailSizes(ctx)
+	if err != nil {
+		return fmt.Errorf("measure observer database: %w", err)
+	}
+	retired, err := q.RetiredScopes(ctx)
+	if err != nil {
+		return fmt.Errorf("measure observer database: %w", err)
+	}
+	a.usage = usage{evidence: evidence, samples: map[string]int64{}, detail: map[string]int64{}}
+	for _, row := range samples {
+		a.usage.samples[row.Namespace] = row.Size
+	}
+	for _, row := range detail {
+		a.usage.detail[row.Namespace] = row.Size
+	}
+	for _, scope := range retired {
+		a.retired[scope] = true
+	}
+	return nil
 }
 
 func (a *archive) close() {
@@ -244,7 +245,7 @@ type write struct {
 
 // archiveTx is one write. Counters take effect with the commit.
 type archiveTx struct {
-	*sql.Tx
+	q     *archivedb.Queries
 	ctx   context.Context
 	usage usage
 	// closed is shared by every write. Scopes join it with the commit.
@@ -309,7 +310,7 @@ func (a *archive) commit(group []*write) error {
 	}
 	defer sqlTx.Rollback()
 	tx := &archiveTx{
-		Tx:     sqlTx,
+		q:      archivedb.New(sqlTx),
 		ctx:    ctx,
 		usage:  a.usage.clone(),
 		closed: a.retired,
@@ -321,7 +322,7 @@ func (a *archive) commit(group []*write) error {
 			return full(err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := sqlTx.Commit(); err != nil {
 		return full(fmt.Errorf("commit to the observer's volume: %w", err))
 	}
 	a.usage = tx.usage
@@ -356,10 +357,7 @@ func (tx *archiveTx) accepts(installation, namespace, client string) (bool, erro
 	if client == "" {
 		return true, nil
 	}
-	var purged bool
-	err := tx.QueryRowContext(tx.ctx, "SELECT EXISTS (SELECT 1 FROM purged WHERE namespace = ? AND client_id = ?)", namespace, client).Scan(
-		&purged,
-	)
+	purged, err := tx.q.Purged(tx.ctx, archivedb.PurgedParams{Namespace: namespace, ClientID: client})
 	return !purged, err
 }
 
@@ -379,22 +377,28 @@ func (tx *archiveTx) keep(row detailRow) error {
 	if err := tx.reserve(size, row.kind == kindGuardrail); err != nil {
 		return err
 	}
-	// A replayed export keeps what it stored first.
-	result, err := tx.ExecContext(tx.ctx, `
-		INSERT INTO detail (namespace, kind, owner, trace_id, span_id, start_time, expires_at, size, body)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-		row.namespace, row.kind, row.owner, row.traceID, row.spanID, row.start.UnixMicro(), row.expires.Unix(), size, body)
+	stored, err := tx.q.KeepDetail(tx.ctx, archivedb.KeepDetailParams{
+		Namespace: row.namespace,
+		Kind:      row.kind,
+		Owner:     row.owner,
+		TraceID:   row.traceID,
+		SpanID:    row.spanID,
+		StartTime: row.start.UnixMicro(),
+		ExpiresAt: row.expires.Unix(),
+		Size:      size,
+		Body:      body,
+	})
 	if err != nil {
 		return fmt.Errorf("store captured detail: %w", err)
 	}
-	if n, err := result.RowsAffected(); err != nil || n == 0 {
-		return err
+	if stored == 0 {
+		return nil
 	}
 	if row.kind == kindGuardrail {
 		tx.usage.evidence += size
-	} else {
-		tx.usage.detail[row.namespace] += size
+		return nil
 	}
+	tx.usage.detail[row.namespace] += size
 	return nil
 }
 
@@ -417,42 +421,39 @@ func (tx *archiveTx) reserve(size int64, evidence bool) error {
 		if largest == "" {
 			return errArchiveFull
 		}
-		n, err := tx.remove(`id IN (SELECT id FROM detail WHERE namespace = ? AND kind <> 'guardrail'
-			ORDER BY expires_at LIMIT ?)`, largest, evictBatch)
+		rows, err := tx.q.EvictDetail(tx.ctx, archivedb.EvictDetailParams{Namespace: largest, Limit: evictBatch})
 		if err != nil {
-			return err
+			return fmt.Errorf("remove captured detail: %w", err)
 		}
-		if n == 0 {
+		if forget(&tx.usage, rows) == 0 {
 			return fmt.Errorf("the observer's counters disagree with its database for %s", largest)
 		}
 	}
 	return nil
 }
 
-// remove deletes the detail that matches where and returns how many rows went.
-func (tx *archiveTx) remove(where string, args ...any) (int, error) {
-	rows, err := tx.QueryContext(tx.ctx, "DELETE FROM detail WHERE "+where+" RETURNING namespace, kind, size", args...)
-	if err != nil {
-		return 0, fmt.Errorf("remove captured detail: %w", err)
+// removedDetail is what every deletion of detail returns.
+type removedDetail interface {
+	~struct {
+		Namespace string
+		Kind      string
+		Size      int64
 	}
-	defer rows.Close()
-	n := 0
-	for rows.Next() {
-		var namespace, kind string
-		var size int64
-		if err := rows.Scan(&namespace, &kind, &size); err != nil {
-			return 0, err
-		}
-		n++
-		if kind == kindGuardrail {
-			tx.usage.evidence -= size
+}
+
+// forget subtracts removed detail from u and returns how many rows went.
+func forget[R removedDetail](u *usage, rows []R) int {
+	for _, row := range rows {
+		removed := archivedb.EvictDetailRow(row)
+		if removed.Kind == kindGuardrail {
+			u.evidence -= removed.Size
 			continue
 		}
-		if tx.usage.detail[namespace] -= size; tx.usage.detail[namespace] <= 0 {
-			delete(tx.usage.detail, namespace)
+		if u.detail[removed.Namespace] -= removed.Size; u.detail[removed.Namespace] <= 0 {
+			delete(u.detail, removed.Namespace)
 		}
 	}
-	return n, rows.Err()
+	return len(rows)
 }
 
 // report queues what the control plane will index. It says false for samples
@@ -484,36 +485,44 @@ func (tx *archiveTx) report(report *linkpb.ObservationReport, sample bool) (bool
 		}
 		return false, err
 	}
-	var sequence int64
-	err = tx.QueryRowContext(tx.ctx, `INSERT INTO sources (id, sequence) VALUES (?, 1)
-		ON CONFLICT (id) DO UPDATE SET sequence = sequence + 1 RETURNING sequence`, tx.source[:]).Scan(&sequence)
+	sequence, err := tx.q.NextSequence(tx.ctx, tx.source[:])
 	if err != nil {
 		return false, fmt.Errorf("number the report: %w", err)
 	}
-	_, err = tx.ExecContext(tx.ctx, `INSERT INTO reports (source_id, sequence, namespace, sample, size, body)
-		VALUES (?, ?, ?, ?, ?, ?)`, tx.source[:], sequence, report.Namespace, sample, size, body)
-	if err != nil {
-		return false, fmt.Errorf("store the report: %w", err)
+	queued := archivedb.QueueReportParams{
+		SourceID:  tx.source[:],
+		Sequence:  sequence,
+		Namespace: report.Namespace,
+		Size:      size,
+		Body:      body,
 	}
 	if sample {
-		tx.usage.samples[report.Namespace] += size
-	} else {
-		tx.usage.evidence += size
+		queued.Sample = 1
+	}
+	if err := tx.q.QueueReport(tx.ctx, queued); err != nil {
+		return false, fmt.Errorf("store the report: %w", err)
 	}
 	tx.reported = true
+	if !sample {
+		tx.usage.evidence += size
+		return true, nil
+	}
+	tx.usage.samples[report.Namespace] += size
 	return true, nil
 }
 
 // drop extends the interval whose samples are missing.
 func (tx *archiveTx) drop(namespace string, gap *linkpb.ObservationGap) error {
-	_, err := tx.ExecContext(tx.ctx, `
-		INSERT INTO gaps (namespace, agent_name, agent_uid, kind, started_at, ended_at, dropped, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (namespace, agent_uid, kind) DO UPDATE SET
-			started_at = MIN(started_at, excluded.started_at), ended_at = MAX(ended_at, excluded.ended_at),
-			dropped = dropped + excluded.dropped, updated_at = excluded.updated_at`,
-		namespace, gap.AgentName, gap.AgentUid, gap.Kind,
-		gap.StartedAt.AsTime().UnixMicro(), gap.EndedAt.AsTime().UnixMicro(), gap.Dropped, time.Now().UnixMicro())
+	err := tx.q.DropSamples(tx.ctx, archivedb.DropSamplesParams{
+		Namespace: namespace,
+		AgentName: gap.AgentName,
+		AgentUid:  gap.AgentUid,
+		Kind:      gap.Kind,
+		StartedAt: gap.StartedAt.AsTime().UnixMicro(),
+		EndedAt:   gap.EndedAt.AsTime().UnixMicro(),
+		Dropped:   gap.Dropped,
+		UpdatedAt: time.Now().UnixMicro(),
+	})
 	if err != nil {
 		return fmt.Errorf("record dropped samples: %w", err)
 	}
@@ -523,32 +532,27 @@ func (tx *archiveTx) drop(namespace string, gap *linkpb.ObservationGap) error {
 // reportGaps reports the intervals that have ended. namespace limits it to one
 // workspace and includes intervals that are still open.
 func (tx *archiveTx) reportGaps(namespace string) error {
-	rows, err := tx.QueryContext(tx.ctx, `
-		DELETE FROM gaps WHERE namespace = ? OR (? = '' AND updated_at < ?)
-		RETURNING namespace, agent_name, agent_uid, kind, started_at, ended_at, dropped`,
-		namespace, namespace, time.Now().Add(-gapQuiet).UnixMicro())
+	gaps, err := tx.q.TakeGaps(tx.ctx, archivedb.TakeGapsParams{
+		Namespace:   namespace,
+		QuietBefore: time.Now().Add(-gapQuiet).UnixMicro(),
+	})
 	if err != nil {
 		return fmt.Errorf("read dropped samples: %w", err)
 	}
-	defer rows.Close()
 	reports := map[string]*linkpb.ObservationReport{}
-	for rows.Next() {
-		var scope string
-		var started, ended int64
-		gap := &linkpb.ObservationGap{}
-		err := rows.Scan(&scope, &gap.AgentName, &gap.AgentUid, &gap.Kind, &started, &ended, &gap.Dropped)
-		if err != nil {
-			return err
+	for _, row := range gaps {
+		if reports[row.Namespace] == nil {
+			reports[row.Namespace] = &linkpb.ObservationReport{Namespace: row.Namespace}
 		}
-		gap.StartedAt = timestamppb.New(time.UnixMicro(started))
-		gap.EndedAt = timestamppb.New(time.UnixMicro(ended))
-		if reports[scope] == nil {
-			reports[scope] = &linkpb.ObservationReport{Namespace: scope}
+		gap := &linkpb.ObservationGap{
+			AgentName: row.AgentName,
+			AgentUid:  row.AgentUid,
+			Kind:      row.Kind,
+			StartedAt: timestamppb.New(time.UnixMicro(row.StartedAt)),
+			EndedAt:   timestamppb.New(time.UnixMicro(row.EndedAt)),
+			Dropped:   row.Dropped,
 		}
-		reports[scope].Gaps = append(reports[scope].Gaps, gap)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return err
+		reports[row.Namespace].Gaps = append(reports[row.Namespace].Gaps, gap)
 	}
 	for _, report := range reports {
 		if _, err := tx.report(report, false); err != nil {
@@ -560,72 +564,58 @@ func (tx *archiveTx) reportGaps(namespace string) error {
 
 // next returns the oldest pending reports, or nil when there are none.
 func (a *archive) next(ctx context.Context) (*linkpb.ObservationBatch, error) {
-	// The rows must come from the index in order. A sort can need a temporary
-	// file, and the observer has nowhere to create one.
-	rows, err := a.reads.QueryContext(ctx, `
-		SELECT source_id, sequence, body FROM reports
-		WHERE source_id = (SELECT source_id FROM reports ORDER BY id LIMIT 1)
-		ORDER BY sequence LIMIT 256`)
-	if err != nil {
-		return nil, fmt.Errorf("read pending reports: %w", err)
+	rows, err := archivedb.New(a.reads).PendingReports(ctx)
+	if err != nil || len(rows) == 0 {
+		return nil, err
 	}
-	defer rows.Close()
-	var batch *linkpb.ObservationBatch
+	batch := &linkpb.ObservationBatch{
+		Contract:      observationContract,
+		SourceId:      rows[0].SourceID,
+		FirstSequence: rows[0].Sequence,
+	}
 	size := 0
-	for rows.Next() {
-		var source, body []byte
-		var sequence int64
-		if err := rows.Scan(&source, &sequence, &body); err != nil {
-			return nil, err
-		}
-		if batch == nil {
-			batch = &linkpb.ObservationBatch{
-				Contract:      observationContract,
-				SourceId:      source,
-				FirstSequence: sequence,
-			}
-		}
-		if size += len(body); size > maxBatch && len(batch.Reports) > 0 {
+	for _, row := range rows {
+		if size += len(row.Body); size > maxBatch && len(batch.Reports) > 0 {
 			break
 		}
-		batch.Reports = append(batch.Reports, body)
+		batch.Reports = append(batch.Reports, row.Body)
 	}
-	return batch, rows.Err()
+	return batch, nil
 }
 
 // acknowledge forgets reports that the control plane has stored. The detail
 // they describe stays.
 func (a *archive) acknowledge(ctx context.Context, receipt *linkpb.ObservationReceipt) error {
 	return a.update(ctx, func(tx *archiveTx) error {
-		rows, err := tx.QueryContext(tx.ctx, `DELETE FROM reports WHERE source_id = ? AND sequence <= ?
-			RETURNING namespace, sample, size`, receipt.SourceId, receipt.Through)
+		arg := archivedb.AcknowledgeReportsParams{SourceID: receipt.SourceId, Sequence: receipt.Through}
+		rows, err := tx.q.AcknowledgeReports(tx.ctx, arg)
 		if err != nil {
 			return fmt.Errorf("forget stored reports: %w", err)
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var namespace string
-			var sample bool
-			var size int64
-			if err := rows.Scan(&namespace, &sample, &size); err != nil {
-				return err
+		for _, row := range rows {
+			if row.Sample == 0 {
+				tx.usage.evidence -= row.Size
+				continue
 			}
-			if !sample {
-				tx.usage.evidence -= size
-			} else if tx.usage.samples[namespace] -= size; tx.usage.samples[namespace] <= 0 {
-				delete(tx.usage.samples, namespace)
+			if tx.usage.samples[row.Namespace] -= row.Size; tx.usage.samples[row.Namespace] <= 0 {
+				delete(tx.usage.samples, row.Namespace)
 			}
 		}
-		return rows.Err()
+		return nil
 	})
 }
 
 // detail returns the content captured with one operation of an owner.
 func (a *archive) detail(ctx context.Context, key detailKey, owner string) (*runtimepb.ObservationDetail, error) {
-	var body []byte
-	err := a.reads.QueryRowContext(ctx, `SELECT body FROM detail
-		WHERE namespace = ? AND kind = ? AND trace_id = ? AND span_id = ? AND start_time = ? AND owner = ? AND expires_at > ?`,
-		key.namespace, key.kind, key.traceID, key.spanID, key.start.UnixMicro(), owner, time.Now().Unix()).Scan(&body)
+	body, err := archivedb.New(a.reads).Detail(ctx, archivedb.DetailParams{
+		Namespace: key.namespace,
+		Kind:      key.kind,
+		TraceID:   key.traceID,
+		SpanID:    key.spanID,
+		StartTime: key.start.UnixMicro(),
+		Owner:     owner,
+		ExpiresAt: time.Now().Unix(),
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errNoDetail
 	}
@@ -636,15 +626,18 @@ func (a *archive) detail(ctx context.Context, key detailKey, owner string) (*run
 	return content, decompress(detailDecoder, body, content)
 }
 
-// purge removes the detail that matches where, a little at a time so that
-// exports keep committing in between.
-func (a *archive) purge(ctx context.Context, where string, args ...any) error {
+// purge removes detail in batches that remove chooses, a little at a time so
+// that exports keep committing in between.
+func (a *archive) purge(ctx context.Context, remove func(tx *archiveTx) (int, error)) error {
 	for {
 		var n int
 		err := a.update(ctx, func(tx *archiveTx) error {
 			var err error
-			n, err = tx.remove("id IN (SELECT id FROM detail WHERE "+where+" LIMIT ?)", append(args[:len(args):len(args)], sweepBatch)...)
-			return err
+			n, err = remove(tx)
+			if err != nil {
+				return fmt.Errorf("remove captured detail: %w", err)
+			}
+			return nil
 		})
 		if err != nil || n < sweepBatch {
 			return err
@@ -652,19 +645,34 @@ func (a *archive) purge(ctx context.Context, where string, args ...any) error {
 	}
 }
 
+// purgeExpired removes the detail whose retention has ended.
+func (a *archive) purgeExpired(ctx context.Context) error {
+	now := time.Now().Unix()
+	return a.purge(ctx, func(tx *archiveTx) (int, error) {
+		arg := archivedb.PurgeExpiredDetailParams{ExpiresAt: now, Limit: sweepBatch}
+		rows, err := tx.q.PurgeExpiredDetail(tx.ctx, arg)
+		return forget(&tx.usage, rows), err
+	})
+}
+
+// purgeOwner removes the detail of one agent or app.
+func (a *archive) purgeOwner(ctx context.Context, namespace, kind, owner string) error {
+	return a.purge(ctx, func(tx *archiveTx) (int, error) {
+		arg := archivedb.PurgeOwnerDetailParams{Namespace: namespace, Kind: kind, Owner: owner, Limit: sweepBatch}
+		rows, err := tx.q.PurgeOwnerDetail(tx.ctx, arg)
+		return forget(&tx.usage, rows), err
+	})
+}
+
 // purgeClient removes an app's detail and refuses what arrives for it later.
 func (a *archive) purgeClient(ctx context.Context, namespace, client string) error {
 	err := a.update(ctx, func(tx *archiveTx) error {
-		_, err := tx.ExecContext(
-			tx.ctx, "INSERT INTO purged (namespace, client_id) VALUES (?, ?) ON CONFLICT DO NOTHING", namespace,
-			client,
-		)
-		return err
+		return tx.q.PurgeClient(tx.ctx, archivedb.PurgeClientParams{Namespace: namespace, ClientID: client})
 	})
 	if err != nil {
 		return err
 	}
-	return a.purge(ctx, "namespace = ? AND kind = 'app' AND owner = ?", namespace, client)
+	return a.purgeOwner(ctx, namespace, kindApp, client)
 }
 
 // retire closes intake for a namespace, or for all of them when it is empty,
@@ -672,47 +680,44 @@ func (a *archive) purgeClient(ctx context.Context, namespace, client string) err
 // stays closed.
 func (a *archive) retire(ctx context.Context, scope, namespace string) (pending int64, err error) {
 	err = a.update(ctx, func(tx *archiveTx) error {
-		if _, err := tx.ExecContext(tx.ctx, `INSERT INTO retired (scope) VALUES (?) ON CONFLICT DO NOTHING`, scope); err != nil {
+		if err := tx.q.Retire(tx.ctx, scope); err != nil {
 			return fmt.Errorf("close intake: %w", err)
 		}
 		tx.retired = append(tx.retired, scope)
-		if namespace != "" {
-			if err := tx.reportGaps(namespace); err != nil {
-				return err
+		if namespace == "" {
+			// Every interval is reported, including those still open.
+			if err := tx.q.CloseGaps(tx.ctx); err != nil {
+				return fmt.Errorf("close dropped intervals: %w", err)
 			}
-		} else if err := tx.reportAllGaps(); err != nil {
+		}
+		if err := tx.reportGaps(namespace); err != nil {
 			return err
 		}
-		return tx.QueryRowContext(tx.ctx, `SELECT COUNT(*) FROM reports WHERE ? = '' OR namespace = ?`, namespace, namespace).Scan(&pending)
+		pending, err = tx.q.CountReports(tx.ctx, namespace)
+		return err
 	})
 	if err != nil || pending > 0 {
 		return pending, err
 	}
-	return 0, a.purge(ctx, "? = '' OR namespace = ?", namespace, namespace)
-}
-
-func (tx *archiveTx) reportAllGaps() error {
-	if _, err := tx.ExecContext(tx.ctx, "UPDATE gaps SET updated_at = 0"); err != nil {
-		return fmt.Errorf("close dropped intervals: %w", err)
-	}
-	return tx.reportGaps("")
+	return 0, a.purge(ctx, func(tx *archiveTx) (int, error) {
+		arg := archivedb.PurgeNamespaceDetailParams{Namespace: namespace, Max: sweepBatch}
+		rows, err := tx.q.PurgeNamespaceDetail(tx.ctx, arg)
+		return forget(&tx.usage, rows), err
+	})
 }
 
 // logBacklog reports what is waiting for the control plane.
 func (a *archive) logBacklog(ctx context.Context) {
-	var reports, size int64
-	var oldest []byte
-	err := a.reads.QueryRowContext(
-		ctx, `SELECT COUNT(*), COALESCE(SUM(size), 0), (SELECT body FROM reports ORDER BY id LIMIT 1) FROM reports`,
-	).
-		Scan(&reports, &size, &oldest)
+	q := archivedb.New(a.reads)
+	backlog, err := q.Backlog(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "measure report backlog", slog.Any("err", err))
 		return
 	}
-	attrs := []any{slog.Int64("reports", reports), slog.Int64("bytes", size)}
+	attrs := []any{slog.Int64("reports", backlog.Reports), slog.Int64("bytes", backlog.Size)}
+	oldest, err := q.OldestReport(ctx)
 	report := &linkpb.ObservationReport{}
-	if reports > 0 && decompress(reportDecoder, oldest, report) == nil {
+	if err == nil && decompress(reportDecoder, oldest, report) == nil {
 		attrs = append(attrs, slog.Duration("oldest", time.Since(report.CapturedAt.AsTime()).Round(time.Second)))
 	}
 	slog.InfoContext(ctx, "observer backlog", attrs...)
@@ -736,18 +741,13 @@ func decompress(decoder *zstd.Decoder, body []byte, m proto.Message) error {
 
 // agents returns the UIDs that own captured detail, by namespace.
 func (a *archive) agents(ctx context.Context) (map[string][]string, error) {
-	rows, err := a.reads.QueryContext(ctx, "SELECT DISTINCT namespace, owner FROM detail WHERE kind = 'trace'")
+	rows, err := archivedb.New(a.reads).DetailOwners(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list owners of captured detail: %w", err)
 	}
-	defer rows.Close()
 	owners := map[string][]string{}
-	for rows.Next() {
-		var namespace, owner string
-		if err := rows.Scan(&namespace, &owner); err != nil {
-			return nil, err
-		}
-		owners[namespace] = append(owners[namespace], owner)
+	for _, row := range rows {
+		owners[row.Namespace] = append(owners[row.Namespace], row.Owner)
 	}
-	return owners, rows.Err()
+	return owners, nil
 }

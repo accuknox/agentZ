@@ -74,13 +74,15 @@ func TestReplacedRevisionOutlivesItsLastUse(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := client.IgnoreNotFound(kube.Get(t.Context(), client.ObjectKeyFromObject(secret), secret)); err != nil {
+		err = client.IgnoreNotFound(kube.Get(t.Context(), client.ObjectKeyFromObject(secret), secret))
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	reconcile()
-	if secret.Status.State != agentzv1alpha1.SecretStateAccepted || !strings.Contains(bao.Dump(), "old-marker") {
+	accepted := secret.Status.State == agentzv1alpha1.SecretStateAccepted
+	if !accepted || !strings.Contains(bao.Dump(), "old-marker") {
 		t.Fatalf("state %q before the agent switched; store:\n%s", secret.Status.State, bao.Dump())
 	}
 

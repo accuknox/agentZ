@@ -8,13 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
-	"slices"
-	"strings"
 
-	"github.com/go-chi/chi/v5"
-	jwtrequest "github.com/golang-jwt/jwt/v5/request"
 	"github.com/google/uuid"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,7 +17,6 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	workflowstore "github.com/accuknox/agentz/internal/gateway/workflow"
-	"github.com/accuknox/agentz/internal/native"
 	"github.com/accuknox/agentz/internal/runtime"
 	"github.com/accuknox/agentz/internal/runtime/configuration"
 	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
@@ -34,133 +27,6 @@ import (
 // workerWorkflows serves an agent's workflows from its own cluster, so an agent
 // keeps running them while the control plane is away.
 type workerWorkflows struct{ *Service }
-
-// runControllerCalls are the native operations the WorkflowRun controller uses.
-var runControllerCalls = []string{
-	"session.create", "session.get", "session.remove", "session.prompt", "session.synthetic", "session.interrupt",
-	"session.active", "session.message.list", "session.message.get", "experimental.job.list", "experimental.job.cancel",
-}
-
-func (s *Service) workflowRoutes(r, tools chi.Router, wrapper gatewayapi.ServerInterfaceWrapper) {
-	wrapper.Handler = workerWorkflows{s}
-	const base = "/api/workflow/{agentName}"
-	tools.Get(base, wrapper.ListWorkflowSummaries)
-	tools.Get(base+"/{workflowName}", wrapper.GetWorkflow)
-	tools.Get(base+"/{workflowName}/run", wrapper.ListWorkflowRuns)
-	tools.Post(base+"/{workflowName}/run", wrapper.StartWorkflowRun)
-	tools.Post(base+"/{workflowName}/schedule/{scheduleName}/run", wrapper.CreateWorkflowRun)
-	tools.Get(base+"/{workflowName}/run/{runName}", wrapper.GetWorkflowRun)
-	tools.Get(base+"/{workflowName}/run/{runName}/definition", wrapper.GetWorkflowRunDefinition)
-	tools.Post(base+"/{workflowName}/run/{runName}/cancel", wrapper.CancelWorkflowRun)
-	tools.Patch(base+"/{workflowName}/run/{runName}/status", wrapper.PatchWorkflowRunStatus)
-	tools.Patch(base+"/{workflowName}/run/{runName}/nodes/{nodeName}/status", wrapper.PatchWorkflowRunNodeStatus)
-
-	files := runtime.LocalFiles{
-		Execution: s.execution(),
-		Transport: runtime.NewAgentTransport(),
-	}
-	r.Handle(opencodePrefix+"/{agentName}/*", s.managerOnly(s.runSession))
-	r.Post("/api/agent/{agentName}/fs/directory", s.managerOnly(func(w http.ResponseWriter, r *http.Request, agt *api.Agent) {
-		s.runFiles(w, r, files, agt, pb.AgentFileOperation_AGENT_FILE_OPERATION_CREATE_DIRECTORY)
-	}))
-	r.Delete("/api/agent/{agentName}/fs/entry", s.managerOnly(func(w http.ResponseWriter, r *http.Request, agt *api.Agent) {
-		s.runFiles(w, r, files, agt, pb.AgentFileOperation_AGENT_FILE_OPERATION_DELETE)
-	}))
-}
-
-// managerOnly admits this release's manager and resolves the live agent it
-// names.
-func (s *Service) managerOnly(next func(http.ResponseWriter, *http.Request, *api.Agent)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		denied := resourceForbidden(errors.New("only the local manager may run agent sessions"))
-		token, err := (jwtrequest.BearerExtractor{}).ExtractToken(r)
-		if err != nil {
-			apiutil.WriteError(w, r, apiutil.Unauthorized("missing bearer token", err))
-			return
-		}
-		reviewed, err := s.reviewServiceAccountToken(r.Context(), token)
-		ns := r.Header.Get(internalTenantNamespaceHeader)
-		if err != nil || reviewed.Status.User.Username != s.worker.manager || ns == "" {
-			apiutil.WriteError(w, r, denied)
-			return
-		}
-		agt := &api.Agent{}
-		err = s.kube.live.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: chi.URLParam(r, "agentName")}, agt)
-		if err != nil {
-			apiutil.WriteError(w, r, mapKubeHTTPError("get agent", err))
-			return
-		}
-		if configuration.Staged(agt) {
-			apiutil.WriteError(w, r, denied)
-			return
-		}
-		next(w, r, agt)
-	}
-}
-
-// runSession forwards the controller's calls to the agent, which it wakes for
-// anything but a read, as the gateway does on Hosted.
-func (s *Service) runSession(w http.ResponseWriter, r *http.Request, agt *api.Agent) {
-	path := strings.TrimPrefix(r.URL.Path, opencodePrefix+"/"+agt.Name)
-	match, _ := native.Resolve(r.Method, path)
-	if match == nil || !slices.Contains(runControllerCalls, match.ID) {
-		apiutil.WriteError(w, r, apiutil.NotFound("route not found", native.ErrArgument))
-		return
-	}
-	if r.Method != http.MethodGet {
-		err := s.execution().Wake(r.Context(), agt.Namespace, agt.Name, false)
-		if err != nil && !errors.Is(err, agentexec.ErrAsleep) {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("wake agent: %w", err)))
-			return
-		}
-	}
-	target := agentexec.Target{
-		Namespace: agt.Namespace,
-		Agent:     agt.Name,
-		AgentUID:  string(agt.UID),
-	}
-	transport, err := runtime.AgentTransport(r.Context(), s.kube.live, target)
-	if errors.Is(err, agentexec.ErrAsleep) {
-		apiutil.WriteError(w, r, agentNotReadyError())
-		return
-	}
-	if err != nil {
-		apiutil.WriteError(
-			w, r,
-			apiutil.NewError(http.StatusServiceUnavailable, "agent_unavailable", "The agent is starting. Retry shortly", err),
-		)
-		return
-	}
-	proxy := &httputil.ReverseProxy{
-		BufferPool: &proxyBuffers,
-		Transport:  transport,
-		Rewrite: func(out *httputil.ProxyRequest) {
-			query := out.In.URL.Query()
-			query.Set(opencodeLocationQuery, "/home/agentz")
-			out.Out.URL = &url.URL{Scheme: "http", Host: "opencode", Path: path, RawQuery: query.Encode()}
-			out.Out.Header.Del("Authorization")
-			out.Out.Header.Del(internalTenantNamespaceHeader)
-		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, apiutil.AgentUnreachableCode, "The agent did not answer", err))
-		},
-	}
-	proxy.ServeHTTP(w, r)
-}
-
-func (s *Service) runFiles(w http.ResponseWriter, r *http.Request, files runtime.LocalFiles, agt *api.Agent, operation pb.AgentFileOperation) {
-	req := &pb.AgentFileRequest{
-		Operation:     operation,
-		Path:          r.URL.Query().Get("path"),
-		ContentLength: &r.ContentLength,
-	}
-	resp, err := files.Do(r.Context(), agt, req, r.Body)
-	if err != nil {
-		apiutil.WriteError(w, r, agentFileError(err))
-		return
-	}
-	writeContent(r.Context(), w, resp)
-}
 
 func decodePublished(definition *api.WorkflowDefinition) (gatewayapi.Workflow, error) {
 	published, err := inputworkflow.DecodeDefinition(definition)
@@ -198,7 +64,8 @@ func (s workerWorkflows) GetWorkflow(w http.ResponseWriter, r *http.Request, age
 func (s workerWorkflows) ListWorkflowSummaries(w http.ResponseWriter, r *http.Request, agent string) {
 	auth, _ := requestAuthState(r.Context())
 	var list api.WorkflowDefinitionList
-	if err := s.kube.live.List(r.Context(), &list, client.InNamespace(auth.tenantNamespace)); err != nil {
+	err := s.kube.live.List(r.Context(), &list, client.InNamespace(auth.tenantNamespace))
+	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
@@ -285,15 +152,7 @@ func (s workerWorkflows) StartWorkflowRun(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	local := runtime.LocalWorkflows{
-		Target: configuration.Target{Reader: s.kube.live, Writer: s.kube.client},
-	}
-	run, err := local.Start(r.Context(), auth.workerAgent, start)
-	if err != nil {
-		apiutil.WriteError(w, r, workflowError(err))
-		return
-	}
-	apiutil.WriteJSON(w, http.StatusAccepted, workflowstore.RunSummary(run))
+	s.startRun(w, r, auth.workerAgent, start)
 }
 
 // CreateWorkflowRun starts a run of a schedule on this cluster, delivering
@@ -318,15 +177,19 @@ func (s workerWorkflows) CreateWorkflowRun(w http.ResponseWriter, r *http.Reques
 		apiutil.WriteError(w, r, scheduleNotFound(scheduleName))
 		return
 	}
-	local := runtime.LocalWorkflows{
-		Target: configuration.Target{Reader: s.kube.live, Writer: s.kube.client},
-	}
-	run, err := local.Start(r.Context(), auth.workerAgent, &pb.StartRunRequest{
+	s.startRun(w, r, auth.workerAgent, &pb.StartRunRequest{
 		WorkflowName: name,
 		RequestKey:   cmp.Or(scheduledRunKey(r.Context(), params), uuid.NewString()),
 		ScheduleName: scheduleName,
 		ScheduleUid:  string(schedule.UID),
 	})
+}
+
+func (s workerWorkflows) startRun(w http.ResponseWriter, r *http.Request, agent *api.Agent, req *pb.StartRunRequest) {
+	local := runtime.LocalWorkflows{
+		Target: configuration.Target{Reader: s.kube.live, Writer: s.kube.client},
+	}
+	run, err := local.Start(r.Context(), agent, req)
 	if err != nil {
 		apiutil.WriteError(w, r, workflowError(err))
 		return
@@ -340,10 +203,11 @@ func (s workerWorkflows) delivers(ctx context.Context, auth requestAuth, d *api.
 	if d == nil {
 		return true, nil
 	}
-	if d.ActorID == "" || d.WorkspaceUID != string(auth.workspaceUID) || d.AgentUID != string(auth.workerAgent.UID) {
+	sameAgent := d.WorkspaceUID == string(auth.workspaceUID) && d.AgentUID == string(auth.workerAgent.UID)
+	if d.ActorID == "" || !sameAgent {
 		return false, nil
 	}
-	closed, _, _, err := s.execution().Disposition(ctx, agentexec.Target{
+	closed, _, err := s.execution().Disposition(ctx, agentexec.Target{
 		Namespace:   auth.tenantNamespace,
 		WorkspaceID: auth.workspaceID,
 		Agent:       auth.actorName,
@@ -369,7 +233,9 @@ func (s workerWorkflows) ListWorkflowRuns(w http.ResponseWriter, r *http.Request
 		return
 	}
 	auth, _ := requestAuthState(r.Context())
-	runs, next, err := workflowstore.ListRuns(r.Context(), s.kube.client, auth.tenantNamespace, agent, name, params, pageLimit(params.Limit), offset, func(*api.WorkflowDelivery) bool { return true })
+	visible := func(*api.WorkflowDelivery) bool { return true }
+	limit := pageLimit(params.Limit)
+	runs, next, err := workflowstore.ListRuns(r.Context(), s.kube.client, auth.tenantNamespace, agent, name, params, limit, offset, visible)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("list workflow runs", err))
 		return

@@ -34,14 +34,17 @@ export function browserCall(
 ): BrowserCall {
   const { workspaceId, organizationId, installationId } =
     typeof scope === "object" ? scope : { workspaceId: scope }
-  let headers: BrowserCall["headers"]
-  if (installationId) headers = { "X-AgentZ-Installation-ID": installationId }
-  if (workspaceId) headers = { "X-AgentZ-Workspace-ID": workspaceId }
-  const call: BrowserCall = { headers, signal }
+  const call: BrowserCall = { headers: scopeHeaders(workspaceId, installationId), signal }
   if (organizationId !== undefined) {
     call.fetch = (input, init) => gatewayAuthenticatedFetch(input, init, organizationId)
   }
   return call
+}
+
+/** A workspace always runs where it was placed, so only organization calls name a cluster. */
+export function scopeHeaders(workspaceId?: string, installationId?: string) {
+  if (workspaceId) return { "X-AgentZ-Workspace-ID": workspaceId }
+  return installationId ? { "X-AgentZ-Installation-ID": installationId } : undefined
 }
 
 /** unwrap turns a gateway result into the value or the error TanStack Query expects. */

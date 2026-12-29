@@ -56,7 +56,7 @@ func (retireOrganizationArgs) Kind() string { return "retire_organization" }
 
 // DeleteCluster handles DELETE /api/cluster/{clusterId}.
 func (s *Service) DeleteCluster(w http.ResponseWriter, r *http.Request, id gatewayapi.ClusterIDPath) {
-	row, apiErr := s.changeCluster(r.Context(), id, clusterDelete, func(ctx context.Context, tx pgx.Tx, change clusterChange) (bool, error) {
+	remove := func(ctx context.Context, tx pgx.Tx, change clusterChange) (bool, error) {
 		if change.cluster.RemovalRequestedAt.Valid {
 			return false, nil
 		}
@@ -69,7 +69,8 @@ func (s *Service) DeleteCluster(w http.ResponseWriter, r *http.Request, id gatew
 			return false, apiutil.Conflict("Delete this cluster's workspaces first", errors.New("cluster has active workspaces"))
 		}
 		return true, s.requestInstallationRemoval(ctx, tx, change.organizationID, id, change.actorID)
-	})
+	}
+	row, apiErr := s.changeCluster(r.Context(), id, clusterDelete, remove)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -79,7 +80,7 @@ func (s *Service) DeleteCluster(w http.ResponseWriter, r *http.Request, id gatew
 
 // AbandonCluster handles POST /api/cluster/{clusterId}/abandon.
 func (s *Service) AbandonCluster(w http.ResponseWriter, r *http.Request, id gatewayapi.ClusterIDPath) {
-	row, apiErr := s.changeCluster(r.Context(), id, clusterAbandon, func(ctx context.Context, tx pgx.Tx, change clusterChange) (bool, error) {
+	abandon := func(ctx context.Context, tx pgx.Tx, change clusterChange) (bool, error) {
 		switch {
 		case change.cluster.RemovalAbandonedAt.Valid:
 			return false, nil
@@ -92,21 +93,24 @@ func (s *Service) AbandonCluster(w http.ResponseWriter, r *http.Request, id gate
 			)
 		}
 		q := gatewaydb.New(tx)
-		if err := freezeInstallation(ctx, q, change.organizationID, id, change.actorID, true); err != nil {
+		err := freezeInstallation(ctx, q, change.organizationID, id, change.actorID, true)
+		if err != nil {
 			return false, err
 		}
-		err := q.GatewayAbandonInstallation(ctx, gatewaydb.GatewayAbandonInstallationParams{
+		err = q.GatewayAbandonInstallation(ctx, gatewaydb.GatewayAbandonInstallationParams{
 			InstallationID: id,
 			OrganizationID: change.organizationID,
 		})
 		if err != nil {
 			return false, fmt.Errorf("abandon installation: %w", err)
 		}
-		if _, err := s.retireClusterEnrollment(ctx, tx, id, gatewaydb.ClusterEnrollmentRetirementDisconnected); err != nil {
+		_, err = s.retireClusterEnrollment(ctx, tx, id, gatewaydb.ClusterEnrollmentRetirementDisconnected)
+		if err != nil {
 			return false, err
 		}
 		return true, s.enqueueRetirement(ctx, tx, id)
-	})
+	}
+	row, apiErr := s.changeCluster(r.Context(), id, clusterAbandon, abandon)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -341,7 +345,8 @@ func (s *Service) finishInstallationRemoval(ctx context.Context, removal gateway
 		if err != nil || finished == 0 {
 			return err
 		}
-		if _, err := s.retireClusterEnrollment(ctx, tx, id, gatewaydb.ClusterEnrollmentRetirementDisconnected); err != nil {
+		_, err = s.retireClusterEnrollment(ctx, tx, id, gatewaydb.ClusterEnrollmentRetirementDisconnected)
+		if err != nil {
 			return err
 		}
 		return recordChange(ctx, q, gatewaydb.GatewayCreateEventTrailEventParams{
@@ -518,10 +523,11 @@ func (s *Service) retireOrganizationClusters(ctx context.Context, removal gatewa
 			return err
 		}
 		for _, id := range installations {
-			if err := s.requestInstallationRemoval(ctx, tx, removal.OrganizationID, id, removal.RequestedBy); err != nil {
+			err := s.requestInstallationRemoval(ctx, tx, removal.OrganizationID, id, removal.RequestedBy)
+			if err != nil {
 				return err
 			}
-			err := recordChange(ctx, q, gatewaydb.GatewayCreateEventTrailEventParams{
+			err = recordChange(ctx, q, gatewaydb.GatewayCreateEventTrailEventParams{
 				OrganizationID: removal.OrganizationID,
 				ActorType:      gatewaydb.EventTrailActorUser,
 				ActorID:        pgtype.Text{String: removal.RequestedBy, Valid: true},
@@ -562,14 +568,15 @@ func (s *Service) removeHostedOrganization(ctx context.Context, organizationID s
 	}
 	empty := true
 	for _, list := range hostedOrganizationResources() {
-		if err := reader.List(ctx, list, ctrlclient.InNamespace(name), ctrlclient.Limit(64)); err != nil {
+		err := reader.List(ctx, list, ctrlclient.InNamespace(name), ctrlclient.Limit(64))
+		if err != nil {
 			return nil, false, fmt.Errorf("list organization resources: %w", err)
 		}
 		if apimeta.LenList(list) == 0 {
 			continue
 		}
 		empty = false
-		err := apimeta.EachListItem(list, func(raw kruntime.Object) error {
+		err = apimeta.EachListItem(list, func(raw kruntime.Object) error {
 			obj := raw.(ctrlclient.Object)
 			if !obj.GetDeletionTimestamp().IsZero() {
 				return nil

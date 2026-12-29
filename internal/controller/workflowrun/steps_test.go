@@ -370,13 +370,14 @@ func TestQueuedTimeIsNotCounted(t *testing.T) {
 			if tc.admitted != 0 {
 				h.admit(key, "a", ago(tc.admitted))
 			}
-			if tc.unreachable {
+			switch {
+			case tc.unreachable:
 				run.Spec.Delivery = &agentzv1alpha1.WorkflowDelivery{}
 				h.r.GatewayClient = &unreachableGateway{ClientWithResponsesInterface: h.r.GatewayClient}
 				if _, err := h.r.reconcileDelivery(t.Context(), run); err == nil {
 					t.Fatal("delivered without a control plane")
 				}
-			} else {
+			default:
 				h.mustReconcile()
 			}
 			if err := h.r.Get(t.Context(), h.key, run); err != nil {
@@ -551,7 +552,8 @@ func TestRestartsKeepTheRemainingTimeout(t *testing.T) {
 				time.Sleep(time.Second)
 				run = reconcile()
 				ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-				if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut {
+				failed := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed
+				if !failed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut {
 					t.Fatalf("phase %q (%s) after its timeout", run.Status.Phase, ready.Reason)
 				}
 			})

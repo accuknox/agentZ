@@ -48,7 +48,8 @@ const stage = "agentz.accuknox.com/stage"
 
 // Stage creates an inert object or recovers its identity after a lost reply.
 func Stage(ctx context.Context, c Target, obj client.Object, change *pb.ConfigurationChange) error {
-	if change.GetResourceId() == "" || change.OperationId == "" || change.Uid != "" || obj.GetName() != change.Name {
+	incomplete := change.GetResourceId() == "" || change.OperationId == ""
+	if incomplete || change.Uid != "" || obj.GetName() != change.Name {
 		return status.Error(codes.InvalidArgument, "Invalid reservation")
 	}
 	a := obj.GetAnnotations()
@@ -66,7 +67,8 @@ func Stage(ctx context.Context, c Target, obj client.Object, change *pb.Configur
 		return err
 	}
 	current := obj.GetAnnotations()
-	if current[ResourceID] != change.ResourceId || current[stage] != change.OperationId+"."+change.Digest {
+	marker := change.OperationId + "." + change.Digest
+	if current[ResourceID] != change.ResourceId || current[stage] != marker {
 		return status.Error(codes.AlreadyExists, "This name is already in use")
 	}
 	return nil
@@ -95,7 +97,8 @@ func DiscardStage(ctx context.Context, target Target, obj client.Object, change 
 	if !Staged(obj) || obj.GetAnnotations()[ResourceID] != change.ResourceId {
 		return nil
 	}
-	if change.Uid != "" && (string(obj.GetUID()) != change.Uid || obj.GetAnnotations()[stage] != change.OperationId+"."+change.Digest) {
+	replaced := string(obj.GetUID()) != change.Uid || obj.GetAnnotations()[stage] != change.OperationId+"."+change.Digest
+	if change.Uid != "" && replaced {
 		return nil
 	}
 	return Delete(ctx, target, obj)
@@ -116,7 +119,8 @@ func Activate(obj v1.Object) {
 // Decide commits the effect and its receipt in one update. A nil apply closes
 // an uncertain operation against the same predecessor, fencing delayed delivery.
 func Decide(ctx context.Context, c Target, obj client.Object, change *pb.ConfigurationChange, apply func() error) error {
-	if change.GetUid() == "" || change.OperationId == "" || change.Digest == "" || obj.GetName() != change.Name {
+	bound := change.GetUid() != "" && change.OperationId != "" && change.Digest != ""
+	if !bound || obj.GetName() != change.Name {
 		return status.Error(codes.InvalidArgument, "Missing bound identity")
 	}
 	marker := change.OperationId + "." + change.Digest
@@ -128,13 +132,15 @@ func Decide(ctx context.Context, c Target, obj client.Object, change *pb.Configu
 			return err
 		}
 		a := obj.GetAnnotations()
-		if string(obj.GetUID()) != change.Uid || a[ResourceID] != change.ResourceId || !obj.GetDeletionTimestamp().IsZero() {
+		replaced := string(obj.GetUID()) != change.Uid || a[ResourceID] != change.ResourceId
+		if replaced || !obj.GetDeletionTimestamp().IsZero() {
 			return status.Error(codes.Aborted, "The resource has been replaced or deleted")
 		}
 		if a[Decision] == marker {
 			return nil
 		}
-		if a[Decision] == "-"+marker || a[Decision] != change.Predecessor || obj.GetGeneration() != change.Generation {
+		closed := a[Decision] == "-"+marker
+		if closed || a[Decision] != change.Predecessor || obj.GetGeneration() != change.Generation {
 			return status.Error(codes.Aborted, "The configuration changed. Review the latest version before saving again.")
 		}
 		if a[stage] != "" && a[stage] != marker {
@@ -144,16 +150,15 @@ func Decide(ctx context.Context, c Target, obj client.Object, change *pb.Configu
 			a = map[string]string{}
 			obj.SetAnnotations(a)
 		}
-		if apply == nil {
-			a[Decision] = "-" + marker
-		} else {
+		decision := "-" + marker
+		if apply != nil {
 			if err := apply(); err != nil {
 				return err
 			}
-			a[Decision] = marker
+			decision = marker
 			delete(a, stage)
 		}
-		obj.SetAnnotations(a)
+		a[Decision] = decision
 		err := c.Update(ctx, obj)
 		if apierrors.IsConflict(err) {
 			continue

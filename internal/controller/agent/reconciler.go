@@ -241,10 +241,11 @@ func (r *Reconciler) reconcileRuntime(ctx context.Context, agt *agentzv1alpha1.A
 		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile egress policy", err)
 	}
 	blocked := home
-	if home != nil {
+	switch {
+	case home != nil:
 		requeueAfter = homeRecheck
 		err = r.deleteSkillsJob(ctx, agt)
-	} else {
+	default:
 		blocked, err = r.reconcileSkillsJob(ctx, agt, cfg.sandbox.Skills, cfg.tier.Placement)
 	}
 	if err != nil {

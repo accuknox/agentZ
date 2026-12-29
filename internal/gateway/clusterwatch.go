@@ -22,13 +22,13 @@ func (s *Service) WatchClusters(w http.ResponseWriter, r *http.Request, params g
 		}
 		var id pgtype.UUID
 		topics := &s.streams.clusters
+		topic := "org/" + claims.OrganizationID
 		if params.ClusterId != nil {
 			id = pgtype.UUID{Bytes: *params.ClusterId, Valid: true}
-			topics.subscribe(ctx, params.ClusterId.String()+"/dependencies", wake)
+			topic = params.ClusterId.String() + "/dependencies"
 			topics.subscribe(ctx, params.ClusterId.String()+"/contact", wake)
-		} else {
-			topics.subscribe(ctx, "org/"+claims.OrganizationID, wake)
 		}
+		topics.subscribe(ctx, topic, wake)
 		rows, apiErr := s.readClusters(ctx, id)
 		if apiErr != nil {
 			return nil, apiErr
@@ -57,21 +57,19 @@ func (s *Service) WatchClusters(w http.ResponseWriter, r *http.Request, params g
 			snapshot := sent == nil || len(sent) != len(rows)
 			items := make([]gatewayapi.Cluster, 0, len(rows))
 			for _, row := range rows {
-				var item gatewayapi.Cluster
+				item := clusterView(row)
 				if id.Valid {
 					var err error
-					item, err = s.clusterDetail(ctx, row)
+					item.Dependencies, err = s.clusterDependencies(ctx, row.ID)
 					if err != nil {
 						return 0, err
 					}
-				} else {
-					item = clusterView(row)
-					if _, known := sent[row.ID.String()]; !known {
-						topics.subscribe(ctx, row.ID.String()+"/contact", wake)
-						// Close the race between the list read and subscribing to a newly discovered ID.
-						nudge(wake)
-						snapshot = true
-					}
+				}
+				if _, known := sent[row.ID.String()]; !id.Valid && !known {
+					topics.subscribe(ctx, row.ID.String()+"/contact", wake)
+					// Close the race between the list read and subscribing to a newly discovered ID.
+					nudge(wake)
+					snapshot = true
 				}
 				if row.Connected {
 					// The database decides whether a lease is live. Its clock may differ from ours.
@@ -80,7 +78,8 @@ func (s *Service) WatchClusters(w http.ResponseWriter, r *http.Request, params g
 						next = expiry
 					}
 				}
-				if item.Enrollment != nil && item.Enrollment.State == gatewayapi.ClusterEnrollmentPending && item.Enrollment.ExpiresAt.Before(next) {
+				pending := item.Enrollment != nil && item.Enrollment.State == gatewayapi.ClusterEnrollmentPending
+				if pending && item.Enrollment.ExpiresAt.Before(next) {
 					next = item.Enrollment.ExpiresAt
 				}
 				items = append(items, item)
@@ -88,9 +87,11 @@ func (s *Service) WatchClusters(w http.ResponseWriter, r *http.Request, params g
 			if snapshot {
 				sent = nil
 			}
-			err := sent.sendChanges(out, items, func(c gatewayapi.Cluster) string { return c.Id.String() }, func(changed []gatewayapi.Cluster) any {
+			key := func(c gatewayapi.Cluster) string { return c.Id.String() }
+			event := func(changed []gatewayapi.Cluster) any {
 				return gatewayapi.WatchClustersEvent{Clusters: changed, Snapshot: snapshot}
-			})
+			}
+			err := sent.sendChanges(out, items, key, event)
 			// Batch bursts of worker reports. A pending wake must never postpone an expiry.
 			if !id.Valid {
 				readAfter = time.Now().Add(time.Second)

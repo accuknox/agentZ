@@ -125,8 +125,16 @@ func (g *Gateway) Serve(ctx context.Context, identity Identity, workers, replica
 	group.Go(func() error { return public.Serve(workers) })
 	group.Go(func() error { return private.Serve(replicas) })
 	group.Go(func() error {
-		g.renewUntil(ctx)
-		return nil
+		ticker := time.NewTicker(renewInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-ticker.C:
+				g.renew(ctx, g.current())
+			}
+		}
 	})
 	group.Go(func() error {
 		<-ctx.Done()
@@ -189,33 +197,21 @@ func (g *Gateway) unregister(s *session) {
 
 var errReplaced = status.Error(codes.Aborted, "This session is no longer current")
 
-func (g *Gateway) renewUntil(ctx context.Context) {
-	ticker := time.NewTicker(renewInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			g.renew(ctx, g.current())
-		}
-	}
-}
-
 // Recheck ends sessions this replica no longer has a claim to. Call it with an
 // installation whose enrollment changed, or with none after missing changes.
 func (g *Gateway) Recheck(ctx context.Context, installations ...uuid.UUID) {
-	sessions := g.current()
-	if len(installations) > 0 {
-		sessions = sessions[:0]
-		g.mu.Lock()
-		for _, id := range installations {
-			if s := g.sessions[id]; s != nil {
-				sessions = append(sessions, s)
-			}
-		}
-		g.mu.Unlock()
+	if len(installations) == 0 {
+		g.renew(ctx, g.current())
+		return
 	}
+	var sessions []*session
+	g.mu.Lock()
+	for _, id := range installations {
+		if s := g.sessions[id]; s != nil {
+			sessions = append(sessions, s)
+		}
+	}
+	g.mu.Unlock()
 	g.renew(ctx, sessions)
 }
 
@@ -674,12 +670,13 @@ func UnmarshalStatus(stored []byte) (*runtimepb.Status, error) {
 // worker with this status already supports the contract.
 func FeatureGuidance(name string, contract uint32, s *runtimepb.Status) string {
 	for _, feature := range s.Features {
-		if feature.Name == name {
-			if feature.Contract == contract {
-				return ""
-			}
-			return upgradeGuidance(runtimepb.Label(name), feature.Contract < contract)
+		if feature.Name != name {
+			continue
 		}
+		if feature.Contract == contract {
+			return ""
+		}
+		return upgradeGuidance(runtimepb.Label(name), feature.Contract < contract)
 	}
 	return fmt.Sprintf(
 		"This cluster doesn’t offer %s. Ask the cluster’s administrator to check its settings and version.",
@@ -772,7 +769,8 @@ func (r relay) Call(stream grpc.BidiStreamingServer[linkpb.Frame, linkpb.Frame])
 	if err != nil {
 		return err
 	}
-	if err := stream.Send(&linkpb.Frame{Kind: &linkpb.Frame_Ready{Ready: &linkpb.Ready{}}}); err != nil {
+	err = stream.Send(&linkpb.Frame{Kind: &linkpb.Frame_Ready{Ready: &linkpb.Ready{}}})
+	if err != nil {
 		x.release()
 		return err
 	}

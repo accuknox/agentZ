@@ -165,7 +165,7 @@ func (s *Service) deliverSteps(ctx context.Context, run *agentzv1alpha1.StepRun)
 	}
 	for i := range batches {
 		wf := &batches[i]
-		input, err := uuid.Parse(wf.Annotations[stepInputAnnotation])
+		input, err := uuid.Parse(wf.Annotations[steps.InputAnnotation])
 		if err == nil {
 			params.BatchIds = append(params.BatchIds, wf.Name)
 			params.InputIds = append(params.InputIds, input)

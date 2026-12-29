@@ -218,45 +218,36 @@ func (s *Service) copilotStudioAdministrator(ctx context.Context) (resourceAcces
 }
 
 func (s *Service) copilotStudioAccess(ctx context.Context) (resourceAccess, *apiutil.APIError) {
-	access := resourceAccess{}
 	claims, apiErr := externalWorkspaceClaims(ctx)
 	if apiErr != nil {
-		return access, apiErr
+		return resourceAccess{}, apiErr
 	}
 	effective, err := authorization.New(s.db.queries).Resolve(ctx, authorization.Subject{
 		UserID:         claims.UserID,
 		OrganizationID: claims.OrganizationID,
 	})
 	if err != nil {
-		return access, apiutil.RequestFailed(err)
+		return resourceAccess{}, apiutil.RequestFailed(err)
 	}
 	capabilities := resourceCapabilities(effective, claims.OrganizationID, claims.WorkspaceID)
 	if claims.WorkspaceID == "" || !capabilities.externalAgent.Read {
-		return access, resourceForbidden(errors.New("external use permission is required"))
+		return resourceAccess{}, resourceForbidden(errors.New("external use permission is required"))
 	}
-	placement := resourceAccess{
-		organizationID: claims.OrganizationID,
-		workspaceID:    claims.WorkspaceID,
-	}
-	workspace, apiErr := s.configurationPlacement(ctx, &placement)
-	if apiErr != nil {
-		return access, apiErr
-	}
-	if workspace.InstallationID.Valid {
-		return access, targetUnsupported(errors.New("workspace must be Hosted to use Copilot Studio"))
-	}
-	namespace, _, apiErr := s.workspaceScope(ctx, workspace, "Copilot Studio")
-	if apiErr != nil {
-		return access, apiErr
-	}
-	return resourceAccess{
+	access := resourceAccess{
 		userID:         claims.UserID,
 		organizationID: claims.OrganizationID,
 		workspaceID:    claims.WorkspaceID,
-		namespace:      namespace,
-		authorized:     true,
 		effective:      effective,
-	}, nil
+	}
+	workspace, apiErr := s.placeWorkspace(ctx, &access, "Copilot Studio")
+	if apiErr != nil {
+		return resourceAccess{}, apiErr
+	}
+	if workspace.InstallationID.Valid {
+		return resourceAccess{}, targetUnsupported(errors.New("workspace must be Hosted to use Copilot Studio"))
+	}
+	access.authorized = true
+	return access, nil
 }
 
 func (s *Service) saveCopilotStudioIntegration(w http.ResponseWriter, r *http.Request, id string) {
@@ -842,7 +833,8 @@ func (s *Service) storeCopilotStudioObservation(ctx context.Context, integration
 		IntegrationID: integration.ID,
 		AgentID:       metadata.Agent.Id,
 	})
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && current.ExternalAgent.ClientID != agent.ClientID {
+	replaced := err == nil && current.ExternalAgent.ClientID != agent.ClientID
+	if errors.Is(err, pgx.ErrNoRows) || replaced {
 		return errCopilotStudioRevoked
 	}
 	if err != nil {

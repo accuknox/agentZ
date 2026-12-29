@@ -406,21 +406,18 @@ func (s *Service) ListAppSpans(w http.ResponseWriter, r *http.Request, clientID 
 			apiutil.WriteError(w, r, mapGatewayStoreError("get app operations", pgx.ErrNoRows))
 			return
 		}
-		result.Recording = make([]gatewayapi.AppOperationResponse, 0, len(rows))
-		for _, row := range rows {
-			op, err := appOperation(row)
+		result.Recording = make([]gatewayapi.AppOperationResponse, len(rows))
+		var missing contentRequest
+		for i, row := range rows {
+			result.Recording[i], err = appOperation(row)
 			if err != nil {
 				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 				return
 			}
-			result.Recording = append(result.Recording, op)
-		}
-		var missing contentRequest
-		for i, row := range rows {
 			missing.appOperation(row, &result.Recording[i], true, row.ObserverAppSpan.ID == prompt)
 		}
-		apiErr := s.readContent(r.Context(), access, missing, s.stillObservesApp(clientID))
-		if apiErr != nil {
+		observing := s.stillObservesApp(clientID)
+		if apiErr := s.readContent(r.Context(), access, missing, observing); apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
 		}
@@ -456,7 +453,8 @@ func (s *Service) GetAppOperation(w http.ResponseWriter, r *http.Request, client
 	}
 	var missing contentRequest
 	missing.appOperation(rows[0], &result, false, true)
-	if apiErr := s.readContent(r.Context(), access, missing, s.stillObservesApp(clientID)); apiErr != nil {
+	observing := s.stillObservesApp(clientID)
+	if apiErr := s.readContent(r.Context(), access, missing, observing); apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
@@ -526,11 +524,11 @@ func (r *contentRequest) appOperation(row gatewaydb.GatewayGetAppOperationsRow, 
 	}
 	held := row.CapturedInstallationID.Valid
 	if row.Derived {
-		if held {
-			r.add(from, &pb.ObservedValue{
-				Part: &pb.ObservedValue_ToolCallId{ToolCallId: span.ToolCallID},
-			}, &op.Gap, set(&op.Payload.ToolArguments))
-		} else if span.InstallationID.Valid {
+		switch {
+		case held:
+			call := &pb.ObservedValue{Part: &pb.ObservedValue_ToolCallId{ToolCallId: span.ToolCallID}}
+			r.add(from, call, &op.Gap, set(&op.Payload.ToolArguments))
+		case span.InstallationID.Valid:
 			op.Gap = missingContent()
 		}
 		if row.ResultInstallationID.Valid {
@@ -547,18 +545,19 @@ func (r *contentRequest) appOperation(row gatewaydb.GatewayGetAppOperationsRow, 
 	if !held {
 		return
 	}
-	if span.SpanClass == "tool" {
+	output := pb.ObservedValue_OUTPUT_MESSAGES
+	if recording {
+		output = pb.ObservedValue_COMPLETION
+	}
+	switch {
+	case span.SpanClass == "tool":
 		r.field(from, pb.ObservedValue_TOOL_ARGUMENTS, &op.Gap, set(&op.Payload.ToolArguments))
 		r.field(from, pb.ObservedValue_TOOL_RESULT, &op.Gap, set(&op.Payload.ToolResult))
 		r.field(from, pb.ObservedValue_TOOL_ERROR, &op.Gap, set(&op.ToolError))
-	} else {
-		if prompt {
-			r.field(from, pb.ObservedValue_INPUT_MESSAGES, &op.Gap, set(&op.Payload.InputMessages))
-		}
-		output := pb.ObservedValue_OUTPUT_MESSAGES
-		if recording {
-			output = pb.ObservedValue_COMPLETION
-		}
+	case prompt:
+		r.field(from, pb.ObservedValue_INPUT_MESSAGES, &op.Gap, set(&op.Payload.InputMessages))
+		fallthrough
+	default:
 		r.field(from, output, &op.Gap, set(&op.Payload.OutputMessages))
 	}
 	if !recording && span.ErrorMessage != "" {

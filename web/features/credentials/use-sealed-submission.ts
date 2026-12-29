@@ -18,7 +18,7 @@ export type SealedInput<Settings> = {
   settings: Settings
 }
 
-export type SealedResult =
+type SealedResult =
   | { credential: Credential; warning?: PreparedCredential["warning"]; error?: undefined }
   | { error: GatewayError }
 
@@ -88,7 +88,7 @@ export function createSealedSubmission<Settings>() {
 }
 
 /** useSealedSubmission keeps one attempt for as long as its form is open. */
-export function useSealedSubmission<Settings>(actions: SealedActions<Settings>) {
-  const [save] = React.useState(() => createSealedSubmission<Settings>())
-  return (input: SealedInput<Settings>) => save(actions, input)
+export function useSealedSubmission<Settings>() {
+  const [save] = React.useState(createSealedSubmission<Settings>)
+  return save
 }

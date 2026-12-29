@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -82,7 +84,6 @@ func (s *workspaces) ListInherited(ctx context.Context, req *pb.ListInheritedReq
 	if err != nil {
 		return nil, err
 	}
-
 	page := &pb.InheritedPage{}
 	for _, item := range objects {
 		obj := item.(client.Object)
@@ -163,23 +164,21 @@ func (s *workspaces) SelectInherited(ctx context.Context, req *pb.SelectInherite
 		if err != nil {
 			return nil, err
 		}
-		names := slices.Clone(selection.Names)
-		slices.Sort(names)
+		names := slices.Sorted(slices.Values(selection.Names))
 		if len(slices.Compact(slices.Clone(names))) != len(names) || slices.Contains(names, "") {
 			return nil, status.Error(codes.InvalidArgument, "selected names must be unique")
 		}
 		next.Set(kind.kind, names)
 	}
-
 	var refused error
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		ws, err := s.selectingWorkspace(ctx, req.Workspace)
 		if err != nil {
 			return err
 		}
-		applied, err := appliedRevision(ws)
+		applied, err := strconv.ParseInt(cmp.Or(ws.Annotations[inheritanceRevision], "0"), 10, 64)
 		if err != nil {
-			return err
+			return errors.New("workspace has an invalid inheritance revision")
 		}
 		if applied > req.Revision {
 			return status.Error(codes.Aborted, "a later selection has already been applied")
@@ -196,11 +195,8 @@ func (s *workspaces) SelectInherited(ctx context.Context, req *pb.SelectInherite
 		if refused != nil && code != codes.NotFound && code != codes.FailedPrecondition {
 			return refused
 		}
-		if ws.Annotations == nil {
-			ws.Annotations = map[string]string{}
-		}
 		// Recording a refusal as well decides the revision once, whoever asks again.
-		ws.Annotations[inheritanceRevision] = strconv.FormatInt(req.Revision, 10)
+		metav1.SetMetaDataAnnotation(&ws.ObjectMeta, inheritanceRevision, strconv.FormatInt(req.Revision, 10))
 		if refused == nil {
 			ws.Spec.SelectedOrganizationResources = next
 		}
@@ -213,18 +209,6 @@ func (s *workspaces) SelectInherited(ctx context.Context, req *pb.SelectInherite
 		return nil, err
 	}
 	return &pb.SelectInheritedResponse{}, nil
-}
-
-func appliedRevision(ws *api.Workspace) (int64, error) {
-	value := ws.Annotations[inheritanceRevision]
-	if value == "" {
-		return 0, nil
-	}
-	revision, err := strconv.ParseInt(value, 10, 64)
-	if err != nil {
-		return 0, errors.New("workspace has an invalid inheritance revision")
-	}
-	return revision, nil
 }
 
 func (s *workspaces) checkSelection(ctx context.Context, ws *api.Workspace, next api.SelectedOrganizationResources) error {

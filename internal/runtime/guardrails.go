@@ -13,12 +13,13 @@ import (
 	baoapi "github.com/openbao/openbao/api/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/accuknox/agentz/internal/custody"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/guardrails"
 	"github.com/accuknox/agentz/internal/guardrails/discovery"
@@ -43,14 +44,17 @@ func HostedGuardrails(target configuration.Target, openBao *baoapi.KVv2, namespa
 	}
 }
 
-func guardrailObject(kind pb.GuardrailKind, meta metav1.ObjectMeta) (client.Object, error) {
+const guardrailRefused = "This guardrail configuration was not admitted. Check its fields."
+
+// guardrailObject returns an object of kind and an empty list of its kind.
+func guardrailObject(kind pb.GuardrailKind, meta metav1.ObjectMeta) (client.Object, client.ObjectList, error) {
 	switch kind {
 	case pb.GuardrailKind_GUARDRAIL_KIND_CONNECTION:
-		return &api.GuardrailConnection{ObjectMeta: meta}, nil
+		return &api.GuardrailConnection{ObjectMeta: meta}, &api.GuardrailConnectionList{}, nil
 	case pb.GuardrailKind_GUARDRAIL_KIND_POLICY:
-		return &api.GuardrailPolicy{ObjectMeta: meta}, nil
+		return &api.GuardrailPolicy{ObjectMeta: meta}, &api.GuardrailPolicyList{}, nil
 	default:
-		return nil, status.Error(codes.InvalidArgument, "Unknown guardrail resource")
+		return nil, nil, status.Error(codes.InvalidArgument, "Unknown guardrail resource")
 	}
 }
 
@@ -87,72 +91,33 @@ func (g *guardrailServer) List(ctx context.Context, req *pb.ListGuardrailsReques
 	if err != nil {
 		return nil, err
 	}
-	for limit := client.Limit(32); limit > 0; limit /= 2 {
-		page, err := g.page(ctx, meta.Namespace, req, limit)
-		if err != nil {
-			return nil, err
-		}
-		if g.hosted != nil || proto.Size(page) <= 250<<10 {
-			return page, nil
-		}
-		if len(page.Items) <= 1 {
-			break
-		}
+	if _, _, err := guardrailObject(req.GetKind(), metav1.ObjectMeta{}); err != nil {
+		return nil, err
 	}
-	return nil, status.Error(codes.ResourceExhausted, "The guardrail configuration is too large")
-}
-
-func (g *guardrailServer) page(ctx context.Context, namespace string, req *pb.ListGuardrailsRequest, limit client.Limit) (*pb.GuardrailPage, error) {
-	var objects []client.Object
-	page := &pb.GuardrailPage{}
-	if req.GetName() != "" {
-		obj, err := guardrailObject(req.Kind, metav1.ObjectMeta{})
+	return fitPage(g.hosted != nil, func(limit client.Limit) (*pb.GuardrailPage, int, error) {
+		obj, list, _ := guardrailObject(req.Kind, metav1.ObjectMeta{})
+		err := g.listNamed(ctx, list, obj, meta.Namespace, req.Name, req.PageToken, limit)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		err = g.Get(ctx, client.ObjectKey{Namespace: namespace, Name: req.Name}, obj)
-		if client.IgnoreNotFound(err) != nil {
-			return nil, err
-		}
-		if err == nil {
-			objects = append(objects, obj)
-		}
-	} else {
-		options := []client.ListOption{client.InNamespace(namespace), limit, client.Continue(req.GetPageToken())}
-		switch req.GetKind() {
-		case pb.GuardrailKind_GUARDRAIL_KIND_CONNECTION:
-			var list api.GuardrailConnectionList
-			if err := g.Target.List(ctx, &list, options...); err != nil {
-				return nil, err
-			}
-			page.NextPageToken = list.Continue
-			for i := range list.Items {
-				objects = append(objects, &list.Items[i])
-			}
-		case pb.GuardrailKind_GUARDRAIL_KIND_POLICY:
-			var list api.GuardrailPolicyList
-			if err := g.Target.List(ctx, &list, options...); err != nil {
-				return nil, err
-			}
-			page.NextPageToken = list.Continue
-			for i := range list.Items {
-				objects = append(objects, &list.Items[i])
-			}
-		default:
-			return nil, status.Error(codes.InvalidArgument, "Unknown guardrail resource")
-		}
-	}
-	for _, obj := range objects {
-		if !configuration.Live(obj) {
-			continue
-		}
-		record, err := guardrailRecord(obj)
+		items, err := apimeta.ExtractList(list)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		page.Items = append(page.Items, record)
-	}
-	return page, nil
+		page := &pb.GuardrailPage{NextPageToken: list.GetContinue()}
+		for _, item := range items {
+			obj := item.(client.Object)
+			if !configuration.Live(obj) {
+				continue
+			}
+			record, err := guardrailRecord(obj)
+			if err != nil {
+				return nil, 0, err
+			}
+			page.Items = append(page.Items, record)
+		}
+		return page, len(items), nil
+	})
 }
 
 // Stage persists a validated but inert resource. Nothing resolves it before Save.
@@ -161,40 +126,39 @@ func (g *guardrailServer) Stage(ctx context.Context, req *pb.GuardrailWrite) (*p
 	if err != nil {
 		return nil, err
 	}
-	meta.Name = req.Change.GetName()
-	obj, err := guardrailObject(req.GetKind(), meta)
+	meta.Name = req.Change.Name
+	if req.GetKind() == pb.GuardrailKind_GUARDRAIL_KIND_CONNECTION {
+		meta.Finalizers = []string{api.GuardrailConnectionFinalizer}
+	}
+	obj, _, err := guardrailObject(req.GetKind(), meta)
 	if err != nil {
 		return nil, err
-	}
-	if req.Kind == pb.GuardrailKind_GUARDRAIL_KIND_CONNECTION {
-		obj.SetFinalizers([]string{api.GuardrailConnectionFinalizer})
 	}
 	if err := g.apply(ctx, obj, req); err != nil {
 		return nil, err
 	}
 	if err := configuration.Stage(ctx, g.Target, obj, req.Change); err != nil {
-		return nil, guardrailError(err)
+		return nil, apiError(err, guardrailRefused)
 	}
 	return guardrailRecord(obj)
 }
 
 // Save activates a bound stage or conditionally edits a live resource.
 func (g *guardrailServer) Save(ctx context.Context, req *pb.GuardrailWrite) (*pb.GuardrailRecord, error) {
-	return g.decide(ctx, req.GetKind(), req.GetChange(), req)
+	return g.commit(ctx, req.GetKind(), req.GetChange(), req)
 }
 
 // Resolve closes an uncertain save without submitting its contents again.
 func (g *guardrailServer) Resolve(ctx context.Context, req *pb.GuardrailChange) (*pb.GuardrailRecord, error) {
-	return g.decide(ctx, req.GetKind(), req.GetChange(), nil)
+	return g.commit(ctx, req.GetKind(), req.GetChange(), nil)
 }
 
-func (g *guardrailServer) decide(ctx context.Context, kind pb.GuardrailKind, change *pb.ConfigurationChange, req *pb.GuardrailWrite) (*pb.GuardrailRecord, error) {
-	meta, err := g.scope(ctx, change.GetScope())
+func (g *guardrailServer) commit(ctx context.Context, kind pb.GuardrailKind, change *pb.ConfigurationChange, req *pb.GuardrailWrite) (*pb.GuardrailRecord, error) {
+	obj, _, err := guardrailObject(kind, metav1.ObjectMeta{})
 	if err != nil {
 		return nil, err
 	}
-	obj, err := guardrailObject(kind, metav1.ObjectMeta{Namespace: meta.Namespace, Name: change.GetName()})
-	if err != nil {
+	if err := g.locate(ctx, obj, change); err != nil {
 		return nil, err
 	}
 	var apply func() error
@@ -206,19 +170,18 @@ func (g *guardrailServer) decide(ctx context.Context, kind pb.GuardrailKind, cha
 			return g.apply(ctx, obj, req)
 		}
 	}
-	if req == nil && change.Uid == "" {
-		// The gateway never received the stage's identity, so no save was sent.
-		err = status.Error(codes.Aborted, "The save did not take effect. Review your draft and try again.")
-	} else {
+	// The gateway never received the identity of an unbound stage, so no save was sent.
+	err = status.Error(codes.Aborted, "The save did not take effect. Review your draft and try again.")
+	if req != nil || change.GetUid() != "" {
 		err = configuration.Decide(ctx, g.Target, obj, change, apply)
 	}
 	if status.Code(err) == codes.Aborted {
-		if discardErr := configuration.DiscardStage(ctx, g.Target, obj, change); discardErr != nil {
-			return nil, discardErr
+		if err := configuration.DiscardStage(ctx, g.Target, obj, change); err != nil {
+			return nil, err
 		}
 	}
 	if err != nil {
-		return nil, guardrailError(err)
+		return nil, apiError(err, guardrailRefused)
 	}
 	return guardrailRecord(obj)
 }
@@ -264,6 +227,7 @@ func (g *guardrailServer) applyConnection(item *api.GuardrailConnection, req *pb
 	spec.ResourceAudit = item.Spec.ResourceAudit
 	spec.SecretName = item.Spec.SecretName
 	spec.CredentialRevision = item.Spec.CredentialRevision
+	revision := req.GetHostedCredentialRevision()
 	if g.hosted == nil {
 		// The credential was encrypted for this destination. Sending it anywhere
 		// else takes a new submission, which applies both together.
@@ -271,11 +235,12 @@ func (g *guardrailServer) applyConnection(item *api.GuardrailConnection, req *pb
 		if spec.CredentialRevision != "" && moved {
 			return status.Error(codes.InvalidArgument, "Enter the credentials again to change where they are sent")
 		}
-		if req.GetHostedCredentialRevision() != "" {
+		if revision != "" {
 			return status.Error(codes.InvalidArgument, "Credentials for this cluster must be encrypted")
 		}
-	} else if req.GetHostedCredentialRevision() != "" {
-		useCredential(item, &spec, req.HostedCredentialRevision)
+	}
+	if g.hosted != nil && revision != "" {
+		useCredential(item, &spec, revision)
 	}
 	if err := validateDestination(&spec, g.destinations); err != nil {
 		return err
@@ -304,7 +269,7 @@ func validateDestination(spec *api.GuardrailConnectionSpec, allowed networkpolic
 // copy of it is gone.
 func useCredential(item *api.GuardrailConnection, spec *api.GuardrailConnectionSpec, revision string) {
 	if spec.CredentialRevision != "" && spec.CredentialRevision != revision {
-		guardrails.Supersede(item, spec.CredentialRevision)
+		custody.Supersede(item, spec.CredentialRevision)
 	}
 	spec.SecretName = guardrails.ConnectionRuntimeName(item)
 	spec.CredentialRevision = revision
@@ -345,26 +310,12 @@ func (g *guardrailServer) baseline(ctx context.Context, reader client.Reader, ob
 
 // Delete confirms removal of this UID and its credentials before name reuse.
 func (g *guardrailServer) Delete(ctx context.Context, req *pb.GuardrailChange) (*pb.GuardrailDeletion, error) {
-	change := req.GetChange()
-	meta, err := g.scope(ctx, change.GetScope())
+	obj, _, err := guardrailObject(req.GetKind(), metav1.ObjectMeta{})
 	if err != nil {
 		return nil, err
 	}
-	obj, err := guardrailObject(req.GetKind(), metav1.ObjectMeta{Namespace: meta.Namespace, Name: change.GetName()})
-	if err != nil {
-		return nil, err
-	}
-	unused := func() error {
-		if configuration.Staged(obj) {
-			return errConfigurationChanged
-		}
-		return g.checkUnused(ctx, obj)
-	}
-	complete, err := g.removeResource(ctx, obj, change, unused, guardrailError)
-	if err != nil {
-		return nil, err
-	}
-	return &pb.GuardrailDeletion{Complete: complete}, nil
+	complete, err := g.removeResource(ctx, obj, req.GetChange(), func() error { return g.checkUnused(ctx, obj) })
+	return &pb.GuardrailDeletion{Complete: complete}, err
 }
 
 // checkUnused names the first consumer on this target that still needs obj.
@@ -392,7 +343,8 @@ func (g *guardrailServer) checkUnused(ctx context.Context, obj client.Object) er
 			if workspace.Spec.OrganizationID != tenant.Spec.OrganizationID {
 				continue
 			}
-			if slices.Contains(workspace.Spec.SelectedOrganizationResources.Names(kind), obj.GetName()) {
+			inherited := slices.Contains(workspace.Spec.SelectedOrganizationResources.Names(kind), obj.GetName())
+			if inherited {
 				return inUse("A workspace still inherits this resource")
 			}
 			namespaces = append(namespaces, workspace.Name)
@@ -449,7 +401,8 @@ func (g *guardrailServer) Effective(ctx context.Context, req *pb.EffectiveGuardr
 	namespace := meta.Namespace
 	var assignment api.GuardrailAssignment
 	var sandbox *api.Sandbox
-	if req.GetSandbox() != "" {
+	switch {
+	case req.GetSandbox() != "":
 		namespace, err = scope.SelectedNamespace(ctx, reader, meta.Namespace, scope.Selection{
 			Scope: api.ResourceScope(req.GetSandboxScope()),
 			Kind:  api.OrganizationResourceKindSandbox,
@@ -459,14 +412,15 @@ func (g *guardrailServer) Effective(ctx context.Context, req *pb.EffectiveGuardr
 			return nil, effectiveError(ctx, err)
 		}
 		sandbox = &api.Sandbox{}
-		if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: req.Sandbox}, sandbox); err != nil {
+		err = reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: req.Sandbox}, sandbox)
+		if err != nil {
 			return nil, effectiveError(ctx, err)
 		}
 		if !configuration.Live(sandbox) {
 			return nil, status.Error(codes.NotFound, "Sandbox not found")
 		}
 		assignment = sandbox.Spec.Guardrails
-	} else if len(req.GetAssignmentJson()) > 0 {
+	case len(req.GetAssignmentJson()) > 0:
 		if err := json.Unmarshal(req.AssignmentJson, &assignment); err != nil {
 			return nil, status.Error(codes.InvalidArgument, "Invalid policy assignment")
 		}
@@ -513,8 +467,9 @@ func (g *guardrailServer) Browse(ctx context.Context, req *pb.BrowseGuardrailsRe
 		return nil, effectiveError(ctx, err)
 	}
 	connection := &api.GuardrailConnection{}
-	if err := g.Get(ctx, client.ObjectKey{Namespace: namespace, Name: req.Connection}, connection); err != nil {
-		return nil, guardrailError(err)
+	err = g.Get(ctx, client.ObjectKey{Namespace: namespace, Name: req.Connection}, connection)
+	if err != nil {
+		return nil, apiError(err, guardrailRefused)
 	}
 	if !configuration.Live(connection) {
 		return nil, status.Error(codes.FailedPrecondition, "The provider is not available")
@@ -558,16 +513,4 @@ func effectiveError(ctx context.Context, err error) error {
 		return status.Error(codes.Unavailable, "The cluster could not check these guardrails")
 	}
 	return status.Error(codes.InvalidArgument, err.Error())
-}
-
-func guardrailError(err error) error {
-	switch {
-	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
-		return status.Error(codes.InvalidArgument, "This guardrail configuration was not admitted. Check its fields.")
-	case apierrors.IsNotFound(err):
-		return status.Error(codes.NotFound, "The guardrail resource no longer exists")
-	case apierrors.IsConflict(err):
-		return status.Error(codes.Aborted, "The configuration changed during the request")
-	}
-	return err
 }

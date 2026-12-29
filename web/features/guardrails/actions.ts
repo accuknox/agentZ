@@ -49,7 +49,7 @@ export type GuardrailActionScope = GatewayScope & {
 }
 
 /** One attempt to save. Repeating it after a lost response cannot save twice. */
-export type GuardrailAttempt = { operation: string; revision?: string }
+type GuardrailAttempt = { operation: string; revision?: string }
 
 const attemptSchema = z.object({ operation: z.uuid(), revision: z.string().optional() })
 

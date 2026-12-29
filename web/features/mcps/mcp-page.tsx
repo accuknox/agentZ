@@ -7,7 +7,7 @@ import {
   type AdministrationPageScope,
 } from "@/components/administration"
 import { Plus } from "lucide-react"
-import { UnsupportedReason } from "@/components/cluster-features"
+import { ConfirmedSummaries } from "@/components/cluster-features"
 import { Button } from "@/components/ui/button"
 import {
   cancelMcpCredentialAction,
@@ -20,7 +20,6 @@ import {
 } from "@/features/mcps/actions"
 import { serverCall } from "@/data/gateway"
 import { Status, statuses } from "@/components/status"
-import { RelativeDateTime } from "@/components/ui/table"
 import { listMcpConnections, type ListMcpConnectionsData } from "@/lib/gateway/client"
 import type { McpSealing } from "./sealing"
 import { searchParamStringSchema, type SearchParamStringInput } from "@/lib/search-params"
@@ -85,6 +84,7 @@ export function McpRoute({
             canCreate={scope.capabilities.create}
             cluster={scope.cluster}
             clusters={scope.clusters}
+            installationId={scope.installationId}
             organizationId={scope.organizationId}
             pageScope={scope.pageScope}
             searchParams={searchParams}
@@ -100,6 +100,7 @@ async function McpPage({
   canCreate,
   cluster,
   clusters,
+  installationId,
   organizationId,
   pageScope,
   searchParams,
@@ -108,12 +109,12 @@ async function McpPage({
   canCreate: boolean
   cluster?: ResourceCluster
   clusters: ResourceCluster[]
+  installationId?: string
   organizationId: string
   pageScope: AdministrationPageScope
   searchParams: Promise<SearchParams>
   workspaceId?: string
 }) {
-  const installationId = workspaceId ? undefined : cluster?.id
   const scope: GatewayScope = { installationId, organizationId, workspaceId }
   const sealing: McpSealing | undefined = cluster && {
     cancelAction: cancelMcpCredentialAction.bind(null, scope),
@@ -200,23 +201,15 @@ async function ConnectionRows({
   return (
     <>
       {summaries ? (
-        <section className="flex flex-col gap-4">
-          <p className="text-sm text-muted-foreground">
-            <UnsupportedReason feature="MCPConnections">
-              {table.sealing?.clusterName} is disconnected.
-            </UnsupportedReason>{" "}
-            Showing the last confirmed status of each connection.
-          </p>
-          <ul className="divide-y">
-            {summaries.map((item) => (
-              <li key={item.name} className="flex items-center gap-4 py-3 text-sm">
-                <span className="flex-1 font-medium">{item.name}</span>
-                <Status {...statuses.mcp[item.state]} />
-                <RelativeDateTime value={item.confirmed_at} />
-              </li>
-            ))}
-          </ul>
-        </section>
+        <ConfirmedSummaries
+          feature="MCPConnections"
+          note="Showing the last confirmed status of each connection."
+          reason={<>{table.sealing?.clusterName} is disconnected.</>}
+          summaries={summaries.map((item) => ({
+            ...item,
+            state: <Status {...statuses.mcp[item.state]} />,
+          }))}
+        />
       ) : null}
       {!summaries || page.mcpConnections.length > 0 ? (
         <McpTable {...table} live={!summaries} page={page} />

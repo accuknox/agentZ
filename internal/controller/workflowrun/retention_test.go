@@ -19,7 +19,7 @@ type retentionCase struct {
 	active  bool
 	idle    *metav1.Time
 	pruned  bool
-	receipt string
+	receipt agentzv1alpha1.ChatStepReceiptState
 }
 
 // TestChatStepRetention prunes a conversation's StepRun once it has been idle
@@ -36,9 +36,9 @@ func TestChatStepRetention(t *testing.T) {
 		{name: "settled", owner: "Agent", idle: &settled},
 		{name: "active", owner: "Agent", active: true},
 		{name: "saved", owner: "WorkflowRun"},
-		{name: "offline", owner: "Agent", receipt: "Pending"},
-		{name: "lost reply", owner: "Agent", receipt: "Sending"},
-		{name: "accepted", owner: "Agent", receipt: "Queued", pruned: true},
+		{name: "offline", owner: "Agent", receipt: agentzv1alpha1.ChatStepPending},
+		{name: "lost reply", owner: "Agent", receipt: agentzv1alpha1.ChatStepSending},
+		{name: "accepted", owner: "Agent", receipt: agentzv1alpha1.ChatStepQueued, pruned: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

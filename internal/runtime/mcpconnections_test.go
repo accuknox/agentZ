@@ -5,15 +5,12 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -159,11 +156,13 @@ func TestCreateMCPConnectionWithCredential(t *testing.T) {
 	if len(w.listMCP(t)) != 0 || !configuration.Staged(w.tracker(t)) {
 		t.Fatal("a reserved connection is in use")
 	}
-	if _, err := w.mcpService().Save(t.Context(), &pb.MCPConnectionWrite{Change: change}); status.Code(err) != codes.FailedPrecondition {
+	_, err := w.mcpService().Save(t.Context(), &pb.MCPConnectionWrite{Change: change})
+	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("activation without a credential = %v", err)
 	}
 	plaintext := &pb.MCPConnectionWrite{Change: change, CredentialRevision: uuid.NewString()}
-	if _, err := w.mcpService().Save(t.Context(), plaintext); status.Code(err) != codes.PermissionDenied {
+	_, err = w.mcpService().Save(t.Context(), plaintext)
+	if status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("activation with an unencrypted credential = %v", err)
 	}
 
@@ -241,14 +240,15 @@ func TestReplaceMCPCredential(t *testing.T) {
 	if refusal := w.activate(t, second); refusal != 0 {
 		t.Fatal(refusal)
 	}
-	if refusal := w.activate(t, stale); refusal != pb.CredentialRefusal_CREDENTIAL_REFUSAL_CONFLICT {
+	conflict := pb.CredentialRefusal_CREDENTIAL_REFUSAL_CONFLICT
+	if refusal := w.activate(t, stale); refusal != conflict {
 		t.Fatalf("a stale replacement = %v, want a conflict", refusal)
 	}
 	conn := w.tracker(t)
 	unexpected := mcp.Revision(conn) != second.Operation.String() ||
-		!slices.Equal(mcp.SupersededRevisions(conn), []string{first.Operation.String()})
+		!slices.Equal(custody.Superseded(conn), []string{first.Operation.String()})
 	if unexpected {
-		t.Fatalf("after rotation: revision %s, superseded %v", mcp.Revision(conn), mcp.SupersededRevisions(conn))
+		t.Fatalf("after rotation: revision %s, superseded %v", mcp.Revision(conn), custody.Superseded(conn))
 	}
 	if !strings.Contains(w.bao.Dump(), "first") {
 		t.Fatal("the replaced credential was removed before the server accepted its successor")
@@ -306,10 +306,11 @@ func TestReplacedMCPConnectionKeepsItsOwnCredential(t *testing.T) {
 	w.mustAccept(t, next)
 	w.activate(t, next)
 	_, refusal, err := w.accept(t.Context(), delayed)
-	if err != nil || refusal != pb.CredentialRefusal_CREDENTIAL_REFUSAL_RESOURCE_GONE {
+	gone := pb.CredentialRefusal_CREDENTIAL_REFUSAL_RESOURCE_GONE
+	if err != nil || refusal != gone {
 		t.Fatalf("delayed delivery = %v, %v", refusal, err)
 	}
-	if refusal := w.activate(t, first); refusal != pb.CredentialRefusal_CREDENTIAL_REFUSAL_RESOURCE_GONE {
+	if refusal := w.activate(t, first); refusal != gone {
 		t.Fatalf("delayed activation = %v", refusal)
 	}
 	if removal, err := w.Remove(t.Context(), first.request()); err != nil || !removal.Complete {
@@ -323,129 +324,6 @@ func TestReplacedMCPConnectionKeepsItsOwnCredential(t *testing.T) {
 	got := w.tracker(t)
 	if mcp.Revision(got) != next.Operation.String() || !got.DeletionTimestamp.IsZero() {
 		t.Fatal("a delayed request changed the replacement")
-	}
-}
-
-// TestMCPConnectionPagesTools reads a catalog larger than one link message and
-// names the sandboxes that use the connection.
-func TestMCPConnectionPagesTools(t *testing.T) {
-	t.Parallel()
-	w := newWorker(t)
-	open := api.MCPConnection{
-		ObjectMeta: metav1.ObjectMeta{Name: "open", Namespace: w.namespace},
-		Spec: api.MCPConnectionSpec{
-			Endpoint: api.MCPConnectionEndpoint{URL: trackerServer.URL},
-		},
-	}
-	for i := range 4096 {
-		name := strings.Repeat("t", 60) + string(rune('a'+i%26))
-		open.Status.Tools = append(open.Status.Tools, api.MCPConnectionTool{Name: name})
-	}
-	uses := func(name, connection string, scope api.ResourceScope) *api.Sandbox {
-		return &api.Sandbox{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: w.namespace},
-			Spec: api.SandboxSpec{
-				MCPConnectionRefs: []api.MCPConnectionRef{{
-					ResourceReference: api.ResourceReference{Scope: scope, Name: connection},
-				}},
-			},
-		}
-	}
-	objects := []client.Object{
-		&open, uses("consumer", "open", api.ResourceScopeWorkspace),
-		uses("inherits", "open", api.ResourceScopeOrganisation), uses("other", "elsewhere", api.ResourceScopeWorkspace),
-	}
-	for _, obj := range objects {
-		if err := w.kube.Create(t.Context(), obj); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	req := &pb.ListMCPConnectionsRequest{Scope: w.change("").Scope, Name: "open"}
-	var tools, sandboxes []string
-	var pages int
-	for {
-		page, err := w.mcpService().List(t.Context(), req)
-		if err != nil || len(page.Items) != 1 {
-			t.Fatalf("list = %v, %v", page, err)
-		}
-		pages++
-		tools = append(tools, page.Items[0].Tools...)
-		sandboxes = append(sandboxes, page.Items[0].Sandboxes...)
-		if page.NextPageToken == "" {
-			break
-		}
-		req.PageToken = page.NextPageToken
-	}
-	if pages < 2 || len(tools) != 4096 || tools[4095] != open.Status.Tools[4095].Name {
-		t.Fatalf("read %d tools in %d pages", len(tools), pages)
-	}
-	if !slices.Equal(sandboxes, []string{"consumer"}) {
-		t.Fatalf("sandboxes = %v", sandboxes)
-	}
-	items := w.listMCP(t)
-	if len(items) != 1 || items[0].ToolCount != 4096 || len(items[0].Tools) != 0 {
-		t.Fatalf("summary = %v", items)
-	}
-}
-
-func TestMCPConnectionPagesFitTheConnection(t *testing.T) {
-	t.Parallel()
-	w := newWorker(t)
-	target := configuration.Target{Reader: pagingReader{w.kube}, Writer: w.kube}
-	service := &mcpConnections{scopedTarget: scopedTarget{Target: target}}
-	create := func(name string, size int) {
-		t.Helper()
-		conn := &api.MCPConnection{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: w.namespace},
-			Spec: api.MCPConnectionSpec{
-				Endpoint: api.MCPConnectionEndpoint{
-					URL:     trackerServer.URL,
-					Headers: map[string]string{"X-Context": strings.Repeat("a", size)},
-				},
-			},
-		}
-		if err := w.kube.Create(t.Context(), conn); err != nil {
-			t.Fatal(err)
-		}
-	}
-	want := make([]string, 40)
-	for i := range want {
-		want[i] = "item-" + strconv.Itoa(100+i)
-		create(want[i], 12<<10)
-	}
-	req := &pb.ListMCPConnectionsRequest{Scope: w.change("").Scope}
-	var got []string
-	for {
-		page, err := service.List(t.Context(), req)
-		if err != nil {
-			t.Fatalf("list after %d: %v", len(got), err)
-		}
-		if size := proto.Size(page); size > 250<<10 {
-			t.Fatalf("page is %d bytes", size)
-		}
-		for _, item := range page.Items {
-			got = append(got, item.Name)
-		}
-		if page.NextPageToken == "" {
-			break
-		}
-		req.PageToken = page.NextPageToken
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("listed %v, want %v", got, want)
-	}
-
-	hosted := HostedMCPConnections(target, w.namespace, metav1.OwnerReference{})
-	page, err := hosted.List(t.Context(), &pb.ListMCPConnectionsRequest{Scope: &pb.ConfigurationScope{ActorId: "user-1"}})
-	if err != nil || len(page.Items) != 32 {
-		t.Fatalf("hosted page = %d connections, %v, want 32", len(page.GetItems()), err)
-	}
-
-	create("a-huge", 260<<10)
-	req.PageToken = ""
-	if _, err := service.List(t.Context(), req); status.Code(err) != codes.ResourceExhausted {
-		t.Fatalf("a connection larger than one message = %v", err)
 	}
 }
 

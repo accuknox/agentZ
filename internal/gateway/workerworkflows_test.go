@@ -145,7 +145,8 @@ func TestWorkerWorkflowsOffline(t *testing.T) {
 		"X-AgentZ-Input-ID": turn.ID.String(),
 	}
 	started := decode[gatewayapi.WorkflowRunSummary](t, []byte(call("POST", runs, chat, 202, key)))
-	if again := decode[gatewayapi.WorkflowRunSummary](t, []byte(call("POST", runs, chat, 202, key))); again.Name != started.Name {
+	again := decode[gatewayapi.WorkflowRunSummary](t, []byte(call("POST", runs, chat, 202, key)))
+	if again.Name != started.Name {
 		t.Fatalf("repeated tool call started %s and %s", started.Name, again.Name)
 	}
 	run := &api.WorkflowRun{}
@@ -160,7 +161,8 @@ func TestWorkerWorkflowsOffline(t *testing.T) {
 		Generation:       3,
 		SessionCreatedAt: 1234,
 	}
-	if run.Spec.Delivery == nil || *run.Spec.Delivery != want || !metav1.IsControlledBy(run, published) {
+	delivered := run.Spec.Delivery != nil && *run.Spec.Delivery == want
+	if !delivered || !metav1.IsControlledBy(run, published) {
 		t.Fatalf("run delivery %+v owned by %+v, want %+v owned by the workflow", run.Spec.Delivery, run.OwnerReferences, want)
 	}
 	call("GET", runs+"/"+started.Name, "", 200, nil)
@@ -258,10 +260,12 @@ func TestWorkerWorkflowsOffline(t *testing.T) {
 			t.Fatalf("scheduled runs = %+v, want %s", got, started.Name)
 		}
 		run := &api.WorkflowRun{}
-		if err := g.k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: started.Name}, run); err != nil {
+		key := client.ObjectKey{Namespace: ns, Name: started.Name}
+		if err := g.k8s.Get(ctx, key, run); err != nil {
 			t.Fatal(err)
 		}
-		if !metav1.IsControlledBy(run, nightly) || *run.Spec.Delivery != want || run.Spec.TimeoutSeconds != 60 {
+		configured := *run.Spec.Delivery == want && run.Spec.TimeoutSeconds == 60
+		if !metav1.IsControlledBy(run, nightly) || !configured {
 			t.Fatalf("run %+v owned by %+v, want the schedule's settings and ownership", run.Spec, run.OwnerReferences)
 		}
 

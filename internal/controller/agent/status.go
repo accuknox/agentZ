@@ -136,15 +136,16 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 				break
 			}
 			message, progressState, degradedState := "Agent is waking up", yes, no
-			if !waking {
+			switch {
+			case waking:
+			case failed:
+				// The failure keeps the cause it was first reported with.
+				message = apimeta.FindStatusCondition(agt.Status.Conditions, degraded.String()).Message
+				progressState, degradedState = no, yes
+			default:
 				message, progressState, degradedState = cmp.Or(shortage, "Agent could not wake up"), no, yes
-				if failed {
-					// The failure keeps the cause it was first reported with.
-					message = apimeta.FindStatusCondition(agt.Status.Conditions, degraded.String()).Message
-				} else {
-					slog.WarnContext(ctx, "Agent start failed",
-						slog.String("namespace", agt.Namespace), slog.String("agent", agt.Name), slog.String("cause", cause))
-				}
+				slog.WarnContext(ctx, "Agent start failed",
+					slog.String("namespace", agt.Namespace), slog.String("agent", agt.Name), slog.String("cause", cause))
 			}
 			set(ready, no, agentzv1alpha1.ReasonWaking, message)
 			set(progressing, progressState, progress, message)

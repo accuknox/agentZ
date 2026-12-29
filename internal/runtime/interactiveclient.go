@@ -45,7 +45,9 @@ func ResultHeaders(r *pb.InteractiveResult, operation string) http.Header {
 		h.Set("Connection", "Upgrade")
 		h.Set("Upgrade", "websocket")
 		h.Set("Sec-WebSocket-Accept", r.SocketAccept)
-	} else if r.Length >= 0 && r.Status != http.StatusNoContent {
+		return h
+	}
+	if r.Length >= 0 && r.Status != http.StatusNoContent {
 		h.Set("Content-Length", strconv.FormatInt(r.Length, 10))
 	}
 	return h
@@ -78,7 +80,8 @@ func OpenExchange(req *http.Request, open *pb.InteractiveOpen, start func(contex
 	body := &interactiveStream{stream: stream, cancel: cancel}
 	err = stream.Send(&pb.InteractiveInput{Open: open})
 	if err == nil && open.Upgrade == nil {
-		if open.GetDelegated().GetLength() > 0 || open.GetNative().GetHasBody() || open.GetBrowser() != nil && req.Method != http.MethodGet {
+		sends := open.GetDelegated().GetLength() > 0 || open.GetNative().GetHasBody()
+		if sends || open.GetBrowser() != nil && req.Method != http.MethodGet {
 			_, err = io.Copy(body, req.Body)
 		}
 		if err == nil {
@@ -95,7 +98,9 @@ func OpenExchange(req *http.Request, open *pb.InteractiveOpen, start func(contex
 		return nil, err
 	}
 	result := first.Result
-	if result == nil || len(first.Data) != 0 || result.Status < 200 && (open.Upgrade == nil || result.Status != 101) || result.Status > 599 {
+	upgraded := open.Upgrade != nil && result.GetStatus() == http.StatusSwitchingProtocols
+	malformed := result == nil || len(first.Data) != 0
+	if malformed || result.Status < 200 && !upgraded || result.Status > 599 {
 		cancel()
 		return nil, status.Error(codes.Internal, "Invalid interactive response")
 	}
@@ -121,6 +126,7 @@ func OpenExchange(req *http.Request, open *pb.InteractiveOpen, start func(contex
 	}, nil
 }
 
+// Read copies the data frames of the response.
 func (b *interactiveStream) Read(p []byte) (int, error) {
 	if len(b.data) == 0 {
 		msg, err := b.stream.Recv()
@@ -137,6 +143,7 @@ func (b *interactiveStream) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// Write sends p in frames of at most interactiveChunk bytes.
 func (b *interactiveStream) Write(p []byte) (int, error) {
 	n := 0
 	for len(p) > 0 {
@@ -150,4 +157,5 @@ func (b *interactiveStream) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// Close ends both halves of the exchange.
 func (b *interactiveStream) Close() error { b.cancel(); return nil }

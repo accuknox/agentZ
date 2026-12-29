@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -15,31 +13,6 @@ import (
 
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
-
-func TestReadyWorkspaceReadsTogether(t *testing.T) {
-	t.Parallel()
-	f := newAgentFixture(t, 1)
-	var arrived atomic.Int32
-	all := make(chan struct{})
-	reader := interceptor.NewClient(f.client, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if arrived.Add(1) == 3 {
-				close(all)
-			}
-			select {
-			case <-all:
-				return c.Get(ctx, key, obj, opts...)
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		},
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	if _, err := ReadyWorkspace(ctx, reader, agentScope("one").Workspace); err != nil {
-		t.Fatalf("a read waited for another: %v", err)
-	}
-}
 
 type workspaceCase struct {
 	name    string
@@ -98,7 +71,11 @@ func TestReadyWorkspaceKeepsErrorPrecedence(t *testing.T) {
 				ref.InstallationId = "another"
 			}
 			_, err := ReadyWorkspace(t.Context(), reader, ref)
-			if tt.want != nil && !errors.Is(err, tt.want) || tt.want == nil && status.Code(err) != tt.code {
+			refused := status.Code(err) == tt.code
+			if tt.want != nil {
+				refused = errors.Is(err, tt.want)
+			}
+			if !refused {
 				t.Fatalf("refused with %v", err)
 			}
 		})

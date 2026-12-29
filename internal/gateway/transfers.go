@@ -118,7 +118,8 @@ func (s *Service) createRemoteDownload(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	expires := time.Now().Add(downloadTicketTTL)
-	if auth.claims.BrowserSessionID != "" {
+	switch {
+	case auth.claims.BrowserSessionID != "":
 		expiry, err := s.db.queries.GatewayGetBrowserSessionExpiry(ctx, gatewaydb.GatewayGetBrowserSessionExpiryParams{
 			ID:     auth.claims.BrowserSessionID,
 			UserID: auth.userID,
@@ -134,8 +135,8 @@ func (s *Service) createRemoteDownload(w http.ResponseWriter, r *http.Request, a
 		if expiry.Before(expires) {
 			expires = expiry
 		}
-	} else if expiry := auth.claims.ExpiresAt; expiry != nil && expiry.Before(expires) {
-		expires = expiry.Time
+	case auth.claims.ExpiresAt != nil && auth.claims.ExpiresAt.Before(expires):
+		expires = auth.claims.ExpiresAt.Time
 	}
 	var ref gatewayapi.ArtifactRef
 	if apiErr := apiutil.DecodeJSONBody(r, &ref, false); apiErr != nil {
@@ -225,10 +226,8 @@ func (s *Service) downloadFile(w http.ResponseWriter, r *http.Request) {
 	hash := sha256.Sum256([]byte(r.URL.Query().Get("ticket")))
 	ticket, err := s.db.queries.GatewayGetDownloadTicket(r.Context(), hash[:])
 	if errors.Is(err, pgx.ErrNoRows) {
-		apiutil.WriteError(
-			w, r,
-			apiutil.NewError(http.StatusForbidden, "download_expired", "This link has expired. Download the file again", err),
-		)
+		expired := apiutil.NewError(http.StatusForbidden, "download_expired", "This link has expired. Download the file again", err)
+		apiutil.WriteError(w, r, expired)
 		return
 	}
 	if err != nil {

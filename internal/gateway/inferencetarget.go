@@ -36,36 +36,10 @@ func init() {
 	configurationRepairs["InferencePool"] = (*Service).repairInference
 }
 
-type inferenceRuntime struct {
-	list     func(context.Context, *pb.InferenceQuery) (*pb.InferencePage, error)
-	stage    func(context.Context, *pb.InferenceWrite) (*pb.InferenceRecord, error)
-	save     func(context.Context, *pb.InferenceWrite) (*pb.InferenceRecord, error)
-	resolve  func(context.Context, *pb.InferenceChange) (*pb.InferenceRecord, error)
-	remove   func(context.Context, *pb.InferenceChange) (*pb.InferenceDeletion, error)
-	discover func(context.Context, *pb.DiscoverModelsRequest) (*pb.DiscoveredModels, error)
-}
-
-func (s *Service) inferenceRuntime(a resourceAccess, prepare func(context.Context, *api.InferenceProvider) error) (inferenceRuntime, error) {
-	if a.installationID == "" {
-		local := runtime.HostedInference(
-			configuration.Target{Reader: s.kube.authorityReader(), Writer: s.kube.client}, a.namespace, a.owner,
-			prepare, s.hostedAuthorizations(a),
-		)
-		return inferenceRuntime{local.List, local.Stage, local.Save, local.Resolve, local.Delete, local.Discover}, nil
-	}
-	conn, err := s.clusterConn(a.installationID)
-	if err != nil {
-		return inferenceRuntime{}, err
-	}
-	remote := pb.NewInferenceClient(conn)
-	return inferenceRuntime{
-		list:     remoteCall(remote.List),
-		stage:    remoteCall(remote.Stage),
-		save:     remoteCall(remote.Save),
-		resolve:  remoteCall(remote.Resolve),
-		remove:   remoteCall(remote.Delete),
-		discover: remoteCall(remote.Discover),
-	}, nil
+func (s *Service) inferenceRuntime(a resourceAccess, prepare func(context.Context, *api.InferenceProvider) error) (pb.InferenceClient, error) {
+	return runtimeClient(s, a, &pb.Inference_ServiceDesc, pb.NewInferenceClient, func(target configuration.Target) any {
+		return runtime.HostedInference(target, a.namespace, a.owner, prepare, s.hostedAuthorizations(a))
+	})
 }
 
 func (s *Service) inferenceAccess(ctx context.Context, workspaceID, name string, op authorization.Operation) (resourceAccess, *apiutil.APIError) {
@@ -74,13 +48,14 @@ func (s *Service) inferenceAccess(ctx context.Context, workspaceID, name string,
 
 func (s *Service) requireInferenceCreator(ctx context.Context, a resourceAccess, name string) *apiutil.APIError {
 	var creator string
-	if a.eventTarget == gatewaydb.EventTrailTargetInferencePool {
+	switch a.eventTarget {
+	case gatewaydb.EventTrailTargetInferencePool:
 		pool, _, e := s.poolAndUsage(ctx, a, name)
 		if e != nil {
 			return e
 		}
 		creator = pool.Spec.CreatorUserID
-	} else {
+	default:
 		p, _, e := s.providerAndUsage(ctx, a, name)
 		if e != nil {
 			return e
@@ -99,26 +74,18 @@ func (s *Service) inferenceRecords(ctx context.Context, a resourceAccess, kind p
 		return nil, err
 	}
 	q := &pb.InferenceQuery{Scope: a.configurationScope(), Kind: kind, Name: name}
-	var items []*pb.InferenceRecord
-	for {
-		page, err := t.list(ctx, q)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range page.Items {
-			if _, ok := filter[item.Name]; filter != nil && !ok {
-				continue
-			}
-			if name != "" && item.Name != name || item.Staged {
-				continue
-			}
-			items = append(items, item)
-		}
-		if page.NextPageToken == "" {
-			break
-		}
-		q.PageToken = page.NextPageToken
+	items, err := listAll(func(token string) (*pb.InferencePage, error) {
+		q.PageToken = token
+		return t.List(ctx, q)
+	})
+	if err != nil {
+		return nil, err
 	}
+	items = slices.DeleteFunc(items, func(item *pb.InferenceRecord) bool {
+		_, selected := filter[item.Name]
+		unselected := filter != nil && !selected
+		return unselected || name != "" && item.Name != name || item.Staged
+	})
 	if name != "" && len(items) != 1 {
 		return nil, status.Error(codes.NotFound, "Inference resource not found")
 	}
@@ -138,7 +105,7 @@ func (s *Service) saveInference(ctx context.Context, a resourceAccess, name stri
 		return nil, configurationError(err)
 	}
 	if a.installationID != "" {
-		if failure := s.configurationReady(ctx, a); failure != nil {
+		if _, failure := s.readyCluster(ctx, a); failure != nil {
 			return nil, failure
 		}
 	}
@@ -146,21 +113,22 @@ func (s *Service) saveInference(ctx context.Context, a resourceAccess, name stri
 	if revision == "" {
 		action = "create"
 	}
-	kind := "InferenceProvider"
-	if w.Kind == inferencePool {
-		kind = "InferencePool"
-	} else if err := s.discardUnsubmittedEdit(ctx, a, name, id, revision); err != nil {
-		return nil, credentialStoreError(err)
+	kind := "InferencePool"
+	if w.Kind != inferencePool {
+		kind = "InferenceProvider"
+		if err := s.discardUnsubmittedEdit(ctx, a, name, id, revision); err != nil {
+			return nil, credentialStoreError(err)
+		}
 	}
 	row, fresh, e := s.reserveConfiguration(ctx, a, kind, name, action, id, revision, w)
 	if e != nil {
 		return nil, e
 	}
 	row, item, e := submitConfiguration(ctx, s, a, row, fresh, configurationWriter[*pb.InferenceRecord]{
-		stage: withChange(w, &w.Change, t.stage),
-		save:  withChange(w, &w.Change, t.save),
+		stage: withChange(w, &w.Change, t.Stage),
+		save:  withChange(w, &w.Change, t.Save),
 		resolve: func(ctx context.Context, c *pb.ConfigurationChange) (*pb.InferenceRecord, error) {
-			return t.resolve(ctx, &pb.InferenceChange{Change: c, Kind: w.Kind})
+			return t.Resolve(ctx, &pb.InferenceChange{Change: c, Kind: w.Kind})
 		},
 	})
 	if e != nil {
@@ -188,19 +156,21 @@ func (s *Service) savedInference(ctx context.Context, a resourceAccess, row gate
 
 func (s *Service) deleteInference(w http.ResponseWriter, r *http.Request, a resourceAccess, name string, id uuid.UUID, revision string) {
 	ctx := r.Context()
-	kind := "InferenceProvider"
-	if a.eventTarget == gatewaydb.EventTrailTargetInferencePool {
-		kind = "InferencePool"
-	} else if err := s.discardUnsubmittedEdit(ctx, a, name, id, revision); err != nil {
-		s.rejectResource(w, r, a, name, credentialStoreError(err))
-		return
+	kind := "InferencePool"
+	if a.eventTarget != gatewaydb.EventTrailTargetInferencePool {
+		kind = "InferenceProvider"
+		if err := s.discardUnsubmittedEdit(ctx, a, name, id, revision); err != nil {
+			s.rejectResource(w, r, a, name, credentialStoreError(err))
+			return
+		}
 	}
 	row, e := s.reserveConfigurationDelete(ctx, a, kind, name, id, revision)
 	if e == nil {
 		e = s.removeInference(ctx, a, row)
 	}
 	if e != nil {
-		if row.OperationID == id && row.Outcome == "pending" && e.Status == http.StatusServiceUnavailable {
+		pending := row.OperationID == id && row.Outcome == "pending"
+		if pending && e.Status == http.StatusServiceUnavailable {
 			w.WriteHeader(http.StatusAccepted)
 			return
 		}
@@ -222,7 +192,7 @@ func (s *Service) removeInference(ctx context.Context, a resourceAccess, row gat
 	if row.Kind == "InferencePool" {
 		kind = inferencePool
 	}
-	result, err := t.remove(ctx, &pb.InferenceChange{Change: configurationChange(a, row), Kind: kind})
+	result, err := t.Delete(ctx, &pb.InferenceChange{Change: configurationChange(a, row), Kind: kind})
 	if err != nil {
 		return s.failedConfiguration(ctx, row, err)
 	}
@@ -262,7 +232,7 @@ func (s *Service) repairInference(ctx context.Context, a resourceAccess, row gat
 	if err != nil {
 		return configurationError(err)
 	}
-	item, err := t.resolve(ctx, &pb.InferenceChange{Change: configurationChange(a, row), Kind: kind})
+	item, err := t.Resolve(ctx, &pb.InferenceChange{Change: configurationChange(a, row), Kind: kind})
 	if err != nil {
 		return s.failedConfiguration(ctx, row, err)
 	}

@@ -66,7 +66,6 @@ type resolver struct {
 	kv            *baoapi.KVv2
 	namespace     string
 	agentName     string
-	private       networkpolicy.Destinations
 	allowed       destinations
 	http          *http.Client
 	k8sClient     ctrlclient.Client
@@ -141,7 +140,6 @@ func Serve(ctx context.Context, cfg Config) error {
 		kv:            baoClient.KVv2(cfg.OpenBaoSecretMountPath),
 		namespace:     namespace,
 		agentName:     cfg.AgentName,
-		private:       cfg.Private,
 		allowed:       allowed,
 		http:          oauth.NewHTTPClient(cfg.Private),
 		k8sClient:     k8sClient,
@@ -322,7 +320,7 @@ func (r *resolver) resolve(ctx context.Context, name string) (resolvedSecret, er
 		if err != nil {
 			return invalid(err)
 		}
-		hosts, err := ParseSecretHosts(record.Hosts, r.private)
+		hosts, err := ParseSecretHosts(record.Hosts, r.allowed.Destinations)
 		if err != nil {
 			return invalid(err)
 		}
@@ -344,7 +342,7 @@ func (r *resolver) resolveOAuth(ctx context.Context, secret *agentzv1alpha1.Secr
 		return resolvedSecret{}, err
 	}
 
-	hosts, err := ParseSecretHosts(record.Hosts, r.private)
+	hosts, err := ParseSecretHosts(record.Hosts, r.allowed.Destinations)
 	if err != nil {
 		r.recordStatus(ctx, secret, degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()))
 		return resolvedSecret{}, err

@@ -11,6 +11,7 @@ import (
 	"golang.org/x/net/http/httpguts"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/accuknox/agentz/internal/custody"
 	"github.com/accuknox/agentz/internal/oauth"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -67,11 +68,6 @@ func (c Configuration) Spec() (agentzv1alpha1.MCPConnectionSpec, error) {
 type BearerCredential struct {
 	Token string `json:"token"`
 }
-
-// supersededAnnotation lists replaced credential revisions that are still
-// stored. The spec cannot hold them: clearing it would raise the generation
-// that delegated routes are bound to.
-const supersededAnnotation = "agentz.accuknox.com/superseded-credentials"
 
 // ParseConfiguration strictly decodes a descriptor's configuration.
 func ParseConfiguration(raw jsontext.Value) (Configuration, error) {
@@ -138,26 +134,11 @@ func UseRevision(conn *agentzv1alpha1.MCPConnection, revision string) {
 	if ref == nil || previous == revision {
 		return
 	}
-	if previous != "" {
-		if conn.Annotations == nil {
-			conn.Annotations = map[string]string{}
-		}
-		conn.Annotations[supersededAnnotation] = strings.Join(append(SupersededRevisions(conn), previous), ",")
-	}
+	custody.Supersede(conn, previous)
 	*ref = &agentzv1alpha1.MCPConnectionSecretRef{
 		Path: RevisionPath(conn, revision),
 		Key:  SecretRecordKey,
 	}
-}
-
-// SupersededRevisions returns the replaced revisions that are still stored.
-func SupersededRevisions(conn *agentzv1alpha1.MCPConnection) []string {
-	return strings.FieldsFunc(conn.Annotations[supersededAnnotation], func(r rune) bool { return r == ',' })
-}
-
-// ForgetSuperseded records that no replaced revision is stored.
-func ForgetSuperseded(conn *agentzv1alpha1.MCPConnection) {
-	delete(conn.Annotations, supersededAnnotation)
 }
 
 // RevisionPath locates one credential revision of a connection.

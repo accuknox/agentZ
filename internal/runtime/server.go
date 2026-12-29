@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net/http"
 	"slices"
 	"strings"
 
@@ -49,15 +48,11 @@ type Config struct {
 	Compute *compute.Client
 	// Destinations limits the hosts that resources on this cluster may name.
 	Destinations networkpolicy.Destinations
-	// OAuth reaches authorization servers. It defaults to a client that is
-	// limited to Destinations.
-	OAuth *http.Client
 	// Namespace holds the AgentZ release.
 	Namespace string
 	// StepFiles reads this cluster's bucket. Step file downloads are
 	// unsupported without it. Its PublicEndpoint allows direct downloads.
-	StepFiles  *StepFiles
-	SkillStore skill.Config
+	StepFiles *StepFiles
 	// Updates tells that this cluster installs authorized releases itself.
 	Updates bool
 	// Skills stores this cluster's immutable skills. Skill operations are
@@ -71,9 +66,7 @@ func Register(ctx context.Context, target grpc.ServiceRegistrar, cfg Config) fun
 	worker := scopedTarget{
 		Target:       configuration.Target{Reader: cfg.APIReader, Writer: cfg.Client},
 		destinations: cfg.Destinations,
-	}
-	if cfg.Kube != nil {
-		worker.leases = cfg.Kube.CoordinationV1()
+		leases:       cfg.Kube.CoordinationV1(),
 	}
 	ready := &readiness{cfg: cfg}
 	runtimepb.RegisterReadinessServer(server, ready)
@@ -82,7 +75,7 @@ func Register(ctx context.Context, target grpc.ServiceRegistrar, cfg Config) fun
 	}
 	var authorizations *Authorizations
 	if cfg.OpenBao != nil {
-		credentials := newCredentialServer(cfg)
+		credentials := newCredentialServer(cfg, worker)
 		authorizations = newAuthorizations(cfg, worker, credentials)
 		runtimepb.RegisterCredentialsServer(server, credentials)
 		runtimepb.RegisterAuthorizationsServer(server, authorizations)
@@ -120,14 +113,12 @@ func Register(ctx context.Context, target grpc.ServiceRegistrar, cfg Config) fun
 		runtimepb.RegisterStepFilesServer(server, &stepFiles{store: *cfg.StepFiles, reader: cfg.APIReader})
 	}
 	runtimepb.RegisterStepExecutionServer(server, &stepExecution{cfg: cfg})
-	runtimepb.RegisterConversationsServer(server, NewConversations(cfg.APIReader, local))
+	runtimepb.RegisterConversationsServer(server, &conversations{reader: cfg.APIReader, local: local})
 	runs := &workflows{scopedTarget: worker, client: cfg.Client, local: local}
 	runtimepb.RegisterWorkflowsServer(server, runs)
 	runtimepb.RegisterEvaluationsServer(server, &LocalEvaluations{runs: runs})
 	if cfg.Skills != nil {
-		runtimepb.RegisterSkillsServer(server, &skillServer{
-			local: &LocalSkills{scopedTarget: worker, lists: cfg.APIReader, store: cfg.Skills},
-		})
+		runtimepb.RegisterSkillsServer(server, skillServer{&LocalSkills{scopedTarget: worker, lists: cfg.APIReader, store: cfg.Skills}})
 	}
 	runtimepb.RegisterComputeServer(server, &computeServer{reader: cfg.APIReader, source: cfg.Compute})
 	runtimepb.RegisterSandboxesServer(server, &sandboxes{scopedTarget: worker})
@@ -227,7 +218,8 @@ func (r *readiness) manager(ctx context.Context) *runtimepb.Check {
 	}
 	for _, manager := range managers.Items {
 		for _, condition := range manager.Status.Conditions {
-			if condition.Type == appsv1.DeploymentAvailable && condition.Status == corev1.ConditionTrue {
+			available := condition.Type == appsv1.DeploymentAvailable && condition.Status == corev1.ConditionTrue
+			if available {
 				check.Ready = true
 				return check
 			}
@@ -237,19 +229,23 @@ func (r *readiness) manager(ctx context.Context) *runtimepb.Check {
 	return check
 }
 
+// observations passes Lens requests to the observer, which owns captured detail.
 type observations struct {
 	runtimepb.UnimplementedObservationsServer
 	client runtimepb.ObservationsClient
 }
 
+// Retire asks the observer to remove the detail of a workspace.
 func (o *observations) Retire(ctx context.Context, req *runtimepb.WorkspaceRef) (*runtimepb.ObservationRetirement, error) {
 	return o.client.Retire(ctx, req)
 }
 
+// Purge asks the observer to remove the detail of one external agent or app.
 func (o *observations) Purge(ctx context.Context, req *runtimepb.ObservationOwner) (*emptypb.Empty, error) {
 	return o.client.Purge(ctx, req)
 }
 
+// Read streams the requested values from the observer.
 func (o *observations) Read(req *runtimepb.ReadObservationsRequest, stream grpc.ServerStreamingServer[runtimepb.ObservedChunk]) error {
 	source, err := o.client.Read(stream.Context(), req)
 	if err != nil {

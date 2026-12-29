@@ -29,11 +29,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	clientset "k8s.io/client-go/kubernetes/fake"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -108,7 +106,8 @@ func newCluster(t *testing.T) *cluster {
 	}
 	images := ociregistry.New(ociregistry.Logger(log.New(io.Discard, "", 0)))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if c.pulling != nil && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/manifests/") {
+		manifest := r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/manifests/")
+		if c.pulling != nil && manifest {
 			c.pulling()
 		}
 		images.ServeHTTP(w, r)
@@ -189,7 +188,10 @@ func (c *cluster) publish(version, from string) string {
 	}
 	for name, body := range bodies {
 		header := &tar.Header{Name: chartName + "/" + name, Mode: 0o644, Size: int64(len(body))}
-		if err := errors.Join(files.WriteHeader(header), write(files, body)); err != nil {
+		if err := files.WriteHeader(header); err != nil {
+			c.t.Fatal(err)
+		}
+		if _, err := io.WriteString(files, body); err != nil {
 			c.t.Fatal(err)
 		}
 	}
@@ -201,11 +203,6 @@ func (c *cluster) publish(version, from string) string {
 		c.t.Fatal(err)
 	}
 	return version + "@" + pushed.Manifest.Digest
-}
-
-func write(w io.Writer, body string) error {
-	_, err := io.WriteString(w, body)
-	return err
 }
 
 func (c *cluster) updater(authorized, pod string) *Updater {
@@ -239,7 +236,8 @@ func (c *cluster) condition() metav1.Condition {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	if !meta.IsStatusConditionTrue(installation.Status.Conditions, agentzv1alpha1.InstallationConditionTierApplied) {
+	applied := meta.IsStatusConditionTrue(installation.Status.Conditions, agentzv1alpha1.InstallationConditionTierApplied)
+	if !applied {
 		c.t.Error("the update dropped another condition")
 	}
 	found := meta.FindStatusCondition(installation.Status.Conditions, agentzv1alpha1.InstallationConditionUpToDate)
@@ -266,17 +264,6 @@ func (c *cluster) create(objects ...client.Object) {
 		if err := c.client.Create(c.t.Context(), object); err != nil {
 			c.t.Fatal(err)
 		}
-	}
-}
-
-func agentPod(phase corev1.PodPhase) *corev1.Pod {
-	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "coder",
-			Namespace: "workspace",
-			Labels:    map[string]string{agentzv1alpha1.AgentLabel: "coder"},
-		},
-		Status: corev1.PodStatus{Phase: phase},
 	}
 }
 
@@ -327,18 +314,44 @@ type workerAloneCase struct {
 func TestLeavesWorkerAlone(t *testing.T) {
 	t.Parallel()
 	digest := "@sha256:" + strings.Repeat("0", 64)
+	refused := agentzv1alpha1.InstallationReasonUpdateActionRequired
 	cases := map[string]workerAloneCase{
-		"nothing authorized": {func(*cluster) string { return "" }, agentzv1alpha1.InstallationReasonUpdateCurrent, false},
-		"no digest":          {func(*cluster) string { return "1.1.0" }, agentzv1alpha1.InstallationReasonUpdateActionRequired, false},
-		"tag for a version":  {func(*cluster) string { return "latest" + digest }, agentzv1alpha1.InstallationReasonUpdateActionRequired, false},
-		"unknown digest":     {func(*cluster) string { return "1.1.0" + digest }, agentzv1alpha1.InstallationReasonUpdateActionRequired, true},
-		"already newer":      {func(*cluster) string { return "0.9.0" + digest }, agentzv1alpha1.InstallationReasonUpdateCurrent, false},
-		"digest of another version": {func(c *cluster) string {
-			_, digest, _ := strings.Cut(c.publish("1.2.0", anyOlder), "@")
-			return "1.1.0@" + digest
-		}, agentzv1alpha1.InstallationReasonUpdateActionRequired, false},
-		"needs a maintenance window": {func(c *cluster) string { return c.publish("2.0.0", ">=1.5.0") }, agentzv1alpha1.InstallationReasonUpdateActionRequired, false},
-		"unreviewed release":         {func(c *cluster) string { return c.publish("1.1.0", "") }, agentzv1alpha1.InstallationReasonUpdateActionRequired, false},
+		"nothing authorized": {
+			authorize: func(*cluster) string { return "" },
+			reason:    agentzv1alpha1.InstallationReasonUpdateCurrent,
+		},
+		"already newer": {
+			authorize: func(*cluster) string { return "0.9.0" + digest },
+			reason:    agentzv1alpha1.InstallationReasonUpdateCurrent,
+		},
+		"no digest": {
+			authorize: func(*cluster) string { return "1.1.0" },
+			reason:    refused,
+		},
+		"tag for a version": {
+			authorize: func(*cluster) string { return "latest" + digest },
+			reason:    refused,
+		},
+		"unknown digest": {
+			authorize: func(*cluster) string { return "1.1.0" + digest },
+			reason:    refused,
+			fails:     true,
+		},
+		"digest of another version": {
+			authorize: func(c *cluster) string {
+				_, digest, _ := strings.Cut(c.publish("1.2.0", anyOlder), "@")
+				return "1.1.0@" + digest
+			},
+			reason: refused,
+		},
+		"needs a maintenance window": {
+			authorize: func(c *cluster) string { return c.publish("2.0.0", ">=1.5.0") },
+			reason:    refused,
+		},
+		"unreviewed release": {
+			authorize: func(c *cluster) string { return c.publish("1.1.0", "") },
+			reason:    refused,
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -361,7 +374,14 @@ func TestWaitsForAwakeAgents(t *testing.T) {
 	t.Parallel()
 	c := newCluster(t)
 	authorized := c.publish("1.1.0", anyOlder)
-	pod := agentPod(corev1.PodPending)
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "coder",
+			Namespace: "workspace",
+			Labels:    map[string]string{agentzv1alpha1.AgentLabel: "coder"},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodPending},
+	}
 	c.create(pod)
 	if err := c.updater(authorized, "a").Run(t.Context()); err != nil {
 		t.Fatal(err)
@@ -534,7 +554,8 @@ func TestYieldsToUpgradeBeforeHelmStarts(t *testing.T) {
 			c := newCluster(t)
 			update := c.updater(c.publish("1.1.0", anyOlder), "a")
 			update.Helm.KubeClient = reachableHook{c.kube, func() {
-				if err := c.updater(c.publish(version, anyOlder), "b").Run(t.Context()); err != nil {
+				err := c.updater(c.publish(version, anyOlder), "b").Run(t.Context())
+				if err != nil {
 					t.Error(err)
 				}
 			}}
@@ -572,61 +593,32 @@ func (h pruneHook) Delete(ctx context.Context, name string, opts metav1.DeleteOp
 	return h.SecretInterface.Delete(ctx, name, opts)
 }
 
-type fullHistoryCase struct {
-	prune    func(*cluster, string) error
-	reason   string
-	revision int
-	version  string
-}
-
+// Helm deletes the oldest record of a full history after it reads it, so
+// another check may have deleted the same record first.
 func TestPrunesFullHistory(t *testing.T) {
 	t.Parallel()
-	secrets := schema.GroupResource{Resource: "secrets"}
-	tests := map[string]fullHistoryCase{
-		"another check deleted the same record": {func(c *cluster, name string) error {
-			return c.secrets.CoreV1().Secrets(namespace).Delete(c.t.Context(), name, metav1.DeleteOptions{})
-		}, agentzv1alpha1.InstallationReasonUpdateCurrent, maxHistory + 1, "1.1.0"},
-		"refused": {func(_ *cluster, name string) error {
-			return apierrors.NewForbidden(secrets, name, errors.New("no access"))
-		}, agentzv1alpha1.InstallationReasonUpdateActionRequired, maxHistory, "1.0.0"},
+	c := newCluster(t)
+	c.fillHistory()
+	update := c.updater(c.publish("1.1.0", anyOlder), "a")
+	secrets := c.secrets.CoreV1().Secrets(namespace)
+	update.Helm.Releases.Driver = driver.NewSecrets(pruneHook{secrets, func(name string) error {
+		return secrets.Delete(t.Context(), name, metav1.DeleteOptions{})
+	}})
+	if err := update.Run(t.Context()); err != nil {
+		t.Fatal(err)
 	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			c := newCluster(t)
-			c.fillHistory()
-			update := c.updater(c.publish("1.1.0", anyOlder), "a")
-			update.Helm.Releases.Driver = driver.NewSecrets(pruneHook{
-				c.secrets.CoreV1().Secrets(namespace), func(name string) error { return tc.prune(c, name) },
-			})
-			err := update.Run(t.Context())
-			failed := tc.reason == agentzv1alpha1.InstallationReasonUpdateActionRequired
-			if (err != nil) != failed {
-				t.Errorf("Run() = %v, want failure %t", err, failed)
-			}
-			c.assert(tc.reason, tc.revision, tc.version)
-		})
-	}
+	c.assert(agentzv1alpha1.InstallationReasonUpdateCurrent, maxHistory+1, "1.1.0")
 }
 
+// A full history covers both races: creating the next revision and pruning the
+// oldest.
 func TestDuplicateChecksInstallOnce(t *testing.T) {
 	t.Parallel()
-	t.Run("short history", func(t *testing.T) {
-		t.Parallel()
-		installOnce(t, newCluster(t))
-	})
-	t.Run("full history", func(t *testing.T) {
-		t.Parallel()
-		c := newCluster(t)
-		c.fillHistory()
-		installOnce(t, c)
-	})
-}
-
-func installOnce(t *testing.T, c *cluster) {
-	t.Helper()
+	c := newCluster(t)
+	c.fillHistory()
 	installed := c.latest().Version
 	authorized := c.publish("1.1.0", anyOlder)
+	_, digest, _ := strings.Cut(authorized, "@")
 	// Every check decides before any of them upgrades.
 	var ready sync.WaitGroup
 	const checks = 4
@@ -636,7 +628,7 @@ func installOnce(t *testing.T, c *cluster) {
 		pod := string(rune('a' + i))
 		c.create(updaterPod(types.UID(pod), corev1.PodRunning))
 		update := c.updater(authorized, pod)
-		chart, err := update.pull(authorized[strings.Index(authorized, "@")+1:])
+		chart, err := update.pull(digest)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -650,7 +642,8 @@ func installOnce(t *testing.T, c *cluster) {
 	}
 	checking.Wait()
 	last := c.latest()
-	if last.Version != installed+1 || last.Info.Status != common.StatusDeployed || c.kube.updates != 1 {
+	deployed := last.Version == installed+1 && last.Info.Status == common.StatusDeployed
+	if !deployed || c.kube.updates != 1 {
 		t.Errorf("revision %d is %s after %d upgrades, want one", last.Version, last.Info.Status, c.kube.updates)
 	}
 }

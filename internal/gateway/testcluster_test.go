@@ -3,11 +3,9 @@ package gateway
 import (
 	"context"
 	"net"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
-	baoapi "github.com/openbao/openbao/api/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -29,15 +27,10 @@ import (
 // testClusters runs each installation's real runtime over an in-memory link.
 type testClusters map[uuid.UUID]*testCluster
 
+// testCluster drops every request while it is offline.
 type testCluster struct {
 	grpc.ClientConnInterface
-	kube ctrlclient.Client
-	// offline drops requests, and loseReply only the next answer.
-	offline, loseReply bool
-	// loseReplyTo loses the next answer of one method.
-	loseReplyTo string
-	// loseRequestTo loses the next request of one method before it arrives.
-	loseRequestTo string
+	offline bool
 }
 
 func (c testClusters) Conn(id uuid.UUID) grpc.ClientConnInterface {
@@ -64,40 +57,12 @@ func (c *testCluster) Invoke(ctx context.Context, method string, args, reply any
 	if c.offline {
 		return status.Error(codes.Unavailable, "This cluster is not connected")
 	}
-	if c.loseRequestTo != "" && strings.HasSuffix(method, "/"+c.loseRequestTo) {
-		c.loseRequestTo = ""
-		return status.Error(codes.Unavailable, "The connection to this cluster was lost")
-	}
-	err := c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
-	if c.loseReply && strings.HasSuffix(method, "/SelectInherited") {
-		c.loseReply = false
-		return status.Error(codes.Unavailable, "The connection to this cluster was lost")
-	}
-	if c.loseReplyTo != "" && strings.HasSuffix(method, "/"+c.loseReplyTo) {
-		c.loseReplyTo = ""
-		return status.Error(codes.Unavailable, "The connection to this cluster was lost")
-	}
-	return err
+	return c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
 }
 
-func newTestCluster(t *testing.T, organizationID string, installation uuid.UUID, objects ...ctrlclient.Object) *testCluster {
-	t.Helper()
-	return newTestClusterWithInterceptors(t, organizationID, installation, interceptor.Funcs{}, objects...)
-}
-
-// newTestClusterWithInterceptors lets a test stand in for what the API server does.
-func newTestClusterWithInterceptors(t *testing.T, organizationID string, installation uuid.UUID, interceptors interceptor.Funcs, objects ...ctrlclient.Object) *testCluster {
-	t.Helper()
-	return newTestClusterWithOpenBao(t, organizationID, installation, nil, interceptors, objects...)
-}
-
-// newTestClusterWithOpenBao also stores encrypted credentials.
-func newTestClusterWithOpenBao(t *testing.T, organizationID string, installation uuid.UUID, openBao *baoapi.KVv2, interceptors interceptor.Funcs, objects ...ctrlclient.Object) *testCluster {
-	t.Helper()
-	return newTestClusterWithConfig(t, organizationID, installation, workerruntime.Config{OpenBao: openBao}, interceptors, objects...)
-}
-
-func newTestClusterWithConfig(t *testing.T, organizationID string, installation uuid.UUID, cfg workerruntime.Config, interceptors interceptor.Funcs, objects ...ctrlclient.Object) *testCluster {
+// newTestCluster serves objects to the runtime. interceptors stand in for
+// what the API server does.
+func newTestCluster(t *testing.T, organizationID string, installation uuid.UUID, interceptors interceptor.Funcs, objects ...ctrlclient.Object) *testCluster {
 	t.Helper()
 	scheme := kruntime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -113,15 +78,11 @@ func newTestClusterWithConfig(t *testing.T, organizationID string, installation 
 	}
 	for _, obj := range objects {
 		if ws, ok := obj.(*agentzv1alpha1.Workspace); ok {
-			ws.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(
-				tenant, agentzv1alpha1.SchemeGroupVersion.WithKind("Tenant"),
-			)}
+			owner := metav1.NewControllerRef(tenant, agentzv1alpha1.SchemeGroupVersion.WithKind("Tenant"))
+			ws.OwnerReferences = []metav1.OwnerReference{*owner}
 		}
 	}
-	kube := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptors).
-		WithStatusSubresource(
-			&agentzv1alpha1.Installation{}, &agentzv1alpha1.WorkflowRun{},
-		).WithObjects(append(objects, tenant, &agentzv1alpha1.Installation{
+	identity := &agentzv1alpha1.Installation{
 		ObjectMeta: metav1.ObjectMeta{Name: agentzv1alpha1.InstallationName},
 		Spec: agentzv1alpha1.InstallationSpec{
 			Identity: &agentzv1alpha1.InstallationIdentity{
@@ -129,18 +90,24 @@ func newTestClusterWithConfig(t *testing.T, organizationID string, installation 
 				InstallationID: installation.String(),
 			},
 		},
-	})...).Build()
-	cfg.Client, cfg.APIReader, cfg.Kube = kube, kube, kubefake.NewClientset()
+	}
+	kube := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithInterceptorFuncs(interceptors).
+		WithStatusSubresource(&agentzv1alpha1.Installation{}, &agentzv1alpha1.WorkflowRun{}).
+		WithObjects(append(objects, tenant, identity)...).
+		Build()
 	server := grpc.NewServer()
-	workerruntime.Register(t.Context(), server, cfg)
+	workerruntime.Register(t.Context(), server, workerruntime.Config{Client: kube, APIReader: kube, Kube: kubefake.NewClientset()})
 	listener := bufconn.Listen(1 << 20)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
-	conn, err := grpc.NewClient("passthrough:///runtime", grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }))
+	dial := func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }
+	insecureCredentials := grpc.WithTransportCredentials(insecure.NewCredentials())
+	conn, err := grpc.NewClient("passthrough:///runtime", insecureCredentials, grpc.WithContextDialer(dial))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return &testCluster{ClientConnInterface: conn, kube: kube}
+	return &testCluster{ClientConnInterface: conn}
 }

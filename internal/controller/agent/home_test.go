@@ -67,7 +67,8 @@ func (h *hibernation) assertQuarantined(reason string) {
 		h.renewAgo(0)
 		h.reconcile()
 		degraded := h.condition(agentzv1alpha1.ConditionTypeDegraded)
-		if h.replicas(h.agent.Name) != 0 || degraded.Status != metav1.ConditionTrue || degraded.Reason != reason {
+		quarantined := degraded.Status == metav1.ConditionTrue && degraded.Reason == reason
+		if h.replicas(h.agent.Name) != 0 || !quarantined {
 			h.t.Fatalf("replicas = %d, Degraded = %+v, want a home quarantined for %s", h.replicas(h.agent.Name), degraded, reason)
 		}
 		ready := h.condition(agentzv1alpha1.ConditionTypeReady)
@@ -188,7 +189,8 @@ func TestDeletingHomeIsHeldUntilRetained(t *testing.T) {
 	volume.Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimRetain
 	h.must(h.c.Update(t.Context(), volume))
 	h.assertQuarantined(agentzv1alpha1.ReasonHomeUnavailable)
-	if err := h.c.Get(t.Context(), client.ObjectKeyFromObject(job), job); !apierrors.IsNotFound(err) {
+	err := h.c.Get(t.Context(), client.ObjectKeyFromObject(job), job)
+	if !apierrors.IsNotFound(err) {
 		t.Fatalf("the skills job still holds a retained claim: %v", err)
 	}
 }
@@ -250,7 +252,8 @@ func TestRegressedHomeWaitsForRetry(t *testing.T) {
 	h.must(h.c.Delete(t.Context(), refused))
 	h.assertQuarantined(agentzv1alpha1.ReasonHomeRegressed)
 	degraded := h.condition(agentzv1alpha1.ConditionTypeDegraded)
-	if !strings.Contains(degraded.Message, ended.UTC().Format("2006-01-02 15:04 UTC")) || lastStart() != "first" {
+	stamped := strings.Contains(degraded.Message, ended.UTC().Format("2006-01-02 15:04 UTC"))
+	if !stamped || lastStart() != "first" {
 		t.Fatalf("message = %q, last start = %q", degraded.Message, lastStart())
 	}
 

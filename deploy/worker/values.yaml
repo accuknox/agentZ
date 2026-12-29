@@ -118,6 +118,9 @@ updates:
 worker:
   # OpenBao role with the policy in openbao/runtime.hcl.
   openBaoK8sAuthRole: agentz-runtime
+  # Object store endpoint that browsers can reach. Setting it sends step file
+  # downloads there with short-lived URLs instead of through AgentZ.
+  filesPublicEndpoint: ""
   resources:
     requests:
       cpu: 20m

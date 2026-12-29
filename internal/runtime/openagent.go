@@ -62,6 +62,8 @@ var nativeTransport = func() *http.Transport {
 
 type agentTransport struct{ host, password string }
 
+// RoundTrip sends r to the agent's Service with the agent's credential and no
+// other credential of the caller.
 func (t agentTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	req := r.Clone(r.Context())
 	req.URL.Scheme, req.URL.Host, req.Host = "http", t.host, t.host
@@ -108,7 +110,8 @@ func agentSecretKey(agent client.ObjectKey) client.ObjectKey {
 
 func readyAgentTransport(ctx context.Context, reader client.Reader, agent *api.Agent) (http.RoundTripper, error) {
 	var secret corev1.Secret
-	if err := reader.Get(ctx, agentSecretKey(client.ObjectKeyFromObject(agent)), &secret); err != nil {
+	key := agentSecretKey(client.ObjectKeyFromObject(agent))
+	if err := reader.Get(ctx, key, &secret); err != nil {
 		return nil, err
 	}
 	return credentialTransport(agent, &secret)
@@ -116,7 +119,8 @@ func readyAgentTransport(ctx context.Context, reader client.Reader, agent *api.A
 
 func credentialTransport(agent *api.Agent, secret *corev1.Secret) (http.RoundTripper, error) {
 	password := string(secret.Data[api.OpenCodePasswordKey])
-	if !metav1.IsControlledBy(secret, agent) || password == "" || !secret.DeletionTimestamp.IsZero() {
+	live := metav1.IsControlledBy(secret, agent) && secret.DeletionTimestamp.IsZero()
+	if !live || password == "" {
 		return nil, errors.New("agent credential unavailable")
 	}
 	return agentTransport{

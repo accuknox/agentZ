@@ -15,28 +15,35 @@ import (
 	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 )
 
-const Prefix = "/api/opencode/{agentName}"
+const prefix = "/api/opencode/{agentName}"
 
+// Route is a reviewed native operation. Body names the only content type it
+// accepts. Secret marks an operation on OpenCode's own credential store.
 type Route struct {
-	ID, Method, Path, Class, Body string
-	Operation                     authorization.Operation
-	Query                         []string
-	Websocket                     bool
+	ID, Method, Path, Body string
+	Operation              authorization.Operation
+	Query                  []string
+	Websocket, Secret      bool
 }
 
+// Match is a native path resolved to its operation and path parameters.
 type Match struct {
 	ID, Method, Path string
 	Operation        authorization.Operation
 	Params           map[string]string
 }
 
-var router = chi.NewRouter()
-var byID = map[string]Route{}
-var byPath = map[string]Route{}
+var (
+	router = chi.NewRouter()
+	byID   = map[string]Route{}
+	byPath = map[string]Route{}
+	// tickets are the operations that may request a ticket preflight.
+	tickets = []string{"pty.connect.token", "experimental.persistentPty.connectToken", "experimental.mcp.client.token"}
+)
 
 func init() {
 	for _, route := range Routes {
-		route.Path = strings.TrimPrefix(route.Path, Prefix)
+		route.Path = strings.TrimPrefix(route.Path, prefix)
 		router.MethodFunc(route.Method, route.Path, func(http.ResponseWriter, *http.Request) {})
 		byPath[route.Method+" "+route.Path] = route
 		byID[route.ID] = route
@@ -92,6 +99,7 @@ func (r Route) path(params map[string]string) (string, error) {
 	return path, nil
 }
 
+// ErrArgument rejects an operation or argument outside the reviewed route.
 var ErrArgument = errors.New("invalid native operation or arguments")
 
 // RPC lists only the subordinate methods registered by the packaged plugins.
@@ -101,12 +109,14 @@ var RPC = map[string][]string{
 	"experimental.browser": {"attach", "state", "command", "result", "tunnel.ticket", "tunnel.grant", "tunnel.open", "tunnel.read", "tunnel.write", "tunnel.close"},
 }
 
+// ManagedCredentials explains where to manage the credentials that native
+// secret operations would otherwise expose.
 const ManagedCredentials = "Use Secrets, Inference Providers or MCP Connections to manage encrypted credentials for this cluster."
 
 // Restriction is checked before transmitting any input and again on receipt.
 func (r Route) Restriction() string {
 	switch {
-	case r.Class == "nativeSecrets" && r.ID != "credential.list":
+	case r.Secret && r.ID != "credential.list":
 		return ManagedCredentials
 	case r.ID == "debug.heapDump":
 		return "Heap snapshots can contain credentials. Ask your cluster administrator for local diagnostics."
@@ -162,8 +172,6 @@ func (m *Match) Call(req *http.Request) *pb.NativeCall {
 		}
 	case "experimental.media.get":
 		call.Conditions = &pb.ReadConditions{IfNoneMatch: req.Header.Get("If-None-Match")}
-	case "pty.connect.token", "experimental.persistentPty.connectToken", "experimental.mcp.client.token":
-		call.TicketPreflight = req.Header.Get("X-Opencode-Ticket") == "1"
 	case "experimental.browser.tunnel":
 		call.Tunnel = &pb.BrowserTunnel{
 			Session:    req.Header.Get("X-Opencode-Browser-Session"),
@@ -172,7 +180,8 @@ func (m *Match) Call(req *http.Request) *pb.NativeCall {
 			Protocol:   req.Header.Get("X-Opencode-Browser-Protocol"),
 		}
 	}
-	if !r.Terminal() && !strings.HasPrefix(m.ID, "pty.") && !strings.HasPrefix(m.ID, "experimental.persistentPty.") {
+	call.TicketPreflight = slices.Contains(tickets, m.ID) && req.Header.Get("X-Opencode-Ticket") == "1"
+	if !strings.HasPrefix(m.ID, "pty.") && !strings.HasPrefix(m.ID, "experimental.persistentPty.") {
 		call.Origin = req.Header.Get("Origin")
 	}
 	return call
@@ -183,7 +192,8 @@ func (r Route) Request(call *pb.NativeCall, remote bool) (*http.Request, error) 
 	if r.ID == "" || r.ID != call.GetOperation() || call.HasBody && r.Body == "" {
 		return nil, ErrArgument
 	}
-	if r.ID == "rpc.call" && !slices.Contains(RPC[call.Parameters["rpcID"]], call.Parameters["method"]) {
+	methods := RPC[call.Parameters["rpcID"]]
+	if r.ID == "rpc.call" && !slices.Contains(methods, call.Parameters["method"]) {
 		return nil, ErrArgument
 	}
 	path, err := r.path(call.Parameters)
@@ -216,7 +226,8 @@ func (r Route) Request(call *pb.NativeCall, remote bool) (*http.Request, error) 
 	}
 	if c := call.Conditions; c != nil {
 		ranges := r.ID == "fs.read" || r.ID == "experimental.blob.get"
-		if c.IfMatch != "" || !ranges && (r.ID != "experimental.media.get" || c.Range != "" || c.IfRange != "") {
+		etag := r.ID == "experimental.media.get" && c.Range == "" && c.IfRange == ""
+		if c.IfMatch != "" || !ranges && !etag {
 			return nil, ErrArgument
 		}
 		if c.Range != "" {
@@ -236,12 +247,10 @@ func (r Route) Request(call *pb.NativeCall, remote bool) (*http.Request, error) 
 		req.Header.Set("Content-Type", r.Body)
 	}
 	if call.TicketPreflight {
-		switch r.ID {
-		case "pty.connect.token", "experimental.persistentPty.connectToken", "experimental.mcp.client.token":
-			req.Header.Set("X-Opencode-Ticket", "1")
-		default:
+		if !slices.Contains(tickets, r.ID) {
 			return nil, ErrArgument
 		}
+		req.Header.Set("X-Opencode-Ticket", "1")
 	}
 	if t := call.Tunnel; t != nil {
 		if r.ID != "experimental.browser.tunnel" {

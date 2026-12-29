@@ -91,7 +91,7 @@ func (s *Service) resolveAgentAccess(ctx context.Context, name string, operation
 		return access, resourceForbidden(errors.New("effective Agent permission is missing"))
 	}
 
-	row, apiErr := s.configurationPlacement(ctx, &access)
+	row, apiErr := s.placeWorkspace(ctx, &access, "Agent")
 	if apiErr != nil {
 		return access, apiErr
 	}
@@ -101,16 +101,7 @@ func (s *Service) resolveAgentAccess(ctx context.Context, name string, operation
 			return access, errPlacedAgentUnsupported
 		}
 		access.namespace = agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, access.workspaceID)
-		access.authorized = true
-		return access, nil
 	}
-
-	namespace, owner, apiErr := s.workspaceScope(ctx, row, "Agent")
-	if apiErr != nil {
-		return access, apiErr
-	}
-	access.namespace = namespace
-	access.owner = owner
 	access.authorized = true
 	return access, nil
 }
@@ -797,9 +788,9 @@ func (s *Service) WatchAgents(w http.ResponseWriter, r *http.Request) {
 			return len(agentNames) == 0 || slices.Contains(agentNames, agt.Name)
 		}, wake)
 		var sent sentItems[gatewayapi.Agent]
+		placed := access.installationID != ""
 		return &stream{
 			update: func(ctx context.Context, out sseWriter) (time.Duration, error) {
-				placed := access.installationID != ""
 				relist := sent == nil || placed
 				var deleted []gatewayapi.Agent
 				for _, c := range agents.take() {
@@ -1437,7 +1428,7 @@ func (s *Service) listAgentItems(ctx context.Context, access resourceAccess, q g
 		var err error
 		live, err = s.livePlacedAgents(ctx, access)
 		if err != nil {
-			slog.DebugContext(ctx, "list agents as last confirmed", "workspace", access.workspaceID, "err", err)
+			slog.DebugContext(ctx, "list agents as last confirmed", "workspace", access.workspaceID, "error", err)
 		}
 	}
 	rows, err := s.db.queries.GatewayListAgentsByName(ctx, q)
@@ -1663,12 +1654,11 @@ func (s *Service) changeAgentTool(w http.ResponseWriter, r *http.Request, access
 			return
 		}
 		version = req.ResourceVersion
-		if change.Create {
-			change.Name = req.Tool.Name
-		} else if req.Tool.Name != toolName {
+		if !change.Create && req.Tool.Name != toolName {
 			apiutil.WriteError(w, r, apiutil.BadRequest("tool names cannot be changed", nil))
 			return
 		}
+		change.Name = req.Tool.Name
 		var err error
 		if change.ToolJson, err = json.Marshal(req.Tool); err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -1682,18 +1672,16 @@ func (s *Service) changeAgentTool(w http.ResponseWriter, r *http.Request, access
 	}
 	// The version names the exact configuration the caller reviewed, so the same
 	// request always means the same change and can be repeated.
-	intent := strings.Join(
-		[]string{access.workspaceID, name, access.userID, version, r.Method, change.Name, string(change.ToolJson)},
-		"\x00",
-	)
-	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(intent))
+	intent := []string{access.workspaceID, name, access.userID, version, r.Method, change.Name, string(change.ToolJson)}
+	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(strings.Join(intent, "\x00")))
 	_, err := s.db.queries.ConfigurationAttempt(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		if apiErr := checkAgentTool(before, change, req.Tool, version); apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
 		}
-	} else if err != nil {
+	case err != nil:
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
@@ -1736,10 +1724,10 @@ func checkAgentTool(agt *agentzv1alpha1.Agent, change *pb.AgentToolChange, defin
 	}
 	tools := slices.Clone(agt.Spec.Tools)
 	if change.Create {
+		index = len(tools)
 		tools = append(tools, definition)
-	} else {
-		tools[index] = definition
 	}
+	tools[index] = definition
 	invalid := tool.Validate(tools, field.NewPath("tools"))
 	if len(invalid) == 0 {
 		return nil

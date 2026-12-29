@@ -442,7 +442,8 @@ func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfN
 	runs := make([]*agentzv1alpha1.WorkflowRun, 0, len(list.Items))
 	for i := range list.Items {
 		run := &list.Items[i]
-		if run.Spec.AgentName != agtName || run.Spec.WorkflowName != wfName || !visible(run.Spec.Delivery) {
+		sameWorkflow := run.Spec.AgentName == agtName && run.Spec.WorkflowName == wfName
+		if !sameWorkflow || !visible(run.Spec.Delivery) {
 			continue
 		}
 		if params.Status != nil && string(*params.Status) != string(run.Status.Phase) {

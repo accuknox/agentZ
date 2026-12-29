@@ -61,7 +61,8 @@ func TestSandboxSaveSurvivesPolicyReadFailure(t *testing.T) {
 			},
 		}
 	}
-	if _, err := server.Stage(t.Context(), write("missing")); status.Code(err) != codes.InvalidArgument {
+	_, err := server.Stage(t.Context(), write("missing"))
+	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("a missing policy = %v, want InvalidArgument", err)
 	}
 
@@ -110,7 +111,8 @@ func TestSandboxSaveSurvivesPolicyReadFailure(t *testing.T) {
 	req.Change.OperationId = uuid.NewString()
 	req.Change.Generation, req.Change.Predecessor = saved.Generation, saved.Decision
 	unavailable(t, server.Save)
-	if edited, err := server.Save(t.Context(), req); err != nil || edited.Decision == saved.Decision {
+	edited, err := server.Save(t.Context(), req)
+	if err != nil || edited.Decision == saved.Decision {
 		t.Fatalf("edit after recovery = %v, %v", edited, err)
 	}
 }

@@ -73,12 +73,9 @@ func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1
 	if err := r.reconcileSinjectorService(ctx, agt); err != nil {
 		return err
 	}
-	private := r.Config.Destinations
-	if private.Private {
-		private.ProtectedAddrs, err = networkpolicy.APIServerAddrs(ctx, r.APIReader)
-		if err != nil {
-			return err
-		}
+	private, err := r.Config.Destinations.Args(ctx, r.APIReader)
+	if err != nil {
+		return err
 	}
 	if err := r.reconcileSinjectorDeployment(ctx, agt, tier, replicas, hosts, private); err != nil {
 		return err
@@ -183,7 +180,7 @@ func (r *Reconciler) reconcileSinjectorService(ctx context.Context, agt *agentzv
 	})
 }
 
-func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hosts []sandboxutil.Host, private networkpolicy.Destinations) error {
+func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hosts []sandboxutil.Host, private []string) error {
 	desired := r.buildSinjectorDeployment(agt, tier, replicas, hosts, private)
 	_, err := r.applyDeployment(ctx, agt, desired, corev1.TLSCertKey)
 	if err != nil {
@@ -284,7 +281,7 @@ func openBaoEgressRule() ciliumapi.EgressRule {
 	}
 }
 
-func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hosts []sandboxutil.Host, private networkpolicy.Destinations) *appsv1.Deployment {
+func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hosts []sandboxutil.Host, private []string) *appsv1.Deployment {
 	labels := sinjectorLabels(agt)
 	baoName := openBaoSinjectorName(agt)
 
@@ -303,12 +300,7 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier ag
 	for _, host := range hosts {
 		args = append(args, "--allowed-host", host.Value)
 	}
-	if private.Private {
-		args = append(args, "--private-destinations")
-		for _, addr := range private.ProtectedAddrs {
-			args = append(args, "--protected-address", addr.String())
-		}
-	}
+	args = append(args, private...)
 
 	name := sinjectorName(agt)
 	container := corev1.Container{

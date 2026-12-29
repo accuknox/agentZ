@@ -74,11 +74,11 @@ func retryCluster(ctx context.Context, message string, run func() error) {
 	}
 	delay := backoff.NewExponentialBackOff()
 	delay.MaxInterval = 10 * time.Second
-	_, _ = backoff.Retry(ctx, func() (struct{}, error) {
-		return struct{}{}, run()
-	}, backoff.WithBackOff(delay), backoff.WithMaxElapsedTime(0), backoff.WithNotify(func(err error, next time.Duration) {
+	attempt := func() (struct{}, error) { return struct{}{}, run() }
+	notify := func(err error, next time.Duration) {
 		slog.ErrorContext(ctx, message, slog.Any("err", err), slog.Duration("retry_in", next))
-	}))
+	}
+	_, _ = backoff.Retry(ctx, attempt, backoff.WithBackOff(delay), backoff.WithMaxElapsedTime(0), backoff.WithNotify(notify))
 }
 
 // ListClusters handles GET /api/cluster.
@@ -106,7 +106,9 @@ func (s *Service) GetCluster(w http.ResponseWriter, r *http.Request, clusterID g
 		apiutil.WriteError(w, r, clusterNotFound(clusterID))
 		return
 	}
-	view, err := s.clusterDetail(r.Context(), rows[0])
+	view := clusterView(rows[0])
+	var err error
+	view.Dependencies, err = s.clusterDependencies(r.Context(), clusterID)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -114,20 +116,18 @@ func (s *Service) GetCluster(w http.ResponseWriter, r *http.Request, clusterID g
 	apiutil.WriteJSON(w, http.StatusOK, view)
 }
 
-func (s *Service) clusterDetail(ctx context.Context, row gatewaydb.GatewayListClustersRow) (gatewayapi.Cluster, error) {
-	dependencies, err := s.db.queries.GatewayInstallationDependencies(ctx, pgtype.UUID{Bytes: row.ID, Valid: true})
+func (s *Service) clusterDependencies(ctx context.Context, clusterID uuid.UUID) (*gatewayapi.ClusterDependencies, error) {
+	dependencies, err := s.db.queries.GatewayInstallationDependencies(ctx, pgtype.UUID{Bytes: clusterID, Valid: true})
 	if err != nil {
-		return gatewayapi.Cluster{}, fmt.Errorf("read cluster dependencies: %w", err)
+		return nil, fmt.Errorf("read cluster dependencies: %w", err)
 	}
-	view := clusterView(row)
-	view.Dependencies = &gatewayapi.ClusterDependencies{
+	return &gatewayapi.ClusterDependencies{
 		Workspaces:         dependencies.Workspaces,
 		DeletingWorkspaces: dependencies.DeletingWorkspaces,
 		Agents:             dependencies.Agents,
 		PendingCredentials: dependencies.PendingCredentials,
 		PendingChanges:     dependencies.PendingChanges,
-	}
-	return view, nil
+	}, nil
 }
 
 func (s *Service) readClusters(ctx context.Context, clusterID pgtype.UUID) ([]gatewaydb.GatewayListClustersRow, *apiutil.APIError) {
@@ -171,7 +171,7 @@ func (s *Service) CreateClusterEnrollment(w http.ResponseWriter, r *http.Request
 	}
 	enrollmentID := uuid.New()
 	var organizationID string
-	cluster, apiErr := s.changeCluster(r.Context(), clusterID, "cluster.invite", func(ctx context.Context, tx pgx.Tx, change clusterChange) (bool, error) {
+	invite := func(ctx context.Context, tx pgx.Tx, change clusterChange) (bool, error) {
 		if !change.cluster.Joined {
 			err := s.checkBYOC(ctx, change.organizationID, "Registering new clusters is turned off for this organization")
 			if err != nil {
@@ -181,7 +181,8 @@ func (s *Service) CreateClusterEnrollment(w http.ResponseWriter, r *http.Request
 		if change.cluster.ConfirmedAt.Valid && !change.cluster.RetiredAt.Valid {
 			return false, apiutil.Conflict("Disconnect this cluster before creating a new invitation", errors.New("enrollment is active"))
 		}
-		if _, err := s.retireClusterEnrollment(ctx, tx, clusterID, gatewaydb.ClusterEnrollmentRetirementReplaced); err != nil {
+		_, err := s.retireClusterEnrollment(ctx, tx, clusterID, gatewaydb.ClusterEnrollmentRetirementReplaced)
+		if err != nil {
 			return false, err
 		}
 		organizationID = change.organizationID
@@ -194,7 +195,8 @@ func (s *Service) CreateClusterEnrollment(w http.ResponseWriter, r *http.Request
 			InstallationID: clusterID,
 			ExpiresAt:      time.Now().Add(invitationLifetime),
 		})
-	})
+	}
+	cluster, apiErr := s.changeCluster(r.Context(), clusterID, "cluster.invite", invite)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -222,9 +224,10 @@ func (s *Service) CreateClusterEnrollment(w http.ResponseWriter, r *http.Request
 
 // DisconnectCluster handles POST /api/cluster/{clusterId}/disconnect.
 func (s *Service) DisconnectCluster(w http.ResponseWriter, r *http.Request, clusterID gatewayapi.ClusterIDPath) {
-	cluster, apiErr := s.changeCluster(r.Context(), clusterID, "cluster.disconnect", func(ctx context.Context, tx pgx.Tx, _ clusterChange) (bool, error) {
+	disconnect := func(ctx context.Context, tx pgx.Tx, _ clusterChange) (bool, error) {
 		return s.retireClusterEnrollment(ctx, tx, clusterID, gatewaydb.ClusterEnrollmentRetirementDisconnected)
-	})
+	}
+	cluster, apiErr := s.changeCluster(r.Context(), clusterID, "cluster.disconnect", disconnect)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return

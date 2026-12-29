@@ -72,7 +72,7 @@ export function useRequiredValidation<Field extends string>(
 const discoveryURLSchema = httpsURL("OAuth server URL")
 
 /** Discovery runs where the credential will be used, which can reach private servers. */
-export type OAuthDiscovery = {
+type OAuthDiscovery = {
   /** Names the target, so results are never shared between targets. */
   key: readonly (string | undefined)[]
   discover: (

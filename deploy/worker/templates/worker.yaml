@@ -32,12 +32,17 @@ rules:
     resources: ["stepruns"]
     verbs: ["list", "watch"]
   - apiGroups: ["agentz.accuknox.com"]
-    resources: ["sandboxes", "skills", "mcpconnections", "workflowschedules"]
+    resources:
+      - guardrailconnections
+      - guardrailpolicies
+      - mcpconnections
+      - sandboxes
+      - skills
+      - workflowdefinitions
+      - workflowschedules
+      - workspaces
     verbs: ["get", "list", "create", "update", "delete"]
-  # Publishes workflows and starts, cancels and removes their runs.
-  - apiGroups: ["agentz.accuknox.com"]
-    resources: ["workflowdefinitions"]
-    verbs: ["get", "list", "create", "update", "delete"]
+  # Starts, cancels and removes workflow runs.
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["workflowruns"]
     verbs: ["get", "list", "watch", "create", "delete"]
@@ -48,12 +53,6 @@ rules:
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["agents/finalizers", "workflowdefinitions/finalizers", "workflowschedules/finalizers"]
     verbs: ["update"]
-  - apiGroups: ["agentz.accuknox.com"]
-    resources: ["guardrailpolicies", "guardrailconnections"]
-    verbs: ["get", "list", "create", "update", "delete"]
-  - apiGroups: ["agentz.accuknox.com"]
-    resources: ["workspaces"]
-    verbs: ["get", "list", "create", "update", "delete"]
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["installations", "tenants", "agents"]
     verbs: ["get", "list", "watch"]
@@ -424,12 +423,5 @@ spec:
                     - path: namespace
                       fieldRef:
                         fieldPath: metadata.namespace
-      {{- with .Values.global.controlPlane.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.global.controlPlane.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+      {{- toYaml (pick .Values.global.controlPlane "nodeSelector" "tolerations") | nindent 6 }}
 {{- end }}

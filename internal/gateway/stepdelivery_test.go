@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/accuknox/agentz/internal/agentexec"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 )
@@ -144,7 +145,7 @@ func TestStepResultSpeaksForItsParticipant(t *testing.T) {
 	}
 	metadata := *result.Metadata
 	steps, _ := metadata["agentz.dev/steps"].([]any)
-	attributed := metadata[opencodeInputMetadataKey] == input.ID.String()
+	attributed := metadata[agentexec.InputKey] == input.ID.String()
 	if !attributed || !slices.Equal(steps, []any{"batch.a", "batch.b"}) {
 		t.Fatalf("metadata = %v", metadata)
 	}

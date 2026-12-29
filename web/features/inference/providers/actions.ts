@@ -33,7 +33,7 @@ import * as z from "zod"
 
 const claudeRedirectURI = "http://localhost:54545/callback"
 
-export type SubscriptionConnection = {
+type SubscriptionConnection = {
   /** Names the finished sign-in. The provider's save uses it once. */
   ticket: string
   models: InferenceModelSuggestion[]

@@ -41,19 +41,19 @@ export async function withCleanup<T>(
   ) => Promise<T>
 ) {
   const pool = getDB().$client
+  const jobs = (river ??= new Client(new PgDriver(pool)))
   // Drizzle and River must use the same checked-out connection until commit.
   const connection = await pool.connect()
   try {
     return await drizzle(connection).transaction(async (tx) => {
       async function enqueueCleanup({ installationId, ...request }: CleanupRequest) {
         const id = `cleanup-${randomUUID()}`
-        river ??= new Client(new PgDriver(pool))
         const args = {
           organization_id: request.organizationId,
           request_id: id,
           installation_id: installationId ?? undefined,
         }
-        const { job } = await river.insert(cleanup, args, {
+        const { job } = await jobs.insert(cleanup, args, {
           tx: connection,
           queue: installationId ? "clusters" : "cleanup",
         })
@@ -66,8 +66,7 @@ export async function withCleanup<T>(
         return id
       }
       async function enqueueOrganization(organizationId: string) {
-        river ??= new Client(new PgDriver(pool))
-        await river.insert(
+        await jobs.insert(
           retireOrganization,
           { organization_id: organizationId },
           { tx: connection }
@@ -78,22 +77,4 @@ export async function withCleanup<T>(
   } finally {
     connection.release()
   }
-}
-
-export async function listWorkspaceRemovals(organizationId: string) {
-  const { rows } = await getDB().$client.query<{
-    name: string
-    id: string
-    phase: string
-    problem: string
-  }>(
-    `SELECT w.name, w.id, r.phase, r.problem
-     FROM workspaces w JOIN workspace_removals r ON r.workspace_id = w.id
-     JOIN cleanup_requests c ON c.workspace_id = w.id AND c.organization_id = w.organization_id
-     WHERE w.organization_id = $1 AND w.state = 'deleting'
-       AND c.operation = 'workspace_delete' AND c.completed_at IS NULL
-     ORDER BY c.created_at DESC`,
-    [organizationId]
-  )
-  return rows
 }

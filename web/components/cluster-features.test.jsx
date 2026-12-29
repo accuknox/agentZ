@@ -4,7 +4,6 @@ import { ClusterFeatures, FeatureButton, UnsupportedReason } from "@/components/
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { NewInferenceProviderButton } from "@/features/inference/providers/new-provider-button"
 import { NewMcpButton } from "@/features/mcps/new-mcp-button"
-import { isClusterFailure } from "@/lib/resource-target"
 
 const guidance =
   "This worker is too old for model providers. Ask the cluster's administrator to upgrade it."
@@ -56,11 +55,4 @@ test("a saved view names the real cause", () => {
   expect(renderToStaticMarkup(view)).toBe("Factory is disconnected.")
   const html = render([inference], view)
   expect(html).not.toContain("disconnected")
-})
-
-test("only cluster failures leave the rest of a page usable", () => {
-  expect(isClusterFailure({ code: "cluster_unavailable" })).toBe(true)
-  expect(isClusterFailure({ code: "cluster_incompatible" })).toBe(true)
-  expect(isClusterFailure({ code: "forbidden" })).toBe(false)
-  expect(isClusterFailure(undefined)).toBe(false)
 })

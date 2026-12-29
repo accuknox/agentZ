@@ -41,7 +41,7 @@ func (r *StepRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	// A disconnected worker can finish all attempts before the control
 	// plane durably accepts their results.
 	for _, receipt := range run.Status.Receipts {
-		if receipt.State == "Sending" || receipt.State == "Pending" {
+		if receipt.State == agentzv1alpha1.ChatStepSending || receipt.State == agentzv1alpha1.ChatStepPending {
 			return ctrl.Result{}, nil
 		}
 	}

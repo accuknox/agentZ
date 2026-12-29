@@ -158,7 +158,8 @@ func (h *harness) admit(key client.ObjectKey, task string, at metav1.Time) {
 		h.t.Fatal(err)
 	}
 	pod.Spec.SchedulingGates = nil
-	if err := h.r.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: "pod-" + pod.Name}, workload); err != nil {
+	workloadKey := client.ObjectKey{Namespace: key.Namespace, Name: "pod-" + pod.Name}
+	if err := h.r.Get(ctx, workloadKey, workload); err != nil {
 		h.t.Fatal(err)
 	}
 	workload.Status.Conditions = []metav1.Condition{{
@@ -411,7 +412,8 @@ func TestCanceledBatchWithFinishedStep(t *testing.T) {
 				t.Fatal(err)
 			}
 			result, wf := h.reconcileBatch(key)
-			if pods := h.pods(); len(pods) != 1 || pods[0].Name != podKey.Name || result.RequeueAfter == 0 {
+			pods := h.pods()
+			if len(pods) != 1 || pods[0].Name != podKey.Name || result.RequeueAfter == 0 {
 				t.Fatalf("pods left for Argo: %d, %+v", len(pods), result)
 			}
 

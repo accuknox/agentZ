@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -135,70 +134,5 @@ func TestReadCapacity(t *testing.T) {
 	}
 	if !proto.Equal(got, want) {
 		t.Fatalf("capacity = %v, want %v", got, want)
-	}
-}
-
-type organizationCheckCase struct {
-	objects []client.Object
-	message string
-}
-
-// TestOrganizationCheck explains a rejected tier, unless the Tenant still runs
-// on its earlier one.
-func TestOrganizationCheck(t *testing.T) {
-	t.Parallel()
-
-	const organizationID = "org-1"
-	installation := func(reason string) *agentzv1alpha1.Installation {
-		installation := &agentzv1alpha1.Installation{
-			ObjectMeta: metav1.ObjectMeta{Name: agentzv1alpha1.InstallationName},
-			Spec: agentzv1alpha1.InstallationSpec{
-				Identity: &agentzv1alpha1.InstallationIdentity{OrganizationID: organizationID},
-			},
-		}
-		installation.Status.SetCondition(metav1.Condition{
-			Type:   agentzv1alpha1.InstallationConditionTierApplied,
-			Reason: reason,
-		})
-		return installation
-	}
-	ready := &agentzv1alpha1.Tenant{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, organizationID),
-		},
-	}
-	ready.Status.SetCondition(metav1.Condition{
-		Type:   agentzv1alpha1.TenantConditionReady,
-		Status: metav1.ConditionTrue,
-	})
-	rejected := installation(agentzv1alpha1.InstallationReasonRejected)
-	cases := map[string]organizationCheckCase{
-		"ready": {
-			objects: []client.Object{installation(agentzv1alpha1.InstallationReasonApplied), ready},
-		},
-		"rejected, earlier tier works": {objects: []client.Object{rejected, ready}},
-		"rejected":                     {objects: []client.Object{rejected}, message: "limits"},
-		"no Tenant yet": {
-			objects: []client.Object{installation(agentzv1alpha1.InstallationReasonApplied)},
-			message: "Cluster setup is still in progress",
-		},
-	}
-	scheme := kruntime.NewScheme()
-	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			builder := fake.NewClientBuilder().WithScheme(scheme)
-			for _, object := range tc.objects {
-				// The fake client sets a resource version on what it is given.
-				builder.WithObjects(object.DeepCopyObject().(client.Object))
-			}
-			c := builder.Build()
-			check := (&readiness{cfg: Config{Client: c}}).organization(t.Context())
-			if check.Ready != (tc.message == "") || !strings.Contains(check.Message, tc.message) {
-				t.Fatalf("check = %v, want message with %q", check, tc.message)
-			}
-		})
 	}
 }

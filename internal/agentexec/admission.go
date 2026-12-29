@@ -76,6 +76,9 @@ type turn struct {
 
 func (t turn) pending() bool { return t.Status == 0 && !t.Held }
 
+// raced reports a lost race with another writer of the same Lease.
+func raced(err error) bool { return apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) }
+
 func (l Local) client(ctx context.Context, target Target) (gatewayapi.ClientWithResponsesInterface, error) {
 	incomplete := target.WorkspaceID == "" || target.Namespace == "" || target.Agent == "" || target.AgentUID == ""
 	if incomplete || target.Session == "" || target.Generation < 0 {
@@ -112,7 +115,9 @@ func (l Local) Hold(ctx context.Context, input Input) (int, error) {
 // Dispatch is Admit, or Hold, for a caller still verifying the target. It reads
 // meanwhile, but writes and sends nothing before verified returns nil.
 func (l Local) Dispatch(ctx context.Context, input Input, hold bool, verified func() error) (int, error) {
-	if input.ID == uuid.Nil || input.Actor.Id == "" || input.MessageID == "" || input.DispatchID <= 0 {
+	anonymous := input.ID == uuid.Nil || input.Actor.Id == ""
+	unnumbered := input.MessageID == "" || input.DispatchID <= 0
+	if anonymous || unnumbered {
 		return 0, cmp.Or(verified(), ErrConflict)
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -136,16 +141,15 @@ func (l Local) Dispatch(ctx context.Context, input Input, hold bool, verified fu
 		return 0, err
 	}
 	desired := turn{
-		Target:      input.Target,
-		DispatchID:  input.DispatchID,
-		InputID:     input.ID,
-		AttemptID:   uuid.New(),
-		MessageID:   input.MessageID,
-		ActorID:     input.Actor.Id,
-		Participant: input.Actor.Type == gatewayapi.EventTrailActorTypeUser && (!input.Synthetic || len(input.StepIDs) > 0),
-		Plan:        input.Content.Agent != nil && *input.Content.Agent == "plan",
-		Digest:      fmt.Sprintf("%x", sha256.Sum256(raw)),
-
+		Target:           input.Target,
+		DispatchID:       input.DispatchID,
+		InputID:          input.ID,
+		AttemptID:        uuid.New(),
+		MessageID:        input.MessageID,
+		ActorID:          input.Actor.Id,
+		Participant:      input.Actor.Type == gatewayapi.EventTrailActorTypeUser && (!input.Synthetic || len(input.StepIDs) > 0),
+		Plan:             input.Content.Agent != nil && *input.Content.Agent == "plan",
+		Digest:           fmt.Sprintf("%x", sha256.Sum256(raw)),
 		SessionCreatedAt: input.SessionCreatedAt,
 	}
 	var lease *coordinationv1.Lease
@@ -153,7 +157,6 @@ func (l Local) Dispatch(ctx context.Context, input Input, hold bool, verified fu
 	var issue bool
 	var selected chan bool
 	reread := false
-	raced := func(err error) bool { return apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) }
 	err = retry.OnError(retry.DefaultRetry, raced, func() error {
 		if reread {
 			existing, readErr = leases.Get(ctx, fresh.Name, metav1.GetOptions{})
@@ -206,21 +209,20 @@ func (l Local) Dispatch(ctx context.Context, input Input, hold bool, verified fu
 	}
 
 	var selectionErr error
-	if !issue {
+	switch {
+	case !issue:
 		if err := input.resolve(ctx, client); err != nil {
 			return 0, err
 		}
 		current.Status = http.StatusOK
-	} else {
-		if !input.Synthetic && !<-selected {
-			current.Status, selectionErr = input.selectModel(ctx, client)
-		}
+	case !input.Synthetic && !<-selected:
+		current.Status, selectionErr = input.selectModel(ctx, client)
 		current.RetrySelection = selectionErr != nil
-		if selectionErr == nil && current.Status == 0 {
-			current.Status, err = input.send(ctx, client)
-			if err != nil {
-				return 0, err
-			}
+	}
+	if selectionErr == nil && current.Status == 0 {
+		current.Status, err = input.send(ctx, client)
+		if err != nil {
+			return 0, err
 		}
 	}
 	if err := current.record(ctx, leases, lease); err != nil {
@@ -249,7 +251,8 @@ func (current turn) record(ctx context.Context, leases coordination.LeaseInterfa
 		if err != nil {
 			return err
 		}
-		if prior.Digest != current.Digest || prior.DispatchID != current.DispatchID || prior.AttemptID != current.AttemptID {
+		redispatched := prior.DispatchID != current.DispatchID || prior.AttemptID != current.AttemptID
+		if prior.Digest != current.Digest || redispatched {
 			return ErrConflict
 		}
 		if !prior.pending() {
@@ -362,7 +365,9 @@ func (l Local) StepInput(ctx context.Context, scope Target, id uuid.UUID, write 
 		return Input{}, err
 	}
 	scope.Generation = t.Generation
-	if t.Target != scope || id == uuid.Nil || t.InputID != id || t.ActorID == "" || !t.Participant || t.Held || t.RetrySelection || t.Status != 0 && t.Status != http.StatusOK || write && t.Plan {
+	bound := t.Target == scope && id != uuid.Nil && t.InputID == id && t.ActorID != ""
+	admitted := t.Participant && !t.Held && !t.RetrySelection && (t.Status == 0 || t.Status == http.StatusOK)
+	if !bound || !admitted || write && t.Plan {
 		return Input{}, ErrConflict
 	}
 	c, err := readClosure(lease)

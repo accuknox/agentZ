@@ -362,7 +362,7 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, reader clien
 	}
 	owners := make([]agentzv1alpha1.Sandbox, 0, len(sandboxes.Items))
 	for _, sandbox := range sandboxes.Items {
-		if !configuration.Staged(&sandbox) && sandbox.DeletionTimestamp.IsZero() && len(sandbox.Spec.Inference.Models) > 0 {
+		if configuration.Live(&sandbox) && len(sandbox.Spec.Inference.Models) > 0 {
 			owners = append(owners, sandbox)
 		}
 	}

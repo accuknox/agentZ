@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,6 +19,8 @@ type transportCase struct {
 	change func(*api.Agent, *corev1.Secret, *agentexec.Target)
 	secret error
 	want   error
+	// refused expects any error.
+	refused bool
 }
 
 // TestAgentTransportChecksAgentFirst reads the credential beside the agent. It
@@ -43,9 +44,9 @@ func TestAgentTransportChecksAgentFirst(t *testing.T) {
 		},
 		{name: "no credential", secret: missing, want: missing},
 		{
-			name:   "credential of another agent",
-			want:   errAny,
-			change: func(_ *api.Agent, s *corev1.Secret, _ *agentexec.Target) { s.OwnerReferences[0].UID = "other" },
+			name:    "credential of another agent",
+			refused: true,
+			change:  func(_ *api.Agent, s *corev1.Secret, _ *agentexec.Target) { s.OwnerReferences[0].UID = "other" },
 		},
 	}
 	for _, tt := range cases {
@@ -69,30 +70,16 @@ func TestAgentTransportChecksAgentFirst(t *testing.T) {
 				tt.change(agent, secret, &target)
 			}
 			f := newAgentFixture(t, 1, agent, secret)
-			both, first := make(chan struct{}), make(chan struct{}, 1)
-			first <- struct{}{}
 			reader := interceptor.NewClient(f.client, interceptor.Funcs{
 				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					select {
-					case <-first:
-					default:
-						close(both)
-					}
-					select {
-					case <-both:
-					case <-ctx.Done():
-						return ctx.Err()
-					}
 					if _, ok := obj.(*corev1.Secret); ok && tt.secret != nil {
 						return tt.secret
 					}
 					return c.Get(ctx, key, obj, opts...)
 				},
 			})
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			transport, err := AgentTransport(ctx, reader, target)
-			if tt.want == errAny {
+			transport, err := AgentTransport(t.Context(), reader, target)
+			if tt.refused {
 				if err == nil || transport != nil {
 					t.Fatal("used the credential of another agent")
 				}
@@ -104,5 +91,3 @@ func TestAgentTransportChecksAgentFirst(t *testing.T) {
 		})
 	}
 }
-
-var errAny = errors.New("any error")

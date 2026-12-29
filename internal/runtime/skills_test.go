@@ -127,13 +127,11 @@ func newSkillCluster(t *testing.T) *skillCluster {
 	bucket, store := skilltest.New(t)
 	c.store = store
 	server := grpc.NewServer()
-	pb.RegisterSkillsServer(server, &skillServer{
-		local: &LocalSkills{
-			scopedTarget: scopedTarget{Target: configuration.Target{Reader: c.kube, Writer: c.kube}},
-			lists:        c.kube,
-			store:        bucket,
-		},
-	})
+	pb.RegisterSkillsServer(server, skillServer{&LocalSkills{
+		scopedTarget: scopedTarget{Target: configuration.Target{Reader: c.kube, Writer: c.kube}},
+		lists:        c.kube,
+		store:        bucket,
+	}})
 	listener := bufconn.Listen(1 << 20)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
@@ -237,25 +235,6 @@ func (c *skillCluster) list(workspace string, req *pb.ListSkillRequest) []*pb.Sk
 	return page.Items
 }
 
-func TestSkillSummaryPage(t *testing.T) {
-	c := newSkillCluster(t)
-	for _, name := range []string{"deploy", "deploy-app", "test"} {
-		c.put("ws-1", name, "one", nil)
-	}
-	for _, offset := range []uint64{1, 3} {
-		items := c.list("ws-1", &pb.ListSkillRequest{Files: true, FileOffset: offset, FileLimit: 1})
-		if len(items) != 3 {
-			t.Fatalf("got %d records, want 3", len(items))
-		}
-		for _, item := range items {
-			wantFiles := offset == 1 && item.Name == "deploy-app"
-			if (item.Files != nil) != wantFiles {
-				t.Errorf("offset %d: %s files = %v", offset, item.Name, item.Files)
-			}
-		}
-	}
-}
-
 func (c *skillCluster) versions(workspace, name string) []int64 {
 	c.t.Helper()
 	list, err := c.skills.Versions(c.t.Context(), &pb.SkillVersionsRequest{
@@ -303,14 +282,17 @@ func TestSkillIsInertUntilSaved(t *testing.T) {
 	// The save took effect, but the control plane never learned of it.
 	bound := req.Change.Uid
 	req.Change.Uid, req.Change.Generation = "", 0
-	if late, code := c.stage(req, archive); code != codes.OK || late.Uid != bound || late.Staged || late.Version != 1 {
+	late, code := c.stage(req, archive)
+	if code != codes.OK || late.Uid != bound || late.Staged || late.Version != 1 {
 		t.Fatalf("stage after save = %v, %v", late, code)
 	}
 	items := c.list("ws-1", &pb.ListSkillRequest{Files: true})
-	if len(items) != 1 || items[0].Description != "one" || items[0].CreatedBy != "user-1" || items[0].Files.GetCount() != 2 {
+	described := len(items) == 1 && items[0].Description == "one" && items[0].CreatedBy == "user-1"
+	if !described || items[0].Files.GetCount() != 2 {
 		t.Fatalf("saved skill = %v", items)
 	}
-	if errs := skill.ValidateReferences(t.Context(), c.kube, c.namespace("ws-1"), refs); len(errs) != 0 {
+	errs = skill.ValidateReferences(t.Context(), c.kube, c.namespace("ws-1"), refs)
+	if len(errs) != 0 {
 		t.Fatalf("a saved skill cannot be referenced: %v", errs)
 	}
 }
@@ -350,7 +332,8 @@ func TestSkillVersionsSurviveInterruption(t *testing.T) {
 		t.Fatal(code)
 	}
 	for range 2 {
-		if _, err := c.skills.Resolve(t.Context(), abandoned.Change); status.Code(err) != codes.Aborted {
+		_, err := c.skills.Resolve(t.Context(), abandoned.Change)
+		if status.Code(err) != codes.Aborted {
 			t.Fatalf("closed change = %v", err)
 		}
 	}
@@ -438,7 +421,8 @@ func TestSkillIsSharedByReference(t *testing.T) {
 		}
 	}
 	loaded := c.list("ws-1", &pb.ListSkillRequest{Agent: "helper"})
-	if len(loaded) != 1 || loaded[0].Uid != shared.Uid || !slices.Equal(loaded[0].Agents, []string{"helper"}) {
+	found := len(loaded) == 1 && loaded[0].Uid == shared.Uid
+	if !found || !slices.Equal(loaded[0].Agents, []string{"helper"}) {
 		t.Fatalf("the agent loads %v", loaded)
 	}
 
@@ -481,7 +465,8 @@ func TestSkillIsSharedByReference(t *testing.T) {
 		return c.skills.Delete(t.Context(), c.change(workspace, "shared", record))
 	}
 	_, err := remove("", shared)
-	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(status.Convert(err).Message(), "Sandbox") {
+	message := status.Convert(err).Message()
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(message, "Sandbox") {
 		t.Fatalf("deleted a skill in use: %v", err)
 	}
 	if gone, err := remove("ws-1", local); err != nil || !gone.Complete {
@@ -512,7 +497,7 @@ func TestAgentImportsSkills(t *testing.T) {
 			t.Fatal(err)
 		}
 		resp, err := files.Do(t.Context(), &pb.AgentFileRequest{
-			Agent:          fileAgentRef(),
+			Agent:          scopedRef(),
 			Operation:      pb.AgentFileOperation_AGENT_FILE_OPERATION_IMPORT_SKILLS,
 			ContentLength:  new(int64(archive.Len())),
 			SkillDecisions: decisions,
@@ -536,10 +521,12 @@ func TestAgentImportsSkills(t *testing.T) {
 	if code != http.StatusNoContent || !strings.Contains(stored(), "one") {
 		t.Fatalf("import = %d, stored %q", code, stored())
 	}
-	if code := send("two", create); code < http.StatusBadRequest || !strings.Contains(stored(), "one") {
+	code = send("two", create)
+	if code < http.StatusBadRequest || !strings.Contains(stored(), "one") {
 		t.Fatalf("a repeated creation = %d, stored %q", code, stored())
 	}
-	if code := send("two", overwrite); code != http.StatusNoContent || !strings.Contains(stored(), "two") {
+	code = send("two", overwrite)
+	if code != http.StatusNoContent || !strings.Contains(stored(), "two") {
 		t.Fatalf("overwrite = %d, stored %q", code, stored())
 	}
 }

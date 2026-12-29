@@ -1,11 +1,20 @@
 import type { FormState } from "@/data/types"
 import type { SealedActions } from "@/features/credentials/use-sealed-submission"
-import type { McpConnectionAuthLocation, McpConnectionEndpoint } from "@/lib/gateway/client"
+import type {
+  McpConnectionAuthLocation,
+  McpConnectionEndpoint,
+  McpConnectionOAuthAuth,
+} from "@/lib/gateway/client"
+import { defaultMcpAuthLocation, type McpFormValues } from "@/lib/validation/mcp"
 
 export type McpServerSettings = {
   name: string
   endpoint: McpConnectionEndpoint
   location: McpConnectionAuthLocation
+}
+
+export type McpSignInSettings = Omit<McpServerSettings, "location"> & {
+  auth: McpConnectionOAuthAuth
 }
 
 export type McpReplacement = {
@@ -45,5 +54,48 @@ export function credentialDestination({ name, endpoint, location }: McpServerSet
     location,
     name,
     url: serverURL(endpoint.url),
+  }
+}
+
+function headerLocation(name?: string, prefix?: string): McpConnectionAuthLocation {
+  return name
+    ? { header: { name, ...(prefix !== undefined && { prefix }) } }
+    : defaultMcpAuthLocation
+}
+
+/** serverSettings is what the form says about the server and where a bearer token goes. */
+export function serverSettings(values: McpFormValues): McpServerSettings {
+  return {
+    name: values.name,
+    endpoint: {
+      url: values.endpoint_url,
+      timeout: values.endpoint_timeout,
+      insecure_skip_verify: false,
+      headers: Object.fromEntries(values.extra_headers.map(({ key, value }) => [key, value])),
+    },
+    location: headerLocation(
+      values.bearer_location_header_name,
+      values.bearer_location_header_prefix
+    ),
+  }
+}
+
+export function signInSettings(values: McpFormValues): McpSignInSettings {
+  const { endpoint, name } = serverSettings(values)
+  return {
+    name,
+    endpoint,
+    auth: {
+      issuer: values.oauth_issuer,
+      authorization_endpoint: values.oauth_authorization_endpoint,
+      token_endpoint: values.oauth_token_endpoint,
+      registration_endpoint: values.oauth_registration_endpoint,
+      resource: values.oauth_resource,
+      scopes: values.oauth_scopes.length > 0 ? values.oauth_scopes : undefined,
+      location: headerLocation(
+        values.oauth_location_header_name,
+        values.oauth_location_header_prefix
+      ),
+    },
   }
 }

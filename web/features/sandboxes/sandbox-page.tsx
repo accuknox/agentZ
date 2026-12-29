@@ -4,7 +4,7 @@ import { RequestError } from "@/components/request-error"
 import { Suspense, type ComponentProps } from "react"
 import * as z from "zod"
 import { Plus } from "lucide-react"
-import { FeatureButton, UnsupportedReason } from "@/components/cluster-features"
+import { ConfirmedSummaries, FeatureButton } from "@/components/cluster-features"
 import { ClusterSelect } from "@/components/cluster-select"
 import type { ResourceCluster } from "@/data/resource-target"
 import { hostedTarget, targetHref } from "@/lib/resource-target"
@@ -12,7 +12,6 @@ import type { GatewayScope } from "@/lib/gateway/call"
 import { deleteSandboxFormAction } from "@/features/sandboxes/actions"
 import { serverCall } from "@/data/gateway"
 import { listSandboxes } from "@/lib/gateway/client"
-import { RelativeDateTime } from "@/components/ui/table"
 import { TokenTablePagination } from "@/components/table-pagination"
 import {
   AdministrationPageHeader,
@@ -125,24 +124,17 @@ async function SandboxRows({
   const { summaries, sandboxes, next_page_token } = result.data
   if (summaries) {
     return (
-      <section className="space-y-4">
-        <p className="text-sm text-muted-foreground">
-          <UnsupportedReason feature="Sandboxes">
-            Live configuration is unavailable.
-          </UnsupportedReason>{" "}
-          Showing the last confirmed sandbox status.
-        </p>
-        <ul className="divide-y">
-          {summaries.map((item) => (
-            <li key={item.name} className="flex items-center gap-4 py-3 text-sm">
-              <span className="flex-1 font-medium">{item.name}</span>
-              <span className="capitalize">{item.state}</span>
-              <RelativeDateTime value={item.confirmed_at} />
-            </li>
-          ))}
-        </ul>
+      <ConfirmedSummaries
+        feature="Sandboxes"
+        note="Showing the last confirmed sandbox status."
+        reason="Live configuration is unavailable."
+        summaries={summaries.map((item) => ({
+          ...item,
+          state: <span className="capitalize">{item.state}</span>,
+        }))}
+      >
         <TokenTablePagination nextPageToken={next_page_token} />
-      </section>
+      </ConfirmedSummaries>
     )
   }
   return (
@@ -193,7 +185,7 @@ export function SandboxesRoute({
             scope={{
               organizationId: scope.organizationId,
               workspaceId: scope.workspaceId,
-              installationId: scope.workspaceId ? undefined : scope.cluster?.id,
+              installationId: scope.installationId,
             }}
           />
         </>

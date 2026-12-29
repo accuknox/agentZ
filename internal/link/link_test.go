@@ -36,15 +36,6 @@ import (
 	"github.com/accuknox/agentz/internal/runtime/runtimepb"
 )
 
-func listen(t *testing.T) net.Listener {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return listener
-}
-
 // authority issues identities as SPIRE would.
 type authority struct {
 	domain spiffeid.TrustDomain
@@ -121,17 +112,6 @@ func (i *identity) GetX509BundleForTrustDomain(spiffeid.TrustDomain) (*x509bundl
 
 func (ca *authority) worker(t *testing.T, installation, enrolled uuid.UUID) *identity {
 	return ca.issue(t, enrollment.WorkerID(ca.domain, installation, enrolled), time.Hour)
-}
-
-func eventually(t *testing.T, what string, check func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for !check() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
 }
 
 // lostLink fails every exchange, as a dropped connection does.
@@ -317,7 +297,13 @@ func startLanes(t *testing.T, installation uuid.UUID, self *identity, route *mem
 		l.ended <- err
 	})
 	t.Cleanup(func() { cancel(); running.Wait() })
-	eventually(t, "a transfer", func() bool { return l.transfer(t, 0) == nil })
+	deadline := time.Now().Add(20 * time.Second)
+	for l.transfer(t, 0) != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for a transfer")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	return l
 }
 
@@ -330,7 +316,8 @@ func (l *lostLanes) transfer(t *testing.T, pause time.Duration) error {
 		return err
 	}
 	for range 2 {
-		if err := stream.Send(&runtimepb.AgentFileInput{Kind: &runtimepb.AgentFileInput_Data{Data: []byte("part")}}); err != nil {
+		err = stream.Send(&runtimepb.AgentFileInput{Kind: &runtimepb.AgentFileInput_Data{Data: []byte("part")}})
+		if err != nil {
 			return err
 		}
 		if _, err := stream.Recv(); err != nil {
@@ -494,7 +481,8 @@ func TestUnansweredReportsEndTheSession(t *testing.T) {
 		worker.lanes[linkpb.Lane_LANE_CONTROL].client = link
 		err := worker.report()
 		silent := time.Since(link.until)
-		if status.Code(err) != codes.DeadlineExceeded || silent < silenceLimit || silent > 2*time.Minute {
+		inWindow := silent >= silenceLimit && silent <= 2*time.Minute
+		if status.Code(err) != codes.DeadlineExceeded || !inWindow {
 			t.Errorf("the session ended with %v, %v after its last answer", err, silent)
 		}
 	})
@@ -559,7 +547,9 @@ func TestCanceledCallerLeavesIdleExchange(t *testing.T) {
 		synctest.Wait()
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		if x, err := s.take(ctx, kind); x != nil || status.Code(err) != codes.Canceled || !Undelivered(err) {
+		taken, err := s.take(ctx, kind)
+		canceled := status.Code(err) == codes.Canceled && Undelivered(err)
+		if taken != nil || !canceled {
 			t.Fatalf("canceled caller took an exchange: %v", err)
 		}
 		x, err := s.take(t.Context(), kind)
@@ -583,7 +573,8 @@ func TestDemandDoesNotKeepSilentWorkerConnected(t *testing.T) {
 			}
 		}()
 		err := s.control(worker, nil)
-		if worker.demands != 3 || status.Code(err) != codes.DeadlineExceeded || time.Since(start) != silenceLimit {
+		timedOut := status.Code(err) == codes.DeadlineExceeded && time.Since(start) == silenceLimit
+		if worker.demands != 3 || !timedOut {
 			t.Fatalf("sent %d demands, ended after %v with %v", worker.demands, time.Since(start), err)
 		}
 	})

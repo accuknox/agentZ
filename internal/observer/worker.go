@@ -114,7 +114,8 @@ func ServeWorker(ctx context.Context, cfg WorkerConfig) error {
 // installation returns the identity this cluster is bound to.
 func (w *worker) installation(ctx context.Context) (*api.InstallationIdentity, error) {
 	var current api.Installation
-	if err := w.cached.Get(ctx, client.ObjectKey{Name: api.InstallationName}, &current); err != nil {
+	err := w.cached.Get(ctx, client.ObjectKey{Name: api.InstallationName}, &current)
+	if err != nil {
 		return nil, status.Error(codes.Unavailable, "The cluster's installation could not be read")
 	}
 	if current.Spec.Identity == nil {
@@ -125,7 +126,8 @@ func (w *worker) installation(ctx context.Context) (*api.InstallationIdentity, e
 
 // agent returns the current agent of a name, or nil.
 func (w *worker) agent(ctx context.Context, namespace, name string) *metav1.PartialObjectMetadata {
-	agent := agentMetadata()
+	agent := &metav1.PartialObjectMetadata{}
+	agent.SetGroupVersionKind(api.SchemeGroupVersion.WithKind("Agent"))
 	err := w.cached.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, agent)
 	if err != nil {
 		return nil
@@ -140,12 +142,6 @@ func uidAt(agent *metav1.PartialObjectMetadata, at time.Time) string {
 		return ""
 	}
 	return string(agent.UID)
-}
-
-func agentMetadata() *metav1.PartialObjectMetadata {
-	agent := &metav1.PartialObjectMetadata{}
-	agent.SetGroupVersionKind(api.SchemeGroupVersion.WithKind("Agent"))
-	return agent
 }
 
 // observation is one span as it is stored and reported.
@@ -163,14 +159,16 @@ func (w *worker) export(ctx context.Context, req *tracev1.ExportTraceServiceRequ
 		return 0, err
 	}
 	var observations []observation
-	rejected := 0
-	rejected += eachSpan(req, app, func(resource *resourcepb.Resource, span *tracepb.Span, events []event) {
-		if o, ok := w.observe(ctx, resource, span, events); ok {
-			observations = append(observations, o)
-		} else {
-			rejected++
+	unknown := 0
+	rejected := eachSpan(req, app, func(resource *resourcepb.Resource, span *tracepb.Span, events []event) {
+		o, ok := w.observe(ctx, resource, span, events)
+		if !ok {
+			unknown++
+			return
 		}
+		observations = append(observations, o)
 	})
+	rejected += unknown
 	if len(observations) == 0 {
 		return rejected, nil
 	}
@@ -216,7 +214,11 @@ func (w *worker) observe(ctx context.Context, resource *resourcepb.Resource, spa
 	var extra []*commonpb.KeyValue
 	var uid string
 	start := unixNano(span.GetStartTimeUnixNano())
-	expires := earlier(start, time.Now()).Add(w.retention)
+	expires := time.Now()
+	if start.Before(expires) {
+		expires = start
+	}
+	expires = expires.Add(w.retention)
 	keep := func(row detailRow) bool {
 		if proto.Size(row.content) == 0 || !row.expires.After(time.Now()) {
 			return false
@@ -271,7 +273,10 @@ func (w *worker) observe(ctx context.Context, resource *resourcepb.Resource, spa
 			o.namespace = cmp.Or(o.namespace, ev.guardrail.namespace)
 			o.client = ev.guardrail.row.ClientID
 			// Every intervention on a span shares one captured request.
-			if !slices.ContainsFunc(o.detail, func(row detailRow) bool { return row.kind == kindGuardrail }) {
+			captured := slices.ContainsFunc(o.detail, func(row detailRow) bool {
+				return row.kind == kindGuardrail
+			})
+			if !captured {
 				keep(detailRow{
 					detailKey: detailKey{namespace: ev.guardrail.namespace, kind: kindGuardrail},
 					owner:     ev.guardrail.row.ClientID,
@@ -296,13 +301,6 @@ func (w *worker) observe(ctx context.Context, resource *resourcepb.Resource, spa
 		o.span.Resource.Attributes = setAttribute(o.span.Resource.Attributes, attrAgentZAgentUID, uid)
 	}
 	return o, true
-}
-
-func earlier(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
 }
 
 func content(raw []byte) []byte {
@@ -341,6 +339,9 @@ func reportSpans(tx *archiveTx, observations []observation, app bool) error {
 		}
 		return err
 	}
+	if len(observations) == 0 {
+		return nil
+	}
 	slices.SortStableFunc(observations, func(a, b observation) int { return cmp.Compare(a.namespace, b.namespace) })
 	var spans []*tracepb.ResourceSpans
 	size := 0
@@ -353,9 +354,6 @@ func reportSpans(tx *archiveTx, observations []observation, app bool) error {
 			spans, size = nil, 0
 		}
 		spans, size = append(spans, o.span), size+next
-	}
-	if len(observations) == 0 {
-		return nil
 	}
 	return flush(observations[len(observations)-1].namespace, spans)
 }
@@ -524,7 +522,8 @@ func (w *worker) Drain(stream grpc.BidiStreamingServer[linkpb.ObservationReceipt
 		if err != nil {
 			return err
 		}
-		if string(receipt.SourceId) != string(batch.SourceId) || receipt.Through < batch.FirstSequence {
+		covered := string(receipt.SourceId) == string(batch.SourceId) && receipt.Through >= batch.FirstSequence
+		if !covered {
 			return status.Error(codes.FailedPrecondition, "The receipt does not cover the reports that were sent")
 		}
 		if err := w.archive.acknowledge(ctx, receipt); err != nil {
@@ -537,23 +536,27 @@ func (w *worker) Drain(stream grpc.BidiStreamingServer[linkpb.ObservationReceipt
 // Retire closes intake for a workspace, or for the installation when the
 // reference names none, and says when nothing of it is left.
 func (w *worker) Retire(ctx context.Context, ref *runtimepb.WorkspaceRef) (*runtimepb.ObservationRetirement, error) {
-	if (ref.WorkspaceId == "") != (ref.Uid == "") || ref.OrganizationId == "" || ref.InstallationId == "" {
+	paired := (ref.WorkspaceId == "") == (ref.Uid == "")
+	if !paired || ref.OrganizationId == "" || ref.InstallationId == "" {
 		return nil, status.Error(codes.InvalidArgument, "Name either a workspace and its UID, or only the installation")
 	}
 	scope, namespace := ref.InstallationId, ""
-	if ref.WorkspaceId != "" {
+	switch {
+	case ref.WorkspaceId != "":
 		if err := w.workspace(ctx, ref); err != nil {
 			return nil, err
 		}
 		namespace = api.ScopeNamespace(api.ResourceScopeWorkspace, ref.WorkspaceId)
 		scope = namespace
-	} else {
+	default:
 		var current api.Installation
-		if err := w.live.Get(ctx, client.ObjectKey{Name: api.InstallationName}, &current); err != nil {
+		err := w.live.Get(ctx, client.ObjectKey{Name: api.InstallationName}, &current)
+		if err != nil {
 			return nil, status.Error(codes.Unavailable, "The cluster's installation could not be read")
 		}
 		identity := current.Spec.Identity
-		if identity == nil || identity.InstallationID != ref.InstallationId || identity.OrganizationID != ref.OrganizationId {
+		bound := identity != nil && identity.InstallationID == ref.InstallationId && identity.OrganizationID == ref.OrganizationId
+		if !bound {
 			return nil, status.Error(codes.PermissionDenied, "The installation does not match this cluster")
 		}
 	}
@@ -606,7 +609,7 @@ func (w *worker) maintain(ctx context.Context) {
 	defer ticker.Stop()
 	var swept time.Time
 	for {
-		err := w.archive.purge(ctx, "expires_at <= ?", time.Now().Unix())
+		err := w.archive.purgeExpired(ctx)
 		if err == nil {
 			err = w.archive.update(ctx, func(tx *archiveTx) error { return tx.reportGaps("") })
 		}
@@ -640,10 +643,13 @@ func (w *worker) sweepAgents(ctx context.Context) error {
 			return fmt.Errorf("list agents: %w", err)
 		}
 		for _, uid := range uids {
-			if slices.ContainsFunc(current.Items, func(agent metav1.PartialObjectMetadata) bool { return string(agent.UID) == uid }) {
+			exists := slices.ContainsFunc(current.Items, func(agent metav1.PartialObjectMetadata) bool {
+				return string(agent.UID) == uid
+			})
+			if exists {
 				continue
 			}
-			err := w.archive.purge(ctx, "namespace = ? AND kind = 'trace' AND owner = ?", namespace, uid)
+			err := w.archive.purgeOwner(ctx, namespace, kindTrace, uid)
 			if err != nil {
 				return err
 			}

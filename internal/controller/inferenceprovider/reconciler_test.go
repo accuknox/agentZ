@@ -187,7 +187,8 @@ func TestPrivateProviderCleanup(t *testing.T) {
 	if _, err := reconcile(); err == nil {
 		t.Fatal("deleted a target belonging to another source")
 	}
-	if err := r.Get(ctx, key, target); err != nil || !strings.Contains(bao.Dump(), provider.Spec.CredentialRevision) {
+	err := r.Get(ctx, key, target)
+	if err != nil || !strings.Contains(bao.Dump(), provider.Spec.CredentialRevision) {
 		t.Fatal("cleanup removed the foreign target or its unconfirmed binding")
 	}
 	target.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(source, eso.SchemeGroupVersion.WithKind(eso.ExtSecretKind))}

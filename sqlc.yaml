@@ -127,3 +127,11 @@ sql:
         go_type:
           slice: true
           type: byte
+- engine: sqlite
+  queries: internal/observer/archivedb/query.sql
+  schema: internal/observer/archivedb/migrations
+  gen:
+    go:
+      package: archivedb
+      out: internal/observer/archivedb
+      omit_unused_structs: true

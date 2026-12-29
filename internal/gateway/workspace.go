@@ -191,7 +191,8 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 	workerSelection := installation.Valid && !selected.Equal(agentzv1alpha1.SelectedOrganizationResources{})
 	if workerSelection {
 		// The transaction below must not wait for a cluster.
-		if apiErr := s.checkWorkerSelection(r.Context(), claims, installation, selected); apiErr != nil {
+		apiErr := s.checkWorkerSelection(r.Context(), claims, installation, selected)
+		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
 		}
@@ -256,9 +257,10 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var fields []gatewayapi.FieldError
-	if workerSelection {
+	switch {
+	case workerSelection:
 		fields, err = pendingDeleteFields(r.Context(), q, claims.OrganizationID, installation, selected)
-	} else {
+	default:
 		fields, err = s.validateOrganizationResourceSelection(r.Context(), claims.OrganizationID, selected)
 	}
 	if err != nil {
@@ -440,10 +442,8 @@ func (s *Service) writeAccessibleWorkspace(w http.ResponseWriter, r *http.Reques
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
-		apiutil.WriteJSON(
-			w, http.StatusOK,
-			workspaceView(row.Workspace, row.Placement, row.WorkspaceAdminCount, row.CanAdminister, capabilities),
-		)
+		view := workspaceView(row.Workspace, row.Placement, row.WorkspaceAdminCount, row.CanAdminister, capabilities)
+		apiutil.WriteJSON(w, http.StatusOK, view)
 		return
 	}
 	apiutil.WriteError(w, r, workspaceNotFound(workspaceID))
@@ -493,11 +493,7 @@ func (s *Service) WatchExternalAgents(w http.ResponseWriter, r *http.Request, _ 
 				organizationID: claims.OrganizationID,
 				workspaceID:    claims.WorkspaceID,
 			}
-			row, apiErr := s.configurationPlacement(ctx, &access)
-			if apiErr == nil && access.installationID == "" {
-				_, _, apiErr = s.workspaceScope(ctx, row, "external agents")
-			}
-			if apiErr != nil {
+			if _, apiErr := s.placeWorkspace(ctx, &access, "external agents"); apiErr != nil {
 				return false, apiErr
 			}
 			capabilities, err := s.resolveResourceCapabilities(ctx, claims, claims.WorkspaceID)

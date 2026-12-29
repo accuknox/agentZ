@@ -2,6 +2,7 @@ import "server-only"
 
 import { headers } from "next/headers"
 import { redirect } from "next/navigation"
+import { scopeHeaders } from "@/lib/gateway/call"
 import { createClient, type Client } from "@/lib/gateway/client/client"
 import { currentGatewayAuthToken, privateGatewayAuthToken } from "@/lib/gateway/auth"
 import { gatewayErrorInterceptor, GatewayUnauthorizedError } from "@/lib/gateway/errors"
@@ -42,12 +43,6 @@ export type ServerCall<Scope> = {
 /** Selects the customer cluster that holds an organization resource. */
 export type TargetHeaders =
   { "X-AgentZ-Workspace-ID"?: undefined; "X-AgentZ-Installation-ID": string } | undefined
-
-/** A workspace always runs where it was placed, so only organization calls name a cluster. */
-export function scopeHeaders(workspaceId?: string, installationId?: string) {
-  if (workspaceId) return { "X-AgentZ-Workspace-ID": workspaceId }
-  return installationId ? { "X-AgentZ-Installation-ID": installationId } : undefined
-}
 
 export function serverCall(): ServerCall<undefined>
 export function serverCall<Scope extends string | undefined>(

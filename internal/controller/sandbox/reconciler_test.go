@@ -1078,8 +1078,9 @@ func TestEnvironmentBuildSurvivesRestart(t *testing.T) {
 	e.finish("env-"+hash+"-arm64", batchv1.JobComplete)
 	building = e.reconcile(building)
 	ready = apimeta.FindStatusCondition(building.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
-	if ready == nil || ready.Status != metav1.ConditionTrue || building.Status.Environment.Image == "" {
-		t.Fatalf("EnvironmentReady = %v with image %q, want True", ready, building.Status.Environment.Image)
+	image := building.Status.Environment.Image
+	if ready == nil || ready.Status != metav1.ConditionTrue || image == "" {
+		t.Fatalf("EnvironmentReady = %v with image %q, want True", ready, image)
 	}
 }
 

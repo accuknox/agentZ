@@ -11,9 +11,12 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	visibility "sigs.k8s.io/kueue/apis/visibility/v1beta2"
+	visibilityclient "sigs.k8s.io/kueue/client-go/clientset/versioned/typed/visibility/v1beta2"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/runtime/configuration"
@@ -51,7 +54,8 @@ func boundConversationStepRun(ctx context.Context, reader client.Reader, agent *
 	if err := reader.Get(ctx, key, run); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
-	if run.Spec.AgentName != agent.Name || run.Spec.SessionID != ref.SessionId || run.Spec.Generation != ref.Generation || !metav1.IsControlledBy(run, agent) || !run.DeletionTimestamp.IsZero() {
+	same := run.Spec.AgentName == agent.Name && run.Spec.SessionID == ref.SessionId && run.Spec.Generation == ref.Generation
+	if !same || !metav1.IsControlledBy(run, agent) || !run.DeletionTimestamp.IsZero() {
 		return nil, status.Error(codes.NotFound, "The conversation changed")
 	}
 	return run, nil
@@ -63,7 +67,8 @@ func workflowStepParent(ctx context.Context, reader client.Reader, ref *pb.Agent
 		return nil, nil, err
 	}
 	parent := &api.WorkflowRun{}
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: agent.Namespace, Name: name}, parent); err != nil {
+	err = reader.Get(ctx, client.ObjectKey{Namespace: agent.Namespace, Name: name}, parent)
+	if err != nil {
 		return nil, nil, workflowError(err)
 	}
 	own, err := workflow.BelongsTo(ctx, reader, parent, agent)
@@ -83,23 +88,25 @@ func workflowStepParent(ctx context.Context, reader client.Reader, ref *pb.Agent
 	return parent, binding, nil
 }
 
+// Inspect streams the steps of a conversation or workflow run.
 func (s *stepExecution) Inspect(req *pb.StepInspection, stream grpc.ServerStreamingServer[pb.StepSnapshot]) error {
 	ctx := stream.Context()
 	delivered := map[string]bool{}
 	var run *api.StepRun
 	var delivery []byte
 	var err error
-	if req.WorkflowRun == "" {
+	switch req.WorkflowRun {
+	case "":
 		run, err = conversationStepRun(ctx, s.cfg.APIReader, req.Conversation)
 		if err != nil {
 			return err
 		}
 		if run != nil {
 			for id, receipt := range run.Status.Receipts {
-				delivered[id] = receipt.State == "Received"
+				delivered[id] = receipt.State == api.ChatStepReceived
 			}
 		}
-	} else {
+	default:
 		parent, binding, err := workflowStepParent(ctx, s.cfg.APIReader, req.GetConversation().GetAgent(), req.WorkflowRun)
 		if err != nil {
 			return err
@@ -127,7 +134,8 @@ func (s *stepExecution) Inspect(req *pb.StepInspection, stream grpc.ServerStream
 		return err
 	}
 	for part := range slices.Chunk(raw, 128<<10) {
-		if err := stream.Send(&pb.StepSnapshot{StatusJson: part, DeliveryJson: delivery}); err != nil {
+		snapshot := &pb.StepSnapshot{StatusJson: part, DeliveryJson: delivery}
+		if err := stream.Send(snapshot); err != nil {
 			return err
 		}
 		delivery = nil
@@ -150,7 +158,8 @@ func (s *stepExecution) Pending(req *pb.StepDestination, stream grpc.ServerStrea
 		return err
 	}
 	var runs api.StepRunList
-	if err := s.cfg.Client.List(ctx, &runs, client.MatchingFields{ActiveChatIndex: "pending"}); err != nil {
+	pending := client.MatchingFields{ActiveChatIndex: "pending"}
+	if err := s.cfg.Client.List(ctx, &runs, pending); err != nil {
 		return err
 	}
 	for i := range runs.Items {
@@ -181,10 +190,13 @@ func (s *stepExecution) claim(ctx context.Context, req *pb.StepDestination, run 
 		return nil, status.Error(codes.PermissionDenied, "Workspace unavailable")
 	}
 	var agent api.Agent
-	if err := s.cfg.APIReader.Get(ctx, client.ObjectKey{Namespace: ws.Name, Name: run.Spec.AgentName}, &agent); err != nil {
+	err := s.cfg.APIReader.Get(ctx, client.ObjectKey{Namespace: ws.Name, Name: run.Spec.AgentName}, &agent)
+	if err != nil {
 		return nil, err
 	}
-	if !metav1.IsControlledBy(&agent, &ws) || !metav1.IsControlledBy(run, &agent) || !agent.DeletionTimestamp.IsZero() || run.Name != steps.ChatRunName(agent.UID, run.Spec.SessionID, run.Spec.Generation) {
+	owned := metav1.IsControlledBy(&agent, &ws) && metav1.IsControlledBy(run, &agent)
+	current := agent.DeletionTimestamp.IsZero() && run.Name == steps.ChatRunName(agent.UID, run.Spec.SessionID, run.Spec.Generation)
+	if !owned || !current {
 		return nil, status.Error(codes.NotFound, "Agent changed")
 	}
 	batches, pods, err := steps.List(ctx, s.cfg.APIReader, run)
@@ -206,18 +218,19 @@ func (s *stepExecution) claim(ctx context.Context, req *pb.StepDestination, run 
 	changed := false
 	remaining := make(map[string]bool)
 	for id, r := range run.Status.Receipts {
-		if r.State == "Pending" || r.State == "Sending" {
+		if r.State == api.ChatStepPending || r.State == api.ChatStepSending {
 			remaining[id] = true
 		}
 	}
 	for _, step := range view.Steps {
 		r := run.Status.Receipts[step.Id]
-		if r.State != "Pending" && r.State != "Sending" {
+		if r.State != api.ChatStepPending && r.State != api.ChatStepSending {
 			continue
 		}
 		delete(remaining, step.Id)
 		info := annotations[step.BatchId]
-		if !steps.Finished(step.Status) || r.Message == "" || info[steps.AuthorAnnotation] == "" || info[steps.InputAnnotation] == "" {
+		attributed := info[steps.AuthorAnnotation] != "" && info[steps.InputAnnotation] != ""
+		if !attributed || !steps.Finished(step.Status) || r.Message == "" {
 			return nil, errors.New("incomplete step handoff")
 		}
 		result := byID[r.Message]
@@ -255,13 +268,14 @@ func (s *stepExecution) claim(ctx context.Context, req *pb.StepDestination, run 
 			results = append(results, result)
 			byID[r.Message] = result
 		}
-		if result.ActorId != info[steps.AuthorAnnotation] || result.InputId != info[steps.InputAnnotation] {
+		consistent := result.ActorId == info[steps.AuthorAnnotation] && result.InputId == info[steps.InputAnnotation]
+		if !consistent {
 			return nil, errors.New("inconsistent step participant")
 		}
 		result.StepIds = append(result.StepIds, step.Id)
-		if r.State == "Pending" {
+		if r.State == api.ChatStepPending {
 			changed = true
-			r.State = "Sending"
+			r.State = api.ChatStepSending
 			run.Status.Receipts[step.Id] = r
 		}
 	}
@@ -279,6 +293,7 @@ func (s *stepExecution) claim(ctx context.Context, req *pb.StepDestination, run 
 	return results, nil
 }
 
+// Acknowledge records that the control plane queued or suppressed a delivery.
 func (s *stepExecution) Acknowledge(ctx context.Context, ack *pb.StepAcknowledgement) (*emptypb.Empty, error) {
 	receipt := ack.GetReceipt()
 	run, err := conversationStepRun(ctx, s.cfg.APIReader, receipt.GetConversation())
@@ -291,10 +306,10 @@ func (s *stepExecution) Acknowledge(ctx context.Context, ack *pb.StepAcknowledge
 	patch := client.MergeFromWithOptions(run.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	changed := false
 	for id, r := range run.Status.Receipts {
-		if r.Message == receipt.DeliveryId && r.State == "Sending" {
-			r.State = "Queued"
+		if r.Message == receipt.DeliveryId && r.State == api.ChatStepSending {
+			r.State = api.ChatStepQueued
 			if ack.Suppressed {
-				r.State = "Suppressed"
+				r.State = api.ChatStepSuppressed
 			}
 			run.Status.Receipts[id] = r
 			changed = true
@@ -318,8 +333,8 @@ func (s *conversations) confirmStepAdmission(ctx context.Context, ref *pb.Conver
 		changed := false
 		for _, id := range ids {
 			receipt := run.Status.Receipts[id]
-			if receipt.State == "Queued" || receipt.State == "Sending" {
-				run.Status.Receipts[id] = api.ChatStepReceipt{State: "Received"}
+			if receipt.State == api.ChatStepQueued || receipt.State == api.ChatStepSending {
+				run.Status.Receipts[id] = api.ChatStepReceipt{State: api.ChatStepReceived}
 				changed = true
 			}
 		}
@@ -332,21 +347,70 @@ func (s *conversations) confirmStepAdmission(ctx context.Context, ref *pb.Conver
 
 // FilterSteps selects a page before a worker transmits potentially large
 // scripts and previews.
-func FilterSteps(status *gatewayapi.GetStepsResponse, params *pb.StepInspection) {
-	status.Steps = slices.DeleteFunc(status.Steps, func(step gatewayapi.RunStep) bool {
-		return len(params.StepIds) > 0 && !slices.Contains(params.StepIds, step.Id) ||
-			len(params.Names) > 0 && !slices.Contains(params.Names, step.Name)
+func FilterSteps(page *gatewayapi.GetStepsResponse, params *pb.StepInspection) {
+	page.Steps = slices.DeleteFunc(page.Steps, func(step gatewayapi.RunStep) bool {
+		unselected := len(params.StepIds) > 0 && !slices.Contains(params.StepIds, step.Id)
+		return unselected || len(params.Names) > 0 && !slices.Contains(params.Names, step.Name)
 	})
-	status.Total = new(len(status.Steps))
-	status.Steps = status.Steps[min(params.Offset, uint64(len(status.Steps))):]
-	if params.Limit > 0 && params.Limit < uint64(len(status.Steps)) {
-		status.Steps = status.Steps[:params.Limit]
+	page.Total = new(len(page.Steps))
+	page.Steps = page.Steps[min(params.Offset, uint64(len(page.Steps))):]
+	if params.Limit > 0 && params.Limit < uint64(len(page.Steps)) {
+		page.Steps = page.Steps[:params.Limit]
 	}
 	included := make(map[string]bool)
-	for _, step := range status.Steps {
+	for _, step := range page.Steps {
 		included[step.BatchId] = true
 	}
-	status.Batches = slices.DeleteFunc(status.Batches, func(batch gatewayapi.RunBatch) bool {
+	page.Batches = slices.DeleteFunc(page.Batches, func(batch gatewayapi.RunBatch) bool {
 		return !included[batch.Id]
 	})
+}
+
+// RunSteps reads one run's attempts, including queue positions for gated pods.
+func RunSteps(ctx context.Context, reader client.Reader, queues visibilityclient.VisibilityV1beta2Interface, run *api.StepRun, detail bool) (gatewayapi.GetStepsResponse, error) {
+	if run == nil {
+		return steps.Status(nil, nil, nil)
+	}
+	batches, pods, err := steps.List(ctx, reader, run)
+	if err != nil {
+		return gatewayapi.GetStepsResponse{}, err
+	}
+	gated := slices.ContainsFunc(pods, func(pod corev1.Pod) bool { return len(pod.Spec.SchedulingGates) > 0 })
+	var positions []visibility.PendingWorkload
+	if gated {
+		queue := queues.LocalQueues(run.Namespace)
+		pending, err := queue.GetPendingWorkloadsSummary(ctx, run.Spec.AgentName, metav1.GetOptions{})
+		if err != nil {
+			slog.WarnContext(ctx, "read Kueue queue positions", "namespace", run.Namespace, "queue", run.Spec.AgentName, "error", err)
+			pending = &visibility.PendingWorkloadsSummary{}
+		}
+		positions = pending.Items
+	}
+	if detail {
+		return steps.Details(batches, pods, positions, run.Spec.Environment.Image)
+	}
+	return steps.Status(batches, pods, positions)
+}
+
+// ActiveChatIndex indexes active conversation runs and pending handoffs.
+const ActiveChatIndex = "ActiveStepChats"
+
+// ActiveStepChats returns the lookup keys for the local step delivery loop.
+func ActiveStepChats(obj client.Object) []string {
+	run := obj.(*api.StepRun)
+	owner := metav1.GetControllerOf(run)
+	chatStep := owner != nil && owner.Kind == "Agent"
+	if !chatStep || !run.DeletionTimestamp.IsZero() {
+		return nil
+	}
+	var keys []string
+	if run.Status.Active {
+		keys = []string{"*", run.Spec.AgentName + "/" + run.Spec.SessionID}
+	}
+	for _, claim := range run.Status.Receipts {
+		if claim.State == api.ChatStepPending || claim.State == api.ChatStepSending {
+			return append(keys, "pending")
+		}
+	}
+	return keys
 }

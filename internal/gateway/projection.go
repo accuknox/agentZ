@@ -180,9 +180,12 @@ func (s *Service) wakeDelegations(ctx context.Context, informers ctrlcache.Infor
 		DeleteFunc: func(any) { nudge(s.delegation.wake) },
 	}
 	inputs := []ctrlclient.Object{
-		&agentzv1alpha1.Tenant{}, &agentzv1alpha1.Workspace{},
-		&agentzv1alpha1.InferenceProvider{}, &agentzv1alpha1.MCPConnection{},
-		&agentzv1alpha1.GuardrailPolicy{}, &agentzv1alpha1.GuardrailConnection{},
+		&agentzv1alpha1.Tenant{},
+		&agentzv1alpha1.Workspace{},
+		&agentzv1alpha1.InferenceProvider{},
+		&agentzv1alpha1.MCPConnection{},
+		&agentzv1alpha1.GuardrailPolicy{},
+		&agentzv1alpha1.GuardrailConnection{},
 	}
 	for _, object := range inputs {
 		informer, err := informers.GetInformer(ctx, object)
@@ -288,7 +291,9 @@ func (s *Service) listProjected(ctx context.Context) (grantObjects, error) {
 		for _, item := range objects {
 			object := item.(ctrlclient.Object)
 			id := object.GetLabels()[authorization.DelegationLabel]
-			if id == "" || (object.GetName() != "d-"+id && !strings.HasPrefix(object.GetName(), "d-"+id+"-")) {
+			name := object.GetName()
+			owned := id != "" && (name == "d-"+id || strings.HasPrefix(name, "d-"+id+"-"))
+			if !owned {
 				continue
 			}
 			if projected[id] == nil {
@@ -386,7 +391,9 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 			native.Filters[0].URLRewrite.Path.ReplacePrefixMatch = new("/model")
 			route.Spec.Rules = append(route.Spec.Rules, native)
 		}
-		telemetry := delegationTelemetry(projected, route, selected.WorkspaceId, "inference", provider.Name, string(provider.UID), selected.Id)
+		telemetry := delegationTelemetry(
+			projected, route, selected.WorkspaceId, "inference", provider.Name, string(provider.UID), selected.Id,
+		)
 		bundle.Apply(telemetry)
 		objects = append(objects, backend, route, telemetry)
 	}
@@ -483,7 +490,9 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 			}
 			path := "/delegations/" + grant.ID + "/mcp/" + selected.Id
 			route := delegationRoute(connection.Namespace, mcp.GatewayName, innerName, path, gwv1.PathMatchExact)
-			telemetry := delegationTelemetry(projected, route, selected.WorkspaceId, "mcp", connection.Name, string(connection.UID), selected.Id)
+			telemetry := delegationTelemetry(
+				projected, route, selected.WorkspaceId, "mcp", connection.Name, string(connection.UID), selected.Id,
+			)
 			objects = append(objects, inner, policy, route, telemetry)
 			host := mcp.GatewayName + "." + connection.Namespace + ".svc.cluster.local"
 			outer.Spec.MCP.Targets = append(outer.Spec.MCP.Targets, agw.McpTargetSelector{

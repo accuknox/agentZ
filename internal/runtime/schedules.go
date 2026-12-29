@@ -89,15 +89,16 @@ func (s *workflowSchedules) List(ctx context.Context, req *pb.ListSchedulesReque
 	}
 	for limit := client.Limit(64); limit > 0; limit /= 2 {
 		var list api.WorkflowScheduleList
-		if req.Name != "" {
+		switch req.Name {
+		case "":
+			err = s.Target.List(ctx, &list, client.InNamespace(meta.Namespace), limit, client.Continue(req.PageToken))
+		default:
 			var obj api.WorkflowSchedule
 			err = s.Get(ctx, client.ObjectKey{Namespace: meta.Namespace, Name: req.Name}, &obj)
 			if err == nil {
 				list.Items = []api.WorkflowSchedule{obj}
 			}
 			err = client.IgnoreNotFound(err)
-		} else {
-			err = s.Target.List(ctx, &list, client.InNamespace(meta.Namespace), limit, client.Continue(req.PageToken))
 		}
 		if err != nil {
 			return nil, err
@@ -105,7 +106,8 @@ func (s *workflowSchedules) List(ctx context.Context, req *pb.ListSchedulesReque
 		page := &pb.SchedulePage{NextPageToken: list.Continue}
 		for i := range list.Items {
 			obj := &list.Items[i]
-			if !configuration.Live(obj) || req.AgentName != "" && obj.Spec.AgentName != req.AgentName {
+			otherAgent := req.AgentName != "" && obj.Spec.AgentName != req.AgentName
+			if !configuration.Live(obj) || otherAgent {
 				continue
 			}
 			record, err := scheduleRecord(obj)
@@ -161,7 +163,7 @@ func (s *workflowSchedules) Stage(ctx context.Context, req *pb.ScheduleWrite) (*
 	if ref.GetScope().GetWorkspace().GetUid() != req.Change.Scope.Workspace.Uid {
 		return nil, status.Error(codes.InvalidArgument, "The agent belongs to another workspace")
 	}
-	agent, err := BoundAgent(ctx, s.Reader, ref)
+	agent, err := s.boundAgent(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -267,8 +269,8 @@ func (s *workflowSchedules) remove(ctx context.Context, namespace string, req *p
 	// runs take to finish their own cleanup.
 	obj, err := s.restricted(ctx, namespace, req)
 	if err == nil && obj.DeletionTimestamp.IsZero() {
-		err = s.Delete(ctx, obj, client.Preconditions{UID: &obj.UID}, client.PropagationPolicy(metav1.DeletePropagationBackground))
-		err = client.IgnoreNotFound(err)
+		background := client.PropagationPolicy(metav1.DeletePropagationBackground)
+		err = client.IgnoreNotFound(s.Delete(ctx, obj, client.Preconditions{UID: &obj.UID}, background))
 	}
 	if err != nil && status.Code(err) != codes.NotFound {
 		return nil, err

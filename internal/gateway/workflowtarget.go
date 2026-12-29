@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/status"
 	"k8s.io/utils/ptr"
 
@@ -237,10 +238,8 @@ func (s *Service) publishWorkflow(ctx context.Context, a resourceAccess, agent s
 			return err
 		}
 		if editing {
-			return apiutil.Conflict(
-				"A schedule of this workflow is still being saved. Try again shortly",
-				errors.New("schedule change pending"),
-			)
+			message := "A schedule of this workflow is still being saved. Try again shortly"
+			return apiutil.Conflict(message, errors.New("schedule change pending"))
 		}
 		action, tag := "create", ""
 		if exists {
@@ -363,7 +362,7 @@ func (s *Service) sendPublication(ctx context.Context, a resourceAccess, row gat
 	defer cancel()
 	// submitConfiguration keeps only the status of a refusal, not its fields.
 	var refused error
-	call := func(method func(context.Context, *pb.WorkflowWrite) (*pb.WorkflowRecord, error)) func(context.Context, *pb.ConfigurationChange) (*pb.WorkflowRecord, error) {
+	call := func(method func(context.Context, *pb.WorkflowWrite, ...grpc.CallOption) (*pb.WorkflowRecord, error)) func(context.Context, *pb.ConfigurationChange) (*pb.WorkflowRecord, error) {
 		return func(ctx context.Context, change *pb.ConfigurationChange) (*pb.WorkflowRecord, error) {
 			write.Change = change
 			item, err := method(ctx, write)
@@ -371,14 +370,15 @@ func (s *Service) sendPublication(ctx context.Context, a resourceAccess, row gat
 			return item, err
 		}
 	}
-	var item *pb.WorkflowRecord
 	var apiErr *apiutil.APIError
-	if !fresh && row.Uid != "" {
+	switch {
+	case !fresh && row.Uid != "":
 		apiErr = s.resolveWorkflow(ctx, a, client, row)
-	} else {
+	default:
+		var item *pb.WorkflowRecord
 		row, item, apiErr = submitConfiguration(ctx, s, a, row, fresh, configurationWriter[*pb.WorkflowRecord]{
-			stage: call(remoteCall(client.Stage)),
-			save:  call(remoteCall(client.Publish)),
+			stage: call(client.Stage),
+			save:  call(client.Publish),
 		})
 		if apiErr == nil {
 			return s.savedWorkflow(ctx, a, row, item)
@@ -507,7 +507,8 @@ func (s *Service) settleWorkflow(ctx context.Context, a resourceAccess, agent, n
 	if err != nil {
 		return apiutil.RequestFailed(err)
 	}
-	if row.Action == "create" && row.Uid == "" && time.Since(row.ConfirmedAt) < workflowCallTimeout {
+	publishing := row.Action == "create" && row.Uid == ""
+	if publishing && time.Since(row.ConfirmedAt) < workflowCallTimeout {
 		return apiutil.Conflict("This workflow is still being published. Try again shortly", errors.New("publication in progress"))
 	}
 	ctx, cancel := context.WithTimeout(ctx, workflowRepairBudget)
@@ -618,11 +619,9 @@ func (s *Service) deletePlacedWorkflows(ctx context.Context, a resourceAccess, a
 				return err
 			}
 			if err == nil {
-				conflicting := previous.Kind != workflowConfiguration || previous.Name != agentzv1alpha1.WorkflowDefinitionName(
-					agent, name,
-				) ||
-					previous.WorkspaceID != a.workspaceID || previous.Action != "delete"
-				if conflicting {
+				definition := agentzv1alpha1.WorkflowDefinitionName(agent, name)
+				same := previous.Kind == workflowConfiguration && previous.Name == definition && previous.WorkspaceID == a.workspaceID
+				if !same || previous.Action != "delete" {
 					return configurationConflict()
 				}
 				if previous.Outcome == "pending" {
@@ -648,9 +647,8 @@ func (s *Service) deletePlacedWorkflows(ctx context.Context, a resourceAccess, a
 			return err
 		}
 		for _, name := range targets {
-			row, err := s.reserveWorkflowDeletion(
-				ctx, tx, a, publications[workflowstore.Key{AgentName: agent, WorkflowName: name}], operation(name),
-			)
+			publication := publications[workflowstore.Key{AgentName: agent, WorkflowName: name}]
+			row, err := s.reserveWorkflowDeletion(ctx, tx, a, publication, operation(name))
 			if err != nil {
 				return err
 			}
@@ -731,10 +729,10 @@ func (s *Service) awaitWorkflowDeletion(ctx context.Context, a resourceAccess, r
 		if apiErr.Status < http.StatusInternalServerError {
 			return false, apiErr
 		}
-		if !errors.Is(apiErr.Cause, errWorkflowDeleting) || time.Now().Add(workflowDeletePoll).After(deadline) {
+		deleting := errors.Is(apiErr.Cause, errWorkflowDeleting)
+		if !deleting || time.Now().Add(workflowDeletePoll).After(deadline) {
 			slog.InfoContext(
-				ctx, "workflow deletion waits for the cluster", "workspace", a.workspaceID, "workflow", row.Name,
-				"err", apiErr.Cause,
+				ctx, "workflow deletion waits for the cluster", "workspace", a.workspaceID, "workflow", row.Name, "err", apiErr.Cause,
 			)
 			return false, nil
 		}

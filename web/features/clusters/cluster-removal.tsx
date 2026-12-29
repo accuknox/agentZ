@@ -11,23 +11,18 @@ import { cn } from "@/lib/utils"
 import type { Cluster, ClusterDependencies } from "@/lib/gateway/client"
 import { DisconnectCluster } from "./cluster-enrollment"
 
-const dependencyLabels: Record<keyof ClusterDependencies, [one: string, many: string]> = {
-  workspaces: ["workspace", "workspaces"],
-  deleting_workspaces: ["workspace still being deleted", "workspaces still being deleted"],
-  agents: ["agent", "agents"],
-  pending_credentials: [
+// In the order a person resolves them.
+const dependencyLabels: [keyof ClusterDependencies, one: string, many: string][] = [
+  ["workspaces", "workspace", "workspaces"],
+  ["deleting_workspaces", "workspace still being deleted", "workspaces still being deleted"],
+  ["agents", "agent", "agents"],
+  [
+    "pending_credentials",
     "credential waiting for the cluster",
     "credentials waiting for the cluster",
   ],
-  pending_changes: ["change waiting for the cluster", "changes waiting for the cluster"],
-}
-
-/** Lists what still depends on the cluster, in the order a person resolves it. */
-function clusterDependencies(dependencies: ClusterDependencies) {
-  return (Object.keys(dependencyLabels) as (keyof ClusterDependencies)[])
-    .filter((key) => dependencies[key] > 0)
-    .map((key) => `${dependencies[key]} ${dependencyLabels[key][dependencies[key] === 1 ? 0 : 1]}`)
-}
+  ["pending_changes", "change waiting for the cluster", "changes waiting for the cluster"],
+]
 
 /** Deletes a cluster, or gives up on one whose cleanup cannot be confirmed. */
 export function ClusterRemoval({ cluster, orgSlug }: { cluster: Cluster; orgSlug: string }) {
@@ -41,7 +36,10 @@ export function ClusterRemoval({ cluster, orgSlug }: { cluster: Cluster; orgSlug
   ) : null
   const pending = removal?.state === "pending"
   const inUse = (cluster.dependencies?.workspaces ?? 0) > 0
-  const remaining = cluster.dependencies ? clusterDependencies(cluster.dependencies) : []
+  const remaining = dependencyLabels.flatMap(([key, one, many]) => {
+    const count = cluster.dependencies?.[key] ?? 0
+    return count > 0 ? [`${count} ${count === 1 ? one : many}`] : []
+  })
   let effect = "Deleting this registration cancels any unused invitation."
   if (joined) {
     effect = "Deleting removes the organization’s resources. The worker stays installed."

@@ -216,6 +216,6 @@ export async function retryWorkspaceAction(orgSlug: string, workspaceId: string)
 
 export async function clusterInheritanceAction(orgSlug: string, clusterId: string) {
   const parsed = zClusterIdPath.safeParse(clusterId)
-  if (!parsed.success) return { error: "Choose a registered cluster." }
+  if (!parsed.success) return { kind: "error" as const, error: "Choose a registered cluster." }
   return getClusterInheritance(orgSlug, parsed.data)
 }

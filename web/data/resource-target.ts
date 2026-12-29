@@ -13,7 +13,7 @@ const { installations, lastAccessibleContexts: contexts } = schema
 
 export type ResourceCluster = { id: string; name: string; readOnly?: boolean }
 
-export type ResourceTarget = {
+type ResourceTarget = {
   clusters: ResourceCluster[]
   cluster?: ResourceCluster
   /** Features the chosen cluster's version of AgentZ cannot serve. */
@@ -66,7 +66,9 @@ export async function resolveResourceTarget(
   const cluster = clusters.find(({ id }) => id === requested)
   if (!cluster && requested !== hostedTarget) return
   const installationId = cluster?.id ?? null
-  if (!cluster?.readOnly && installationId !== (remembered?.id ?? null) && !(await isPrefetch())) {
+  const request = await headers()
+  const prefetch = request.has("next-router-prefetch") || request.get("purpose") === "prefetch"
+  if (!cluster?.readOnly && installationId !== (remembered?.id ?? null) && !prefetch) {
     after(() =>
       db
         .insert(contexts)
@@ -84,9 +86,4 @@ export async function resolveResourceTarget(
     )
   }
   return describe(cluster)
-}
-
-async function isPrefetch() {
-  const request = await headers()
-  return request.has("next-router-prefetch") || request.get("purpose") === "prefetch"
 }

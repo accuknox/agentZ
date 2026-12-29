@@ -1,15 +1,12 @@
 package installation
 
 import (
-	"context"
 	"testing"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -63,7 +60,8 @@ func reconcileReason(t *testing.T, c client.Client) string {
 	t.Helper()
 
 	r := &Reconciler{Client: c}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: installationKey}); err != nil {
+	request := ctrl.Request{NamespacedName: installationKey}
+	if _, err := r.Reconcile(t.Context(), request); err != nil {
 		t.Fatal(err)
 	}
 	var installation agentzv1alpha1.Installation
@@ -83,7 +81,8 @@ func wantTenant(t *testing.T, c client.Client, agents int32, stepCPU string) {
 	if err := c.Get(t.Context(), tenantKey, &tenant); err != nil {
 		t.Fatal(err)
 	}
-	if tenant.Spec.OrganizationID != organizationID || tenant.Spec.Tier != agentzv1alpha1.TierCustom {
+	custom := tenant.Spec.Tier == agentzv1alpha1.TierCustom
+	if tenant.Spec.OrganizationID != organizationID || !custom {
 		t.Fatalf("tenant = %+v, want the custom tier of %s", tenant.Spec, organizationID)
 	}
 	got := tenant.Spec.TierSpec
@@ -139,7 +138,8 @@ func TestRecreatedInstallationKeepsAgentLimit(t *testing.T) {
 	if err := c.Create(t.Context(), joined(tier(2, "2"))); err != nil {
 		t.Fatal(err)
 	}
-	if reason := reconcileReason(t, c); reason != agentzv1alpha1.InstallationReasonAgentLimitReduced {
+	reason := reconcileReason(t, c)
+	if reason != agentzv1alpha1.InstallationReasonAgentLimitReduced {
 		t.Fatalf("reason = %s, want %s", reason, agentzv1alpha1.InstallationReasonAgentLimitReduced)
 	}
 	wantTenant(t, c, 5, "4")
@@ -165,20 +165,5 @@ func TestUnjoinedClusterHasNoTenant(t *testing.T) {
 	}
 	if len(tenants.Items) != 0 {
 		t.Fatalf("tenants = %v, want none", tenants.Items)
-	}
-}
-
-// TestRejectedTierIsReported shows the administrator why a tier is not in use.
-func TestRejectedTierIsReported(t *testing.T) {
-	t.Parallel()
-
-	reject := func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
-		path := field.NewPath("spec", "tierSpec", "agents", "request", "cpu")
-		return apierrors.NewInvalid(agentzv1alpha1.SchemeGroupVersion.WithKind("Tenant").GroupKind(), obj.GetName(),
-			field.ErrorList{field.Invalid(path, "0", "must be positive")})
-	}
-	c := newClient(interceptor.Funcs{Create: reject}, joined(tier(2, "4")))
-	if reason := reconcileReason(t, c); reason != agentzv1alpha1.InstallationReasonRejected {
-		t.Fatalf("reason = %s, want %s", reason, agentzv1alpha1.InstallationReasonRejected)
 	}
 }

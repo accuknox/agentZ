@@ -10,9 +10,9 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,12 +50,8 @@ func HostedInference(target configuration.Target, namespace string, owner metav1
 	}
 }
 
-func (s *inferenceServer) object(ctx context.Context, scope *pb.ConfigurationScope, kind pb.InferenceKind, name string) (client.Object, error) {
-	meta, err := s.scope(ctx, scope)
-	if err != nil {
-		return nil, err
-	}
-	meta.Name = name
+// inferenceObject returns an object of kind in scope.
+func inferenceObject(scope *pb.ConfigurationScope, kind pb.InferenceKind, meta metav1.ObjectMeta) (client.Object, error) {
 	switch kind {
 	case providerKind:
 		return &api.InferenceProvider{ObjectMeta: meta}, nil
@@ -102,70 +98,49 @@ func inferenceRecord(obj client.Object) (*pb.InferenceRecord, error) {
 	return item, err
 }
 
+// List serves live providers or pools with what uses each of them.
 func (s *inferenceServer) List(ctx context.Context, q *pb.InferenceQuery) (*pb.InferencePage, error) {
-	return s.listPage(ctx, q, 16)
-}
-
-func (s *inferenceServer) listPage(ctx context.Context, q *pb.InferenceQuery, limit int64) (*pb.InferencePage, error) {
-	obj, err := s.object(ctx, q.GetScope(), q.GetKind(), q.GetName())
+	if _, err := inferenceObject(q.GetScope(), q.GetKind(), metav1.ObjectMeta{}); err != nil {
+		return nil, err
+	}
+	meta, err := s.scope(ctx, q.GetScope())
 	if err != nil {
 		return nil, err
 	}
-	ns := client.InNamespace(obj.GetNamespace())
-	var objects []client.Object
-	page := &pb.InferencePage{}
-	opts := []client.ListOption{ns, client.Limit(limit), client.Continue(q.PageToken)}
-	switch {
-	case q.Name != "":
-		if err = s.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
-			return nil, inferenceError(err)
+	return fitPage(s.hosted != nil, func(limit client.Limit) (*pb.InferencePage, int, error) {
+		obj, _ := inferenceObject(q.Scope, q.Kind, metav1.ObjectMeta{})
+		var list client.ObjectList = &api.InferenceProviderList{}
+		if q.Kind == poolKind {
+			list = &api.InferencePoolList{}
 		}
-		objects = append(objects, obj)
-	case q.Kind == providerKind:
-		var list api.InferenceProviderList
-		if err = s.Reader.List(ctx, &list, opts...); err != nil {
-			return nil, err
-		}
-		for i := range list.Items {
-			objects = append(objects, &list.Items[i])
-		}
-		page.NextPageToken = list.Continue
-	default:
-		var list api.InferencePoolList
-		if err = s.Reader.List(ctx, &list, opts...); err != nil {
-			return nil, err
-		}
-		for i := range list.Items {
-			objects = append(objects, &list.Items[i])
-		}
-		page.NextPageToken = list.Continue
-	}
-	if len(objects) == 0 {
-		return page, nil
-	}
-	usage, err := s.usage(ctx, q.Scope, q.Kind, obj.GetNamespace())
-	if err != nil {
-		return nil, err
-	}
-	for _, v := range objects {
-		if !configuration.Live(v) {
-			continue
-		}
-		item, err := inferenceRecord(v)
+		err := s.listNamed(ctx, list, obj, meta.Namespace, q.Name, q.PageToken, limit)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		refs := usage[item.Name]
-		item.Pools, item.Sandboxes = refs.pools, refs.sandboxes
-		page.Items = append(page.Items, item)
-	}
-	if s.hosted == nil && proto.Size(page) > 250<<10 {
-		if q.Name != "" || limit == 1 {
-			return nil, status.Error(codes.ResourceExhausted, "Inference record exceeds the connection limit")
+		items, err := apimeta.ExtractList(list)
+		if err != nil || len(items) == 0 {
+			return &pb.InferencePage{NextPageToken: list.GetContinue()}, 0, err
 		}
-		return s.listPage(ctx, q, limit/2)
-	}
-	return page, nil
+		usage, err := s.usage(ctx, q.Scope, q.Kind, meta.Namespace)
+		if err != nil {
+			return nil, 0, err
+		}
+		page := &pb.InferencePage{NextPageToken: list.GetContinue()}
+		for _, item := range items {
+			obj := item.(client.Object)
+			if !configuration.Live(obj) {
+				continue
+			}
+			record, err := inferenceRecord(obj)
+			if err != nil {
+				return nil, 0, err
+			}
+			refs := usage[record.Name]
+			record.Pools, record.Sandboxes = refs.pools, refs.sandboxes
+			page.Items = append(page.Items, record)
+		}
+		return page, len(items), nil
+	})
 }
 
 type inferenceUsage struct {
@@ -243,20 +218,7 @@ func providerUsages(scope api.ResourceScope, pools []api.InferencePool, sandboxe
 	return usages
 }
 
-func inferenceError(err error) error {
-	switch {
-	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
-		return status.Error(
-			codes.InvalidArgument,
-			"The inference configuration was not admitted. Check the endpoint and referenced models.",
-		)
-	case apierrors.IsNotFound(err):
-		return status.Error(codes.NotFound, "Inference resource not found")
-	case apierrors.IsConflict(err):
-		return status.Error(codes.Aborted, "The inference configuration changed")
-	}
-	return err
-}
+const inferenceRefused = "The inference configuration was not admitted. Check the endpoint and referenced models."
 
 func inferenceIssues(issues []inference.Issue) error {
 	if len(issues) == 0 {
@@ -265,115 +227,139 @@ func inferenceIssues(issues []inference.Issue) error {
 	return status.Error(codes.InvalidArgument, issues[0].Field+": "+issues[0].Message)
 }
 
+// apply sets the configuration that w submits. Only an edit of a live object
+// takes a credential or records an update.
 func (s *inferenceServer) apply(ctx context.Context, obj client.Object, w *pb.InferenceWrite, stage bool) error {
-	actor := w.Change.Scope.ActorId
+	var err error
 	switch v := obj.(type) {
 	case *api.InferenceProvider:
-		var spec api.InferenceProviderSpec
-		if json.Unmarshal(w.SpecJson, &spec) != nil || spec.CredentialRevision != "" {
-			return status.Error(codes.InvalidArgument, "Invalid public provider settings")
-		}
-		if stage {
-			spec.CreatedByUserID = actor
-		} else {
-			spec.CreatedByUserID = v.Spec.CreatedByUserID
-		}
-		spec.LastModifiedByUserID = actor
-		if err := inferenceIssues(inference.ValidateProviderOnTarget(spec, s.destinations)); err != nil {
-			return err
-		}
-		if spec.Kind.IsSubscription() && s.authorizations == nil {
-			return status.Error(codes.FailedPrecondition, "Subscription authorization is unavailable on this cluster")
-		}
-		if !stage {
-			old := v.Spec
-			if old.Kind != spec.Kind || old.CatalogProvider != spec.CatalogProvider {
-				return status.Error(codes.InvalidArgument, "Provider kind and catalog are immutable")
-			}
-			if w.AuthorizationId != "" && spec.Kind.IsSubscription() {
-				if err := s.authorizations.claimSubscription(ctx, v, w); err != nil {
-					return err
-				}
-			}
-			spec.CredentialRevision = v.Spec.CredentialRevision
-			cfg := inference.Compatible(spec)
-			if cfg != nil && cfg.AuthMode == api.CompatibleProviderAuthModeNone {
-				spec.CredentialRevision = ""
-			}
-			v.Spec = spec
-			if s.prepare != nil {
-				if err := s.prepare(ctx, v); err != nil {
-					return err
-				}
-			}
-			// A delete can arrive before the controller sees the first active revision.
-			controllerutil.AddFinalizer(v, api.InferenceProviderFinalizer)
-			rotation := old.CredentialRevision != v.Spec.CredentialRevision
-			if !rotation && (old.Azure != nil && old.Azure.AuthMode != spec.Azure.AuthMode || old.Bedrock != nil && old.Bedrock.AuthMode != spec.Bedrock.AuthMode) {
-				return status.Error(codes.InvalidArgument, "Changing authentication mode requires a complete credential")
-			}
-			if (cfg == nil || cfg.AuthMode != api.CompatibleProviderAuthModeNone) && v.Spec.CredentialRevision == "" {
-				return status.Error(codes.InvalidArgument, "A credential is required for this provider")
-			}
-			if rotation && old.CredentialRevision != "" {
-				v.Annotations[inference.SupersededCredentialsAnnotation] += " " + old.CredentialRevision
-			}
-		} else {
-			v.Spec = spec
-		}
+		err = s.applyProvider(ctx, v, w, stage)
 	case *api.InferencePool:
-		var spec api.InferencePoolSpec
-		if json.Unmarshal(w.SpecJson, &spec) != nil {
-			return status.Error(codes.InvalidArgument, "Invalid pool configuration")
-		}
-		spec.CreatorUserID = v.Spec.CreatorUserID
-		if stage {
-			spec.CreatorUserID = actor
-		}
-		v.Spec = spec
-		if !stage {
-			controllerutil.AddFinalizer(v, api.InferencePoolFinalizer)
-		}
-		_, issues, err := inference.ResolvePool(ctx, s.Reader, v)
-		if err != nil {
-			return err
-		}
-		if err := inferenceIssues(issues); err != nil {
+		err = s.applyPool(ctx, v, w, stage)
+	}
+	if err != nil || stage {
+		return err
+	}
+	delete(obj.GetAnnotations(), inference.DiscoveryRequest)
+	obj.GetAnnotations()[InferenceUpdatedAt] = time.Now().UTC().Format(time.RFC3339Nano)
+	return nil
+}
+
+func (s *inferenceServer) applyProvider(ctx context.Context, provider *api.InferenceProvider, w *pb.InferenceWrite, stage bool) error {
+	actor := w.Change.Scope.ActorId
+	var spec api.InferenceProviderSpec
+	if json.Unmarshal(w.SpecJson, &spec) != nil || spec.CredentialRevision != "" {
+		return status.Error(codes.InvalidArgument, "Invalid public provider settings")
+	}
+	spec.CreatedByUserID = provider.Spec.CreatedByUserID
+	if stage {
+		spec.CreatedByUserID = actor
+	}
+	spec.LastModifiedByUserID = actor
+	issues := inference.ValidateProviderOnTarget(spec, s.destinations)
+	if err := inferenceIssues(issues); err != nil {
+		return err
+	}
+	if spec.Kind.IsSubscription() && s.authorizations == nil {
+		return status.Error(codes.FailedPrecondition, "Subscription authorization is unavailable on this cluster")
+	}
+	old := provider.Spec
+	if stage {
+		provider.Spec = spec
+		return nil
+	}
+	if old.Kind != spec.Kind || old.CatalogProvider != spec.CatalogProvider {
+		return status.Error(codes.InvalidArgument, "Provider kind and catalog are immutable")
+	}
+	if w.AuthorizationId != "" && spec.Kind.IsSubscription() {
+		if err := s.authorizations.claimSubscription(ctx, provider, w); err != nil {
 			return err
 		}
 	}
-	if !stage {
-		delete(obj.GetAnnotations(), inference.DiscoveryRequest)
-		obj.GetAnnotations()[InferenceUpdatedAt] = time.Now().UTC().Format(time.RFC3339Nano)
+	spec.CredentialRevision = provider.Spec.CredentialRevision
+	compatible := inference.Compatible(spec)
+	keyless := compatible != nil && compatible.AuthMode == api.CompatibleProviderAuthModeNone
+	if keyless {
+		spec.CredentialRevision = ""
+	}
+	provider.Spec = spec
+	if s.prepare != nil {
+		if err := s.prepare(ctx, provider); err != nil {
+			return err
+		}
+	}
+	// A delete can arrive before the controller sees the first active revision.
+	controllerutil.AddFinalizer(provider, api.InferenceProviderFinalizer)
+	rotation := old.CredentialRevision != provider.Spec.CredentialRevision
+	if !rotation {
+		azure := old.Azure != nil && old.Azure.AuthMode != spec.Azure.AuthMode
+		bedrock := old.Bedrock != nil && old.Bedrock.AuthMode != spec.Bedrock.AuthMode
+		if azure || bedrock {
+			return status.Error(codes.InvalidArgument, "Changing authentication mode requires a complete credential")
+		}
+	}
+	if !keyless && provider.Spec.CredentialRevision == "" {
+		return status.Error(codes.InvalidArgument, "A credential is required for this provider")
+	}
+	if rotation && old.CredentialRevision != "" {
+		custody.Supersede(provider, old.CredentialRevision)
 	}
 	return nil
 }
 
+func (s *inferenceServer) applyPool(ctx context.Context, pool *api.InferencePool, w *pb.InferenceWrite, stage bool) error {
+	var spec api.InferencePoolSpec
+	if json.Unmarshal(w.SpecJson, &spec) != nil {
+		return status.Error(codes.InvalidArgument, "Invalid pool configuration")
+	}
+	spec.CreatorUserID = pool.Spec.CreatorUserID
+	if stage {
+		spec.CreatorUserID = w.Change.Scope.ActorId
+	}
+	pool.Spec = spec
+	if !stage {
+		controllerutil.AddFinalizer(pool, api.InferencePoolFinalizer)
+	}
+	_, issues, err := inference.ResolvePool(ctx, s.Reader, pool)
+	if err != nil {
+		return err
+	}
+	return inferenceIssues(issues)
+}
+
+// Stage persists an inert provider or pool.
 func (s *inferenceServer) Stage(ctx context.Context, w *pb.InferenceWrite) (*pb.InferenceRecord, error) {
 	c := w.GetChange()
-	obj, err := s.object(ctx, c.GetScope(), w.GetKind(), c.GetName())
+	meta, err := s.scope(ctx, c.GetScope())
 	if err != nil {
 		return nil, err
 	}
-	if err = s.apply(ctx, obj, w, true); err != nil {
+	meta.Name = c.Name
+	obj, err := inferenceObject(c.Scope, w.GetKind(), meta)
+	if err != nil {
 		return nil, err
 	}
-	if err = configuration.Stage(ctx, s.Target, obj, c); err != nil {
-		return nil, inferenceError(err)
+	if err := s.apply(ctx, obj, w, true); err != nil {
+		return nil, err
+	}
+	if err := configuration.Stage(ctx, s.Target, obj, c); err != nil {
+		return nil, apiError(err, inferenceRefused)
 	}
 	return inferenceRecord(obj)
 }
 
+// Save activates a bound stage or conditionally edits a live resource.
 func (s *inferenceServer) Save(ctx context.Context, w *pb.InferenceWrite) (*pb.InferenceRecord, error) {
 	c := w.GetChange()
-	obj, err := s.object(ctx, c.GetScope(), w.GetKind(), c.GetName())
+	obj, err := inferenceObject(c.GetScope(), w.GetKind(), metav1.ObjectMeta{})
 	if err != nil {
 		return nil, err
 	}
-	err = configuration.Decide(ctx, s.Target, obj, c, func() error { return s.apply(ctx, obj, w, false) })
+	apply := func() error { return s.apply(ctx, obj, w, false) }
+	err = s.decide(ctx, obj, c, apply)
 	if err != nil {
 		s.discardRejected(ctx, obj, c, err)
-		return nil, inferenceError(err)
+		return nil, apiError(err, inferenceRefused)
 	}
 	return inferenceRecord(obj)
 }
@@ -388,14 +374,20 @@ func (s *inferenceServer) discardRejected(ctx context.Context, obj client.Object
 	}
 	// The rejected edit may still be in obj, so read what the cluster uses.
 	var current api.InferenceProvider
-	if s.Get(ctx, client.ObjectKeyFromObject(provider), &current) != nil || string(current.UID) != c.Uid || current.Annotations[configuration.ResourceID] != c.ResourceId {
+	if s.Get(ctx, client.ObjectKeyFromObject(provider), &current) != nil {
+		return
+	}
+	replaced := string(current.UID) != c.Uid || current.Annotations[configuration.ResourceID] != c.ResourceId
+	if replaced {
 		return
 	}
 	if current.Spec.Kind.IsSubscription() {
 		s.authorizations.discardSubscription(ctx, &current, c.OperationId)
 		return
 	}
-	if s.hosted == nil || s.authorizations == nil || s.authorizations.OpenBao == nil || current.Spec.CredentialRevision == c.OperationId {
+	// A customer cluster keeps its credentials in custody, which discards them.
+	local := s.hosted != nil && s.authorizations != nil && s.authorizations.OpenBao != nil
+	if !local || current.Spec.CredentialRevision == c.OperationId {
 		return
 	}
 	id, parseErr := uuid.Parse(c.OperationId)
@@ -408,35 +400,37 @@ func (s *inferenceServer) discardRejected(ctx context.Context, obj client.Object
 	}
 }
 
+// Resolve closes an uncertain save without submitting its contents again.
 func (s *inferenceServer) Resolve(ctx context.Context, r *pb.InferenceChange) (*pb.InferenceRecord, error) {
 	c := r.GetChange()
-	obj, err := s.object(ctx, c.GetScope(), r.GetKind(), c.GetName())
+	obj, err := inferenceObject(c.GetScope(), r.GetKind(), metav1.ObjectMeta{})
 	if err != nil {
+		return nil, err
+	}
+	if err := s.locate(ctx, obj, c); err != nil {
 		return nil, err
 	}
 	err = configuration.Decide(ctx, s.Target, obj, c, nil)
 	s.discardRejected(ctx, obj, c, err)
 	if status.Code(err) == codes.Aborted {
-		if discardErr := configuration.DiscardStage(ctx, s.Target, obj, c); discardErr != nil {
-			return nil, discardErr
+		if err := configuration.DiscardStage(ctx, s.Target, obj, c); err != nil {
+			return nil, err
 		}
 	}
 	if err != nil {
-		return nil, inferenceError(err)
+		return nil, apiError(err, inferenceRefused)
 	}
 	return inferenceRecord(obj)
 }
 
+// Delete confirms removal of a resource that no pool or sandbox uses.
 func (s *inferenceServer) Delete(ctx context.Context, r *pb.InferenceChange) (*pb.InferenceDeletion, error) {
 	c := r.GetChange()
-	obj, err := s.object(ctx, c.GetScope(), r.GetKind(), c.GetName())
+	obj, err := inferenceObject(c.GetScope(), r.GetKind(), metav1.ObjectMeta{})
 	if err != nil {
 		return nil, err
 	}
-	unused := func() error {
-		if configuration.Staged(obj) {
-			return errConfigurationChanged
-		}
+	complete, err := s.removeResource(ctx, obj, c, func() error {
 		refs, err := s.usage(ctx, c.Scope, r.Kind, obj.GetNamespace())
 		if err != nil {
 			return err
@@ -445,23 +439,24 @@ func (s *inferenceServer) Delete(ctx context.Context, r *pb.InferenceChange) (*p
 			return status.Error(codes.FailedPrecondition, "Remove references from pools and sandboxes before deleting this resource.")
 		}
 		return nil
-	}
-	complete, err := s.removeResource(ctx, obj, c, unused, inferenceError)
+	})
 	return &pb.InferenceDeletion{Complete: complete}, err
 }
 
+// Discover asks the controller for a provider's models. It joins a request
+// that another call started less than 10 seconds ago.
 func (s *inferenceServer) Discover(ctx context.Context, r *pb.DiscoverModelsRequest) (*pb.DiscoveredModels, error) {
-	obj, err := s.object(ctx, r.GetScope(), providerKind, r.GetName())
+	meta, err := s.scope(ctx, r.GetScope())
 	if err != nil {
 		return nil, err
 	}
-	p := obj.(*api.InferenceProvider)
-	key := client.ObjectKeyFromObject(p)
+	key := client.ObjectKey{Namespace: meta.Namespace, Name: r.GetName()}
+	p := &api.InferenceProvider{}
 	id := uuid.NewString()
 	var result *api.InferenceDiscovery
 	err = wait.PollUntilContextTimeout(ctx, 300*time.Millisecond, 12*time.Second, true, func(ctx context.Context) (bool, error) {
 		if err := s.Get(ctx, key, p); err != nil {
-			return false, inferenceError(err)
+			return false, apiError(err, inferenceRefused)
 		}
 		if configuration.Revision(p) != r.Revision || !configuration.Live(p) {
 			return false, status.Error(codes.Aborted, "The provider changed")
@@ -470,29 +465,31 @@ func (s *inferenceServer) Discover(ctx context.Context, r *pb.DiscoverModelsRequ
 			return false, status.Error(codes.InvalidArgument, "This provider does not support model discovery")
 		}
 		current := p.Annotations[inference.DiscoveryRequest]
-		if current == id && p.Status.Discovery != nil && p.Status.Discovery.Request == id && p.Status.Discovery.Generation == p.Generation {
-			result = p.Status.Discovery
+		found := p.Status.Discovery
+		answered := found != nil && found.Request == current
+		if current == id && answered && found.Generation == p.Generation {
+			result = found
 			return true, nil
 		}
-		if current != "" && (p.Status.Discovery == nil || current != p.Status.Discovery.Request) && current != id {
-			if started, e := uuid.Parse(current); e == nil && started.Version() == 7 {
-				sec, _ := started.Time().UnixTime()
-				if time.Since(time.Unix(sec, 0)) < 10*time.Second {
-					id = current
-					return false, nil
-				}
+		started, parseErr := uuid.Parse(current)
+		if current != id && !answered && parseErr == nil && started.Version() == 7 {
+			sec, _ := started.Time().UnixTime()
+			if time.Since(time.Unix(sec, 0)) < 10*time.Second {
+				id = current
+				return false, nil
 			}
 		}
-		if current != id {
-			next, err := uuid.NewV7()
-			if err != nil {
-				return false, err
-			}
-			id = next.String()
-			p.Annotations[inference.DiscoveryRequest] = id
-			if err = s.Update(ctx, p); err != nil && !apierrors.IsConflict(err) {
-				return false, err
-			}
+		if current == id {
+			return false, nil
+		}
+		next, err := uuid.NewV7()
+		if err != nil {
+			return false, err
+		}
+		id = next.String()
+		p.Annotations[inference.DiscoveryRequest] = id
+		if err := s.Update(ctx, p); err != nil && !apierrors.IsConflict(err) {
+			return false, err
 		}
 		return false, nil
 	})

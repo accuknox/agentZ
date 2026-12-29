@@ -176,11 +176,12 @@ func clusterConnection(row gatewaydb.GatewayListClustersRow) gatewayapi.ClusterC
 		reported, err = link.UnmarshalStatus(row.Status)
 		if err != nil {
 			slog.Error("read stored cluster status", slog.String("installation", row.ID.String()), slog.Any("err", err))
-		} else {
-			view.Readiness = clusterReadiness(reported)
-			if notice := reported.GetUpdateNotice(); notice != "" {
-				view.UpdateNotice = &notice
-			}
+		}
+	}
+	if reported != nil {
+		view.Readiness = clusterReadiness(reported)
+		if notice := reported.GetUpdateNotice(); notice != "" {
+			view.UpdateNotice = &notice
 		}
 	}
 	contracts := runtimepb.Contracts()

@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/riverqueue/river"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -86,11 +87,7 @@ func (s *Service) ListDashboards(w http.ResponseWriter, r *http.Request, params 
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	name := ""
-	if params.AgentName != nil {
-		name = *params.AgentName
-	}
-	capabilities, err := s.agentCapabilityProjections(r.Context(), access, name)
+	capabilities, err := s.agentCapabilityProjections(r.Context(), access, ptr.Deref(params.AgentName, ""))
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -200,7 +197,8 @@ func (s *Service) dashboardDelivery(ctx context.Context, auth requestAuth, agent
 		if apiErr != nil {
 			return apiErr
 		}
-		if auth.installationID != access.installationID || auth.workspaceUID != access.owner.UID || auth.tenantNamespace != access.namespace {
+		placement := auth.installationID == access.installationID && auth.workspaceUID == access.owner.UID
+		if !placement || auth.tenantNamespace != access.namespace {
 			return resourceForbidden(errBadRequest)
 		}
 	}
@@ -238,7 +236,8 @@ func staleDashboard() *apiutil.APIError {
 }
 
 func (s *Service) saveDashboard(w http.ResponseWriter, r *http.Request, agentName, name string, revision uuid.UUID, key string) {
-	auth, quota, apiErr := dashboardRequestState(r.Context())
+	ctx := r.Context()
+	auth, quota, apiErr := dashboardRequestState(ctx)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -259,14 +258,14 @@ func (s *Service) saveDashboard(w http.ResponseWriter, r *http.Request, agentNam
 		return
 	}
 
-	tx, err := s.db.pool.Begin(r.Context())
+	tx, err := s.db.pool.Begin(ctx)
 	if err != nil {
 		apiutil.WriteError(w, r, mapDashboardStoreError("create dashboard", err))
 		return
 	}
-	defer tx.Rollback(r.Context())
+	defer tx.Rollback(ctx)
 	queries := dashboarddb.New(tx)
-	_, err = queries.DashboardLockAgent(r.Context(), dashboarddb.DashboardLockAgentParams{
+	_, err = queries.DashboardLockAgent(ctx, dashboarddb.DashboardLockAgentParams{
 		TenantNamespace: auth.tenantNamespace,
 		AgentName:       agentName,
 	})
@@ -275,7 +274,6 @@ func (s *Service) saveDashboard(w http.ResponseWriter, r *http.Request, agentNam
 		return
 	}
 
-	ctx := r.Context()
 	if apiErr := checkDashboardWrite(ctx, tx, agentName); apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -315,7 +313,8 @@ func (s *Service) saveDashboard(w http.ResponseWriter, r *http.Request, agentNam
 		return
 	}
 	var previous dashboarddb.Dashboard
-	if name != "" {
+	switch {
+	case name != "":
 		previous, err = queries.DashboardBeginEdit(ctx, dashboarddb.DashboardBeginEditParams{
 			TenantNamespace: auth.tenantNamespace,
 			WorkspaceID:     auth.workspaceID,
@@ -331,8 +330,8 @@ func (s *Service) saveDashboard(w http.ResponseWriter, r *http.Request, agentNam
 			apiutil.WriteError(w, r, mapDashboardStoreError("edit dashboard", err))
 			return
 		}
-	} else {
-		count, err := queries.DashboardCountForAgent(r.Context(), dashboarddb.DashboardCountForAgentParams{
+	default:
+		count, err := queries.DashboardCountForAgent(ctx, dashboarddb.DashboardCountForAgentParams{
 			TenantNamespace: auth.tenantNamespace,
 			WorkspaceID:     auth.workspaceID,
 			AgentName:       agentName,
@@ -348,7 +347,7 @@ func (s *Service) saveDashboard(w http.ResponseWriter, r *http.Request, agentNam
 			return
 		}
 	}
-	created, err := queries.DashboardCreate(r.Context(), dashboarddb.DashboardCreateParams{
+	created, err := queries.DashboardCreate(ctx, dashboarddb.DashboardCreateParams{
 		TenantNamespace:   auth.tenantNamespace,
 		OrganizationID:    auth.organizationID,
 		WorkspaceID:       auth.workspaceID,
@@ -399,7 +398,7 @@ func (s *Service) saveDashboard(w http.ResponseWriter, r *http.Request, agentNam
 			return
 		}
 	}
-	err = queries.DashboardCreateWidgets(r.Context(), dashboarddb.DashboardCreateWidgetsParams{
+	err = queries.DashboardCreateWidgets(ctx, dashboarddb.DashboardCreateWidgetsParams{
 		DashboardID:     created.ID,
 		TenantNamespace: auth.tenantNamespace,
 		Widgets:         rawWidgets,
@@ -419,7 +418,7 @@ func (s *Service) saveDashboard(w http.ResponseWriter, r *http.Request, agentNam
 		apiutil.WriteError(w, r, mapDashboardStoreError("save dashboard receipt", err))
 		return
 	}
-	err = tx.Commit(r.Context())
+	err = tx.Commit(ctx)
 	if err != nil {
 		apiutil.WriteError(w, r, mapDashboardStoreError("commit dashboard", err))
 		return
@@ -823,7 +822,8 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 		apiutil.WriteError(w, r, mapDashboardStoreError("commit dashboard publish", err))
 		return
 	}
-	if apiErr := s.dashboardDelivery(r.Context(), auth, agentName, dashboardName, widget.DashboardID); apiErr != nil {
+	apiErr = s.dashboardDelivery(r.Context(), auth, agentName, dashboardName, widget.DashboardID)
+	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
@@ -1028,7 +1028,8 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 		return
 	}
 	response := gatewayapi.QueryDashboardResponse{From: req.From, To: req.To, Widgets: results}
-	if apiErr := s.dashboardDelivery(r.Context(), auth, agentName, dashboardName, stored.ID); apiErr != nil {
+	apiErr = s.dashboardDelivery(r.Context(), auth, agentName, dashboardName, stored.ID)
+	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
@@ -1237,7 +1238,8 @@ func (s *Service) ListDashboardTableRows(w http.ResponseWriter, r *http.Request,
 		Rows:          result,
 		NextPageToken: next,
 	}
-	if apiErr := s.dashboardDelivery(r.Context(), auth, agentName, dashboardName, widget.DashboardID); apiErr != nil {
+	apiErr = s.dashboardDelivery(r.Context(), auth, agentName, dashboardName, widget.DashboardID)
+	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}

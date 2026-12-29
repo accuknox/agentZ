@@ -686,7 +686,8 @@ func TestEvaluationWaitsForSteps(t *testing.T) {
 				return
 			}
 			var wf wfv1.Workflow
-			if err := g.k8s.Get(t.Context(), client.ObjectKey{Namespace: testWorkspaceNS, Name: batch}, &wf); err != nil {
+			err = g.k8s.Get(t.Context(), client.ObjectKey{Namespace: testWorkspaceNS, Name: batch}, &wf)
+			if err != nil {
 				t.Fatal(err)
 			}
 			for _, step := range []string{"b", "c"} {

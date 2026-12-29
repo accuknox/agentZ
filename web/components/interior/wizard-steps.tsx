@@ -41,6 +41,16 @@ export function WizardPanel({
   )
 }
 
+const tones = {
+  failed: { icon: "text-warning-foreground", badge: "bg-warning/10" },
+  selected: {
+    icon: "text-primary",
+    badge: "bg-primary text-primary-foreground ring-4 ring-primary/10",
+  },
+  done: { icon: "text-primary", badge: "bg-primary/10" },
+  todo: { icon: "text-muted-foreground", badge: "bg-muted" },
+}
+
 export function WizardStepNav<TStep extends WizardStep>({
   canVisitStepAction,
   currentIndex,
@@ -72,18 +82,15 @@ export function WizardStepNav<TStep extends WizardStep>({
           const { title, icon: Icon, done } = step
           const selected = index === currentIndex
           const failed = selected && issue
+          let tone = tones.todo
+          if (done) tone = tones.done
+          if (selected) tone = tones.selected
+          if (failed) tone = tones.failed
           const content = (
             <>
               <span
                 aria-hidden
-                className={cn(
-                  "relative grid size-(--step) place-items-center",
-                  failed
-                    ? "text-warning-foreground"
-                    : selected || done
-                      ? "text-primary"
-                      : "text-muted-foreground"
-                )}
+                className={cn("relative grid size-(--step) place-items-center", tone.icon)}
               >
                 {selected && waiting ? (
                   <span
@@ -97,13 +104,7 @@ export function WizardStepNav<TStep extends WizardStep>({
                   <span
                     className={cn(
                       "grid size-8 place-items-center rounded-full @xl:size-10",
-                      failed
-                        ? "bg-warning/10"
-                        : selected
-                          ? "bg-primary text-primary-foreground ring-4 ring-primary/10"
-                          : done
-                            ? "bg-primary/10"
-                            : "bg-muted"
+                      tone.badge
                     )}
                   >
                     <Icon className="size-4 @xl:size-5" />

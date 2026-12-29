@@ -428,13 +428,14 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 	// Pausing execution keeps the delivery binding and deletion consequence.
 	if auth.workspaceType != agentzv1alpha1.WorkspaceTypeCoding {
 		schedules := &agentzv1alpha1.WorkflowScheduleList{}
-		if access.installationID == "" {
+		switch access.installationID {
+		case "":
 			err := s.kube.resolver.cache.List(r.Context(), schedules, ctrlclient.InNamespace(access.namespace))
 			if err != nil {
 				apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("list thread subscriptions: %w", err)))
 				return
 			}
-		} else {
+		default:
 			rows, err := s.db.queries.GatewayListWorkflowSchedules(r.Context(), gatewaydb.GatewayListWorkflowSchedulesParams{
 				WorkspaceID: access.workspaceID,
 				AgentNames:  agentNames,
@@ -444,12 +445,11 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 				return
 			}
 			for _, row := range rows {
-				item := row.WorkflowSchedule
-				if item.Restriction == restrictionDelete {
+				if row.WorkflowSchedule.Restriction == restrictionDelete {
 					continue
 				}
 				var summary agentzv1alpha1.WorkflowSchedule
-				if err := json.Unmarshal(item.Observation, &summary); err != nil {
+				if err := json.Unmarshal(row.WorkflowSchedule.Observation, &summary); err != nil {
 					apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 					return
 				}

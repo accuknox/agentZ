@@ -250,8 +250,10 @@ func (s Stored[R]) save(ctx context.Context, kv *baoapi.KVv2, path string, recor
 		case withdrawn(err):
 			return ErrWithdrawn
 		case err == nil && latest != version:
-			token := s.Token(current)
-			if token != nil && token.AccessToken == s.Token(record).AccessToken && *s.Renewal(&current) != nil && (*s.Renewal(&current)).Attempt == "" {
+			// Only the reply to this write was lost.
+			token, renewal := s.Token(current), *s.Renewal(&current)
+			saved := token != nil && token.AccessToken == s.Token(record).AccessToken && renewal != nil && renewal.Attempt == ""
+			if saved {
 				return nil
 			}
 			return ErrWithdrawn

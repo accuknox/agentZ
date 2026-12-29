@@ -166,7 +166,7 @@ function SandboxEditorRoute({
               basePath: `${scope.basePath}/sandboxes`,
               workspaceId: scope.workspaceId,
               organizationId: scope.organizationId,
-              installationId: scope.workspaceId ? undefined : scope.cluster?.id,
+              installationId: scope.installationId,
               privateHosts: scope.cluster !== undefined,
             }}
             params={params}

@@ -356,8 +356,9 @@ func (s *service) readRaw(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", mediaType(name))
-	w.Header().Set("ETag", identity(info))
-	http.ServeContent(w, r, path.Base(name), info.ModTime(), unchangedFile{File: f, identity: identity(info)})
+	version := identity(info)
+	w.Header().Set("ETag", version)
+	http.ServeContent(w, r, path.Base(name), info.ModTime(), unchangedFile{File: f, identity: version})
 }
 
 var errFileChanged = errors.New("file changed while it was read")

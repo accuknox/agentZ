@@ -81,20 +81,12 @@ func refreshSubscription(ctx context.Context, client *http.Client, record Subscr
 	if record.Kind != agentzv1alpha1.InferenceProviderKindOpenAICodex {
 		return SubscriptionRecord{}, fmt.Errorf("provider kind %q is not subscription-backed", record.Kind)
 	}
-	token, scopes, err := oauth.Refresh(
-		ctx,
-		client,
-		oauth.AuthConfig{
-			TokenEndpoint: OpenAICodexTokenEndpoint,
-		},
-		oauth.Record{
-			ClientID:   record.ClientID,
-			AuthMethod: "none",
-			Token:      record.Token,
-			Scopes:     record.Scopes,
-			UpdatedAt:  record.UpdatedAt,
-		},
-	)
+	token, scopes, err := oauth.Refresh(ctx, client, oauth.AuthConfig{TokenEndpoint: OpenAICodexTokenEndpoint}, oauth.Record{
+		ClientID:   record.ClientID,
+		AuthMethod: "none",
+		Token:      record.Token,
+		Scopes:     record.Scopes,
+	})
 	if err != nil {
 		return SubscriptionRecord{}, fmt.Errorf("refresh openai codex token: %w", err)
 	}
@@ -170,7 +162,9 @@ func ResolveSubscription(ctx context.Context, reader client.Reader, httpClient *
 	if err := reader.Get(ctx, client.ObjectKeyFromObject(provider), &current); err != nil {
 		return SubscriptionRecord{}, true, err
 	}
-	if current.UID != provider.UID || current.Generation != provider.Generation || current.Spec.CredentialRevision != provider.Spec.CredentialRevision || !current.DeletionTimestamp.IsZero() {
+	same := current.UID == provider.UID && current.Generation == provider.Generation &&
+		current.Spec.CredentialRevision == provider.Spec.CredentialRevision
+	if !same || !current.DeletionTimestamp.IsZero() {
 		return SubscriptionRecord{}, true, oauth.ErrWithdrawn
 	}
 	return record, true, nil

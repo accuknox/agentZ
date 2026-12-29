@@ -372,7 +372,7 @@ export function OAuthSecretSheet({
     try {
       const result = await signIn({
         client: client_id && client_secret ? { client_id, client_secret } : undefined,
-        draft: JSON.stringify([agentName, getValues()]),
+        draft: [agentName, getValues()],
         expected: sealing && {
           configuration: { agent: agentName, hosts, key },
           installationId: sealing.installationId,

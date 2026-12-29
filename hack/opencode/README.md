@@ -1,28 +1,27 @@
 # Hosted OpenCode baseline
 
-Measured on Linux amd64 on 23 December 2026. The baseline uses AgentZ `336a0a30` with the OpenCode
-contract and benchmark changes, before extracting chat dispatch. Use the same commands, fixtures and
-CPU setting on each revision.
+The baseline is AgentZ `336a0a30` with the OpenCode contract changes, before chat dispatch was
+extracted.
 
 ## Contracts and authorization
 
-Run `go test ./hack/openapi ./internal/gateway -run 'Test(Gateway|OpenCode)'` from the repository
-root. Run the OpenCode generation steps in the Makefile twice and compare the merged YAML, native
-matcher and Go clients. The runtime and generator read the exact plugin release from
-`opencode/config/package.json`. The generator checks the web client and the entire upstream schema
-digest. Review the argument, response, error and capability changes before updating that digest.
-Keep the two external session references in `openapi/base.yaml` on the same release.
+Run `go test ./hack/openapi ./internal/gateway -run 'Test(Gateway|OpenCode)'` from the repo root.
+Run the OpenCode generation steps in the Makefile twice and compare the merged YAML, native matcher
+and Go clients. The runtime and generator read the exact plugin release from
+`opencode/config/package.json`. The generator checks that the web client pins the same release and
+that the upstream schema matches a reviewed digest. Review argument, response, error and capability
+changes before updating that digest. Keep the two external session references in `openapi/base.yaml`
+on the same release.
 
-The [inventory](../openapi/operations.yaml) classifies 211 management and 193 native IDs at the
-baseline. Later operations need their own entries. Classes describe execution and connectivity. They
-confer no access. AgentZ excludes native pairing and server connect. The manual route check covers
-both listeners, the inference aliases and model suffixes, preflights, MCP, step signing and Studio
-callbacks. Watch endpoints retain their owner's classification. The native event stream, PTY
-upgrades, client MCP, browser tunnel and machine link require stream handling.
+The [inventory](../openapi/operations.yaml) classifies 211 management and 193 native operations at
+the baseline. New operations need their own entries. Classes describe execution and connectivity and
+grant no access. AgentZ excludes native pairing and server connect. Watch endpoints keep their
+owner's class. The native event stream, PTY upgrades, client MCP, browser tunnel and machine link
+need stream handling.
 
-[The client tests](../../internal/gateway/opencode_routes_test.go) exercise all 42 reviewed
-operations over prefixed and dedicated Basic auth with a synthetic upstream. A successful request
-here means the gateway reached the intended native path. OpenCode still checks input, flags, origin,
+[The client tests](../../internal/gateway/opencode_routes_test.go) call all 42 reviewed operations
+over prefixed and dedicated Basic auth against a synthetic upstream. A successful request only shows
+that the gateway reached the intended native path. OpenCode still checks input, flags, origin,
 permissions and tickets.
 
 | Operations                                                                            | Current handling and constraint on remote execution                                                                                                                                                                                   |
@@ -43,46 +42,18 @@ permissions and tickets.
 | experimental.space.sync, subscribe, unsubscribe, write, reset                         | Agent use. Bind subscriptions to the event stream. Keep content local and invalidate cursors on reset.                                                                                                                                |
 | experimental.browser.tunnel, rpc.call                                                 | Agent use. The browser requires native session, ticket and target checks. Only the packaged goal read and ten browser methods are admitted. OpenCode validates their arguments. Unknown domains and methods get the native 400 error. |
 
-The existing native secret API is a **parity conflict**. A permitted Hosted call is insufficient
-authority to forward customer credentials or native tokens. These checks do not implement remote
-custody, a worker transport or authenticated browser flows.
+The native secret API is a **parity conflict**. A permitted Hosted call is not enough authority to
+forward customer credentials or native tokens. These checks do not implement remote custody, a
+worker transport or authenticated browser flows.
 
 ## Process restart
 
-Run `bun hack/opencode/restart.mjs` with the pinned OpenCode on PATH and the dependencies installed
-in `opencode/config`. The probe uses a disposable home, a loopback model and gateway, synthetic
-credentials and the plugins in this checkout.
+Run `bun hack/opencode/restart.mjs` with the pinned OpenCode on PATH and the `opencode/config`
+dependencies installed. The probe uses a disposable home, a loopback model and gateway, synthetic
+credentials and the plugins in this checkout. It uses no Kubernetes volume and no real provider.
 
-One direct queued prompt triggers two model requests around an authenticated `list_workflows` call.
-Each of two hard restarts triggers another model request before the first readiness check. AgentZ
-sends no additional prompt. Removing both token paths leaves only the local tools. The probe also
-checks that an unauthenticated plugin read returns 401 and that OpenCode returns a synthetic key
-when listing credentials stored directly in its disposable home. It uses neither a Kubernetes volume
-nor a real provider.
-
-## Gateway workload
-
-```sh
-go test -c -o /tmp/hosted.test ./internal/gateway
-/usr/bin/time -v /tmp/hosted.test -test.run='^$' \
-  -test.bench='Benchmark(ChatInputDelivery|OpenCodeEventAuth|AgentWatchFanout)$' \
-  -test.cpu=4 -test.benchmem -test.benchtime=1s -test.count=5
-```
-
-Go 1.27.4, 8 shared Xeon Gold 6148 vCPUs, 30.3 GiB RAM, GOMAXPROCS 4. Each case ran in isolation
-within the test process, five times for at least one second per sample. Concurrent builds on the
-host affected timing. The table reports the median and range of five run means. All 20 samples
-passed. The process used 15.54 s user and 0.78 s system CPU, 30.46 s elapsed and 102,592 KiB peak
-RSS.
-
-| One iteration                                                                        | Median (range)         | Median allocated bytes | Boundary calls                        |
-| ------------------------------------------------------------------------------------ | ---------------------- | ---------------------: | ------------------------------------- |
-| Authorize a signed-in owner for one agent's event stream                             | 37.19 µs (25.97–42.61) |                  6,746 | 3 SQL, 1 Kubernetes                   |
-| Publish one unrelated namespace event to a registry with four active streams         | 60.79 ns (48.52–207.0) |                      0 | None                                  |
-| Delete then republish one matching agent, waiting for four streams after each change | 1.91 ms (1.03–5.40)    |                 78,498 | 12 SQL, 4 Kubernetes, 5,480 SSE bytes |
-| Check one queued user input with no pending steps and save sending state             | 2.10 ms (1.67–3.04)    |                 13,222 | 1 SQL, 4 parallel native HTTP calls   |
-
-The fixtures use in-memory SQL and Kubernetes substitutes, an HTTP responder with 1 ms latency and
-in-process SSE recorders. Chat measures preflight and the sending transition. It excludes queue
-wait, cold wake, inference and model streaming. Use a deployed workload for network, database,
-pod-level resource usage and end-to-end comparisons.
+One queued prompt triggers two model requests around an authenticated `list_workflows` call. Each of
+two hard restarts triggers one more model request before the first readiness check, with no extra
+prompt from AgentZ. Removing both token paths leaves only the local tools. The probe also checks
+that an unauthenticated plugin read returns 401 and that listing credentials returns a synthetic key
+stored directly in the disposable home.

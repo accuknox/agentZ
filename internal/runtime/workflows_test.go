@@ -35,18 +35,9 @@ func newWorkflowFixture(t *testing.T) *workflowFixture {
 	t.Helper()
 	ns := api.ScopeNamespace(api.ResourceScopeWorkspace, "one")
 	ws := &api.Workspace{ObjectMeta: metav1.ObjectMeta{Name: ns, UID: "one"}}
-	agent := &api.Agent{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            "helper",
-			Namespace:       ns,
-			UID:             "agent-uid",
-			Annotations:     map[string]string{configuration.ResourceID: "agent-id"},
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(ws, api.SchemeGroupVersion.WithKind("Workspace"))},
-		},
-		Spec: api.AgentSpec{
-			SandboxRef: api.ResourceReference{Scope: api.ResourceScopeWorkspace, Name: "box"},
-		},
-	}
+	agent := scopedAgent(ns)
+	agent.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(ws, api.SchemeGroupVersion.WithKind("Workspace"))}
+	agent.Spec.SandboxRef = api.ResourceReference{Scope: api.ResourceScopeWorkspace, Name: "box"}
 	sandbox := &api.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "box", Namespace: ns}}
 	c := newAgentFixture(t, 1, agent, sandbox).client
 	return &workflowFixture{workflows: workflowsOver(c), t: t, client: c, ns: ns}
@@ -63,12 +54,7 @@ func (f *workflowFixture) stage() *pb.WorkflowWrite {
 			OperationId: "operation",
 			Digest:      "digest",
 		},
-		Agent: &pb.AgentRef{
-			Scope:      agentScope("one"),
-			Name:       "helper",
-			Uid:        "agent-uid",
-			ResourceId: "agent-id",
-		},
+		Agent:          scopedRef(),
 		DefinitionJson: []byte(`{"workflow_name":"digest"}`),
 	}
 	record, err := f.Stage(f.t.Context(), write)
@@ -96,7 +82,7 @@ func (f *workflowFixture) stop() (bool, error) {
 	if err := f.client.Get(f.t.Context(), client.ObjectKey{Name: f.ns}, ws); err != nil {
 		f.t.Fatal(err)
 	}
-	scope := newRemovalScope([]*pb.OwnedResource{{Kind: "Agent", Name: "helper", Uid: "agent-uid"}})
+	scope := newRemovalScope([]*pb.OwnedResource{{Kind: "Agent", Name: "helper", Uid: "agent"}})
 	server := &workspaces{reader: f.client, client: f.client}
 	return server.stopWorkspace(f.t.Context(), ws, scope, "admin", false)
 }

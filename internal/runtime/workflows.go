@@ -22,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/resourceversion"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/agentexec"
@@ -29,7 +30,6 @@ import (
 	workflowstore "github.com/accuknox/agentz/internal/gateway/workflow"
 	"github.com/accuknox/agentz/internal/runtime/configuration"
 	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
-	"github.com/accuknox/agentz/internal/scope"
 	"github.com/accuknox/agentz/internal/workflow"
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -102,7 +102,7 @@ func workflowRecord(definition *api.WorkflowDefinition) *pb.WorkflowRecord {
 // run it on this cluster.
 func (s *workflows) revision(ctx context.Context, req *pb.WorkflowWrite) (*api.Agent, *api.WorkflowDefinitionSpec, error) {
 	change := req.GetChange()
-	agt, err := BoundAgent(ctx, s.Reader, req.GetAgent())
+	agt, err := s.boundAgent(ctx, req.GetAgent())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -127,64 +127,32 @@ func (s *workflows) revision(ctx context.Context, req *pb.WorkflowWrite) (*api.A
 	}, nil
 }
 
-func (s *workflows) sandbox(ctx context.Context, agt *api.Agent) (*api.Sandbox, error) {
-	ref := agt.Spec.SandboxRef
-	ns, err := scope.SelectedNamespace(ctx, s.Reader, agt.Namespace, scope.Selection{
-		Scope: ref.Scope,
-		Kind:  api.OrganizationResourceKindSandbox,
-		Name:  ref.Name,
-	})
-	if errors.Is(err, scope.ErrNotSelected) {
-		return nil, status.Errorf(codes.FailedPrecondition, "The agent's sandbox %q is no longer shared with this workspace", ref.Name)
-	}
-	if err != nil {
-		return nil, err
-	}
-	sandbox := &api.Sandbox{}
-	err = s.Get(ctx, client.ObjectKey{Namespace: ns, Name: ref.Name}, sandbox)
-	if client.IgnoreNotFound(err) != nil {
-		return nil, err
-	}
-	if err != nil || !configuration.Live(sandbox) {
-		return nil, status.Errorf(codes.FailedPrecondition, "The agent's sandbox %q is not available on this cluster", ref.Name)
-	}
-
-	return sandbox, nil
-}
-
 func (s *workflows) checkSkills(ctx context.Context, agt *api.Agent, definition *gatewayapi.Workflow) error {
 	assigned := map[string]bool{}
 	for _, skill := range agt.Spec.Skills {
 		assigned[skill.Name] = true
 	}
-	var unknown []gatewayapi.FieldError
-	names := map[int]string{}
-	for i, node := range definition.Nodes {
-		if node.PreferredSkills == nil {
-			continue
-		}
-		for j, name := range *node.PreferredSkills {
-			if !assigned[name] {
-				names[len(unknown)] = name
-				unknown = append(unknown, gatewayapi.FieldError{
-					Field:   fmt.Sprintf("nodes.%d.preferred_skills.%d", i, j),
-					Message: fmt.Sprintf("the agent has no skill named %q on its cluster", name),
-				})
-			}
-		}
-	}
-	if len(unknown) == 0 {
-		return nil
-	}
-	// The agent can also create skills in its home, which only it can list.
-	available, err := s.agentSkills(ctx, agt)
-	if err != nil {
-		return err
-	}
+	var available map[string]bool
 	var missing []gatewayapi.FieldError
-	for i, field := range unknown {
-		if !available[names[i]] {
-			missing = append(missing, field)
+	for i, node := range definition.Nodes {
+		for j, name := range ptr.Deref(node.PreferredSkills, nil) {
+			if assigned[name] {
+				continue
+			}
+			// The agent can also create skills in its home, which only it can list.
+			if available == nil {
+				var err error
+				if available, err = s.agentSkills(ctx, agt); err != nil {
+					return err
+				}
+			}
+			if available[name] {
+				continue
+			}
+			missing = append(missing, gatewayapi.FieldError{
+				Field:   fmt.Sprintf("nodes.%d.preferred_skills.%d", i, j),
+				Message: fmt.Sprintf("the agent has no skill named %q on its cluster", name),
+			})
 		}
 	}
 	if len(missing) > 0 {
@@ -227,10 +195,10 @@ func (s *workflows) agentSkills(ctx context.Context, agt *api.Agent) (map[string
 		return nil, status.Error(codes.Unavailable, "The agent's skills could not be read")
 	}
 	defer resp.Body.Close()
-	var listed skillList
 	if resp.StatusCode != http.StatusOK {
 		return nil, status.Errorf(codes.Unavailable, "The agent's skills could not be read: %s", resp.Status)
 	}
+	var listed skillList
 	if err := json.NewDecoder(resp.Body).Decode(&listed); err != nil {
 		return nil, status.Error(codes.Unavailable, "The agent's skills could not be read")
 	}
@@ -254,7 +222,8 @@ func (s *workflows) checkSchedules(ctx context.Context, ns string, spec *api.Wor
 	var fields []gatewayapi.FieldError
 	for i := range schedules.Items {
 		schedule := &schedules.Items[i]
-		if schedule.Spec.AgentName != spec.AgentName || schedule.Spec.WorkflowName != spec.WorkflowName || !schedule.DeletionTimestamp.IsZero() {
+		other := schedule.Spec.AgentName != spec.AgentName || schedule.Spec.WorkflowName != spec.WorkflowName
+		if other || !schedule.DeletionTimestamp.IsZero() {
 			continue
 		}
 		issues, err := workflow.ValidateValues(schedule.Spec.Inputs.Raw, definition.Inputs, definition.ArbitraryJson, "inputs")
@@ -297,7 +266,8 @@ func (s *workflows) Stage(ctx context.Context, req *pb.WorkflowWrite) (*pb.Workf
 	if client.IgnoreNotFound(err) != nil {
 		return nil, err
 	}
-	if err == nil && configuration.Staged(existing) && existing.Annotations[configuration.ResourceID] != change.ResourceId {
+	abandoned := err == nil && configuration.Staged(existing) && existing.Annotations[configuration.ResourceID] != change.ResourceId
+	if abandoned {
 		// The control plane reserves a name for one workflow at a time, so it has
 		// given up on the attempt that left this stage.
 		if err := configuration.Delete(ctx, s.Target, existing); err != nil {
@@ -324,7 +294,7 @@ func (s *workflows) publish(ctx context.Context, req *pb.WorkflowWrite) (*pb.Wor
 	if err := s.checkSchedules(ctx, agt.Namespace, spec); err != nil {
 		return nil, err
 	}
-	return s.decide(ctx, req.Change, func(definition *api.WorkflowDefinition) { definition.Spec = *spec })
+	return s.decide(ctx, req.Change, spec)
 }
 
 // Resolve settles a publication whose reply was lost. The record's decision
@@ -364,7 +334,8 @@ func (s *workflows) discardStage(ctx context.Context, change *pb.ConfigurationCh
 	return configuration.DiscardStage(ctx, s.Target, definition, change)
 }
 
-func (s *workflows) decide(ctx context.Context, change *pb.ConfigurationChange, publish func(*api.WorkflowDefinition)) (*pb.WorkflowRecord, error) {
+// decide publishes spec, or closes the change when spec is nil.
+func (s *workflows) decide(ctx context.Context, change *pb.ConfigurationChange, spec *api.WorkflowDefinitionSpec) (*pb.WorkflowRecord, error) {
 	meta, err := s.scope(ctx, change.GetScope())
 	if err != nil {
 		return nil, err
@@ -373,15 +344,15 @@ func (s *workflows) decide(ctx context.Context, change *pb.ConfigurationChange, 
 		ObjectMeta: metav1.ObjectMeta{Namespace: meta.Namespace, Name: change.Name},
 	}
 	var apply func() error
-	if publish != nil {
+	if spec != nil {
 		apply = func() error {
-			publish(definition)
+			definition.Spec = *spec
 			return nil
 		}
 	}
 	err = configuration.Decide(ctx, s.Target, definition, change, apply)
-	closed := publish == nil && status.Code(err) == codes.Aborted && definition.Generation == change.Generation &&
-		definition.Annotations[configuration.Decision] == "-"+change.OperationId+"."+change.Digest
+	closed := definition.Annotations[configuration.Decision] == "-"+change.OperationId+"."+change.Digest
+	closed = closed && spec == nil && definition.Generation == change.Generation && status.Code(err) == codes.Aborted
 	if err != nil && !closed {
 		return nil, workflowError(err)
 	}
@@ -452,7 +423,7 @@ func WorkflowRunRecord(run *api.WorkflowRun) (*pb.WorkflowRunRecord, error) {
 
 // StartRun admits a run for the control plane.
 func (s *workflows) StartRun(ctx context.Context, req *pb.StartRunRequest) (*pb.WorkflowRunRecord, error) {
-	agt, err := BoundAgent(ctx, s.Reader, req.GetAgent())
+	agt, err := s.boundAgent(ctx, req.GetAgent())
 	if err != nil {
 		return nil, err
 	}
@@ -494,17 +465,15 @@ func (s LocalWorkflows) Start(ctx context.Context, agt *api.Agent, req *pb.Start
 	if err != nil {
 		return nil, workflowError(err)
 	}
-	same := run.Spec.AgentName == agt.Name && run.Spec.WorkflowName == req.WorkflowName &&
-		(planned.Spec.ScheduleRef == nil || sameOwner(run, planned))
+	same := run.Spec.AgentName == agt.Name && run.Spec.WorkflowName == req.WorkflowName
+	if same && planned.Spec.ScheduleRef != nil {
+		owner, schedule := metav1.GetControllerOf(run), metav1.GetControllerOf(planned)
+		same = owner != nil && schedule != nil && owner.UID == schedule.UID
+	}
 	if !same {
 		return nil, status.Error(codes.AlreadyExists, "Another run already uses this name")
 	}
 	return run, nil
-}
-
-func sameOwner(a, b metav1.Object) bool {
-	left, right := metav1.GetControllerOf(a), metav1.GetControllerOf(b)
-	return left != nil && right != nil && left.UID == right.UID
 }
 
 func (s LocalWorkflows) plannedRun(ctx context.Context, agt *api.Agent, req *pb.StartRunRequest) (*api.WorkflowRun, error) {
@@ -514,9 +483,9 @@ func (s LocalWorkflows) plannedRun(ctx context.Context, agt *api.Agent, req *pb.
 		if client.IgnoreNotFound(err) != nil {
 			return nil, err
 		}
-		replaced := err != nil || string(schedule.UID) != req.ScheduleUid || !configuration.Live(schedule) ||
-			schedule.Spec.AgentName != agt.Name || schedule.Spec.WorkflowName != req.WorkflowName
-		if replaced {
+		replaced := err != nil || string(schedule.UID) != req.ScheduleUid || !configuration.Live(schedule)
+		other := schedule.Spec.AgentName != agt.Name || schedule.Spec.WorkflowName != req.WorkflowName
+		if replaced || other {
 			return nil, status.Error(codes.NotFound, "The schedule was deleted or replaced")
 		}
 		return workflow.ScheduledRun(schedule, workflowstore.ScheduledRunName(schedule, req.RequestKey)), nil
@@ -653,12 +622,13 @@ func (s *workflows) ListRuns(req *pb.ListRunsRequest, stream grpc.ServerStreamin
 
 // GetRun reads one run, with its frozen definition when asked.
 func (s *workflows) GetRun(ctx context.Context, req *pb.GetRunRequest) (*pb.WorkflowRunRecord, error) {
-	agt, err := BoundAgent(ctx, s.Reader, req.GetAgent())
+	agt, err := s.boundAgent(ctx, req.GetAgent())
 	if err != nil {
 		return nil, err
 	}
 	run := &api.WorkflowRun{}
-	if err := s.Get(ctx, client.ObjectKey{Namespace: agt.Namespace, Name: req.Name}, run); err != nil {
+	err = s.Get(ctx, client.ObjectKey{Namespace: agt.Namespace, Name: req.Name}, run)
+	if err != nil {
 		return nil, workflowError(err)
 	}
 	if run.Spec.AgentName != agt.Name || run.Spec.WorkflowName != req.WorkflowName {

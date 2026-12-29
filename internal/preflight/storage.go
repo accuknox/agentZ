@@ -41,9 +41,8 @@ import (
 )
 
 const (
-	artifactSize   = 8 << 20
-	volumeDir      = "/data"
-	exclusiveClaim = "ReadWriteOncePod"
+	artifactSize = 8 << 20
+	volumeDir    = "/data"
 )
 
 // objectStorage proves create-only writes, which results and receipts rely
@@ -178,16 +177,7 @@ func (r *runner) observerVolume(ctx context.Context) (string, error) {
 	if err := r.Create(ctx, writer); err != nil {
 		return "", err
 	}
-	err = r.await(ctx, writer, func() (string, error) {
-		switch writer.Status.Phase {
-		case corev1.PodRunning:
-			return "", nil
-		case corev1.PodFailed:
-			return "", errors.New(podReason(writer))
-		}
-		return podReason(writer), nil
-	})
-	if err != nil {
+	if err := r.awaitPhase(ctx, writer, corev1.PodRunning); err != nil {
 		return "", err
 	}
 
@@ -200,7 +190,7 @@ func (r *runner) observerVolume(ctx context.Context) (string, error) {
 			return "", errors.New("two pods mounted the claim at once")
 		}
 		reason := podReason(reader)
-		if strings.Contains(reason, exclusiveClaim) {
+		if strings.Contains(reason, string(corev1.ReadWriteOncePod)) {
 			return "", nil
 		}
 		return reason, nil
@@ -218,15 +208,7 @@ func (r *runner) observerVolume(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "one pod at a time mounted the claim, and data survived the remount", r.await(ctx, reader, func() (string, error) {
-		switch reader.Status.Phase {
-		case corev1.PodSucceeded:
-			return "", nil
-		case corev1.PodFailed:
-			return "", errors.New(podReason(reader))
-		}
-		return podReason(reader), nil
-	})
+	return "one pod at a time mounted the claim, and data survived the remount", r.awaitPhase(ctx, reader, corev1.PodSucceeded)
 }
 
 // Volume runs in a probe pod. It writes marker to dir when asked, checks that

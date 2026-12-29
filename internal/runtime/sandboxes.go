@@ -7,9 +7,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -60,20 +58,11 @@ func (s *sandboxes) List(ctx context.Context, req *pb.ListSandboxRequest) (*pb.S
 		return nil, err
 	}
 	scope := requestScope(req.Scope)
-	for limit := client.Limit(32); limit > 0; limit /= 2 {
+	return fitPage(s.hosted != nil, func(limit client.Limit) (*pb.SandboxPage, int, error) {
 		var list api.SandboxList
-		if req.Name != "" {
-			var obj api.Sandbox
-			err = s.Get(ctx, client.ObjectKey{Namespace: meta.Namespace, Name: req.Name}, &obj)
-			if err == nil {
-				list.Items = []api.Sandbox{obj}
-			}
-			err = client.IgnoreNotFound(err)
-		} else {
-			err = s.Target.List(ctx, &list, client.InNamespace(meta.Namespace), limit, client.Continue(req.PageToken))
-		}
+		err := s.listNamed(ctx, &list, &api.Sandbox{}, meta.Namespace, req.Name, req.PageToken, limit)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		page := &pb.SandboxPage{NextPageToken: list.Continue}
 		for i := range list.Items {
@@ -83,33 +72,28 @@ func (s *sandboxes) List(ctx context.Context, req *pb.ListSandboxRequest) (*pb.S
 			}
 			record, err := sandboxRecord(obj, refs[api.ResourceReference{Scope: scope, Name: obj.Name}])
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			page.Items = append(page.Items, record)
 		}
-		if s.hosted != nil || proto.Size(page) <= 250<<10 {
-			return page, nil
-		}
-		if len(list.Items) <= 1 {
-			break
-		}
-	}
-	return nil, status.Error(codes.ResourceExhausted, "Sandbox configuration is too large")
+		return page, len(list.Items), nil
+	})
 }
+
+const sandboxRefused = "Sandbox configuration was not admitted. Check the models, tools, skills and hosts."
 
 func (s *sandboxes) apply(ctx context.Context, obj *api.Sandbox, req *pb.SandboxWrite) error {
 	actor := req.Change.Scope.ActorId
-	if len(req.AddHosts) > 0 {
-		for _, entry := range req.AddHosts {
-			host, err := sandboxutil.ParseHost(entry, s.destinations)
-			if err != nil {
-				return status.Error(codes.InvalidArgument, "Invalid sandbox host")
-			}
-			if !slices.Contains(obj.Spec.AllowedHosts, host.Value) {
-				obj.Spec.AllowedHosts = append(obj.Spec.AllowedHosts, host.Value)
-			}
+	for _, entry := range req.AddHosts {
+		host, err := sandboxutil.ParseHost(entry, s.destinations)
+		if err != nil {
+			return status.Error(codes.InvalidArgument, "Invalid sandbox host")
 		}
-	} else {
+		if !slices.Contains(obj.Spec.AllowedHosts, host.Value) {
+			obj.Spec.AllowedHosts = append(obj.Spec.AllowedHosts, host.Value)
+		}
+	}
+	if len(req.AddHosts) == 0 {
 		var spec api.SandboxSpec
 		if err := json.Unmarshal(req.SpecJson, &spec); err != nil {
 			return status.Error(codes.InvalidArgument, "Invalid sandbox configuration")
@@ -124,23 +108,10 @@ func (s *sandboxes) apply(ctx context.Context, obj *api.Sandbox, req *pb.Sandbox
 		obj.Spec.CreatedByUserID = actor
 	}
 	obj.Spec.LastModifiedByUserID = actor
-	_, err := guardrails.Resolve(ctx, s.Reader, obj.Namespace, obj.Spec.Guardrails)
-	if err != nil {
+	if _, err := guardrails.Resolve(ctx, s.Reader, obj.Namespace, obj.Spec.Guardrails); err != nil {
 		return effectiveError(ctx, err)
 	}
 	return nil
-}
-
-func sandboxError(err error) error {
-	switch {
-	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
-		return admissionError(err, "Sandbox configuration was not admitted. Check the models, tools, skills and hosts.")
-	case apierrors.IsNotFound(err):
-		return status.Error(codes.NotFound, "Sandbox not found")
-	case apierrors.IsConflict(err):
-		return status.Error(codes.Aborted, "Sandbox changed during the request")
-	}
-	return err
 }
 
 // Stage persists a validated but inert sandbox before any build or grant.
@@ -155,29 +126,23 @@ func (s *sandboxes) Stage(ctx context.Context, req *pb.SandboxWrite) (*pb.Sandbo
 		return nil, err
 	}
 	if err := configuration.Stage(ctx, s.Target, obj, req.Change); err != nil {
-		return nil, sandboxError(err)
+		return nil, apiError(err, sandboxRefused)
 	}
 	return sandboxRecord(obj, false)
 }
 
 // Save activates a bound stage or conditionally edits a live sandbox.
 func (s *sandboxes) Save(ctx context.Context, req *pb.SandboxWrite) (*pb.SandboxRecord, error) {
-	return s.decide(ctx, req.GetChange(), req)
+	return s.commit(ctx, req.GetChange(), req)
 }
 
 // Resolve closes an uncertain save without submitting its contents again.
 func (s *sandboxes) Resolve(ctx context.Context, change *pb.ConfigurationChange) (*pb.SandboxRecord, error) {
-	return s.decide(ctx, change, nil)
+	return s.commit(ctx, change, nil)
 }
 
-func (s *sandboxes) decide(ctx context.Context, change *pb.ConfigurationChange, req *pb.SandboxWrite) (*pb.SandboxRecord, error) {
-	meta, err := s.scope(ctx, change.GetScope())
-	if err != nil {
-		return nil, err
-	}
-	obj := &api.Sandbox{
-		ObjectMeta: metav1.ObjectMeta{Name: change.Name, Namespace: meta.Namespace},
-	}
+func (s *sandboxes) commit(ctx context.Context, change *pb.ConfigurationChange, req *pb.SandboxWrite) (*pb.SandboxRecord, error) {
+	obj := &api.Sandbox{}
 	var apply func() error
 	if req != nil {
 		apply = func() error {
@@ -187,9 +152,8 @@ func (s *sandboxes) decide(ctx context.Context, change *pb.ConfigurationChange, 
 			return s.apply(ctx, obj, req)
 		}
 	}
-	err = configuration.Decide(ctx, s.Target, obj, change, apply)
-	if err != nil {
-		return nil, sandboxError(err)
+	if err := s.decide(ctx, obj, change, apply); err != nil {
+		return nil, apiError(err, sandboxRefused)
 	}
 	refs, err := sandboxutil.AgentReferences(ctx, s.Reader, obj.Namespace)
 	if err != nil {
@@ -200,17 +164,8 @@ func (s *sandboxes) decide(ctx context.Context, change *pb.ConfigurationChange, 
 
 // Delete confirms removal of this UID, including finalizer cleanup, before name reuse.
 func (s *sandboxes) Delete(ctx context.Context, change *pb.ConfigurationChange) (*pb.SandboxDeletion, error) {
-	meta, err := s.scope(ctx, change.GetScope())
-	if err != nil {
-		return nil, err
-	}
-	obj := &api.Sandbox{
-		ObjectMeta: metav1.ObjectMeta{Name: change.Name, Namespace: meta.Namespace},
-	}
-	unused := func() error {
-		if configuration.Staged(obj) {
-			return errConfigurationChanged
-		}
+	obj := &api.Sandbox{}
+	complete, err := s.removeResource(ctx, obj, change, func() error {
 		names, err := sandboxutil.ReferencingAgentNames(ctx, s.Reader, obj.Namespace, obj.Name)
 		if err != nil {
 			return err
@@ -219,10 +174,6 @@ func (s *sandboxes) Delete(ctx context.Context, change *pb.ConfigurationChange) 
 			return status.Error(codes.FailedPrecondition, "Sandbox is referenced by agent "+names[0])
 		}
 		return nil
-	}
-	complete, err := s.removeResource(ctx, obj, change, unused, sandboxError)
-	if err != nil {
-		return nil, err
-	}
-	return &pb.SandboxDeletion{Complete: complete}, nil
+	})
+	return &pb.SandboxDeletion{Complete: complete}, err
 }

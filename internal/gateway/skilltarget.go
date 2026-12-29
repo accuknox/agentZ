@@ -105,21 +105,14 @@ func (s *Service) listSkillRecords(ctx context.Context, a resourceAccess, req *p
 		return nil, configurationError(err)
 	}
 	req.Scope = a.configurationScope()
-	var records []*pb.SkillRecord
-	for {
-		page, err := target.list(ctx, req)
-		if err != nil {
-			return nil, skillError(a, err)
-		}
-		records = append(records, page.Items...)
-		if page.NextPageToken == "" {
-			return records, nil
-		}
-		if page.NextPageToken == req.PageToken {
-			return nil, configurationError(status.Error(codes.Unavailable, "Skill list did not advance"))
-		}
-		req.PageToken = page.NextPageToken
+	records, err := listAll(func(token string) (*pb.SkillList, error) {
+		req.PageToken = token
+		return target.list(ctx, req)
+	})
+	if err != nil {
+		return nil, skillError(a, err)
 	}
+	return records, nil
 }
 
 // skillRecord reads one skill that the scope itself owns.
@@ -181,15 +174,7 @@ func (s *Service) skillStates(w http.ResponseWriter, r *http.Request, a resource
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	states := make([]gatewayapi.SkillState, len(rows))
-	for i, row := range rows {
-		states[i] = gatewayapi.SkillState{
-			Name:        row.Name,
-			Revision:    row.Revision,
-			State:       row.State,
-			ConfirmedAt: row.ConfirmedAt,
-		}
-	}
+	states := confirmedSummaries[gatewayapi.SkillState](rows)
 	page, next := offsetPage(states, offset, limit)
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListImmutableSkillSummariesResponse{
 		Skills:        []gatewayapi.ImmutableSkillSummary{},
@@ -277,7 +262,8 @@ func (s *Service) planSkillImport(ctx context.Context, a resourceAccess, id uuid
 			return nil, s.recordRejection(ctx, denied, tree.Name, resourceForbidden(errors.New("skill creator privilege is missing")))
 		}
 		if overwrite {
-			if change.revision, apiErr = s.skillRevision(ctx, a, tree.Name, change.id, nil); apiErr != nil {
+			change.revision, apiErr = s.skillRevision(ctx, a, tree.Name, change.id, nil)
+			if apiErr != nil {
 				return nil, apiErr
 			}
 		}
@@ -294,7 +280,7 @@ func (s *Service) saveSkills(ctx context.Context, a resourceAccess, changes []*s
 		return configurationError(err)
 	}
 	if a.installationID != "" {
-		if apiErr := s.configurationReady(ctx, a); apiErr != nil {
+		if _, apiErr := s.readyCluster(ctx, a); apiErr != nil {
 			return apiErr
 		}
 	}
@@ -354,7 +340,8 @@ func (s *Service) stageSkill(ctx context.Context, target skillTarget, change *sk
 		return s.failedConfiguration(ctx, change.row, err)
 	}
 	bound := change.row.Uid == "" || record.Uid == change.row.Uid
-	if record.Name != change.name || record.Uid == "" || record.ResourceId != change.row.ResourceID || !bound {
+	same := record.Name == change.name && record.ResourceId == change.row.ResourceID
+	if !same || record.Uid == "" || !bound {
 		return configurationConflict()
 	}
 	if change.row.Uid != "" {
@@ -423,7 +410,7 @@ func (s *Service) repairSkill(ctx context.Context, a resourceAccess, row gateway
 }
 
 func (s *Service) checkSkillDeletion(ctx context.Context, a resourceAccess, name string) *apiutil.APIError {
-	conflict, err := s.selectedOrganizationResourceConflict(ctx, a, api.OrganizationResourceKindSkill, name)
+	conflict, err := organizationResourceConflict(ctx, s.db.queries, a, api.OrganizationResourceKindSkill, name)
 	if err != nil {
 		return apiutil.RequestFailed(err)
 	}
@@ -501,7 +488,8 @@ func (s *Service) removeSkill(ctx context.Context, a resourceAccess, row gateway
 	deletion, err := target.remove(ctx, configurationChange(a, row))
 	if err != nil {
 		failure := configurationError(err)
-		if failure.Status >= http.StatusInternalServerError || failure.Status == http.StatusForbidden {
+		serverSide := failure.Status >= http.StatusInternalServerError
+		if serverSide || failure.Status == http.StatusForbidden {
 			return failure
 		}
 		if apiErr := refuse(ctx, a, row); apiErr != nil {

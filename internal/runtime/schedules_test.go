@@ -29,14 +29,7 @@ type scheduleFixture struct {
 func newScheduleFixture(t *testing.T) *scheduleFixture {
 	t.Helper()
 	ns := api.ScopeNamespace(api.ResourceScopeWorkspace, "one")
-	agent := &api.Agent{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "helper",
-			Namespace:   ns,
-			UID:         "agent-uid",
-			Annotations: map[string]string{configuration.ResourceID: "agent-id"},
-		},
-	}
+	agent := scopedAgent(ns)
 	definition := &api.WorkflowDefinition{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            api.WorkflowDefinitionName("helper", "digest"),
@@ -46,16 +39,6 @@ func newScheduleFixture(t *testing.T) *scheduleFixture {
 		},
 	}
 	agents := newAgentFixture(t, 5, agent, definition)
-	scope := &pb.ConfigurationScope{
-		InstallationId: testInstallation,
-		ActorId:        "user",
-		Workspace: &pb.WorkspaceRef{
-			OrganizationId: testOrganization,
-			WorkspaceId:    "one",
-			InstallationId: testInstallation,
-			Uid:            "one",
-		},
-	}
 	return &scheduleFixture{
 		workflowSchedules: &workflowSchedules{
 			scopedTarget: scopedTarget{
@@ -64,14 +47,9 @@ func newScheduleFixture(t *testing.T) *scheduleFixture {
 		},
 		t:      t,
 		client: agents.client,
-		scope:  scope,
-		agent: &pb.AgentRef{
-			Scope:      scope,
-			Name:       "helper",
-			Uid:        "agent-uid",
-			ResourceId: "agent-id",
-		},
-		ns: ns,
+		scope:  agentScope("one"),
+		agent:  scopedRef(),
+		ns:     ns,
 	}
 }
 
@@ -161,12 +139,14 @@ func TestScheduleIsInertUntilSaved(t *testing.T) {
 		t.Fatal("schedule is live before it was saved")
 	}
 	change := f.change(record, "create")
-	if _, err := f.Save(t.Context(), f.write(gatewayapi.UpdateWorkflowScheduleRequest{Schedule: new("0 9 * * *")}, change)); err != nil {
+	nightly := f.write(gatewayapi.UpdateWorkflowScheduleRequest{Schedule: new("0 9 * * *")}, change)
+	if _, err := f.Save(t.Context(), nightly); err != nil {
 		t.Fatal(err)
 	}
 	obj := f.get("nightly")
 	owner := metav1.GetControllerOf(obj)
-	if configuration.Staged(obj) || owner == nil || owner.Kind != "WorkflowDefinition" || owner.UID != "definition-uid" {
+	defined := owner != nil && owner.Kind == "WorkflowDefinition" && owner.UID == "definition-uid"
+	if configuration.Staged(obj) || !defined {
 		t.Fatalf("saved schedule = %+v", obj.ObjectMeta)
 	}
 	if _, err := f.Resolve(t.Context(), change); err != nil {
@@ -195,7 +175,8 @@ func TestPauseSupersedesAnEditInFlight(t *testing.T) {
 	f := newScheduleFixture(t)
 	record := f.create("nightly")
 	edit := f.change(record, "edit")
-	if _, err := f.Restrict(t.Context(), f.restriction(record, pb.ScheduleRestriction_SUSPEND, 1)); err != nil {
+	suspend := f.restriction(record, pb.ScheduleRestriction_SUSPEND, 1)
+	if _, err := f.Restrict(t.Context(), suspend); err != nil {
 		t.Fatal(err)
 	}
 	// The fake client does not count generations, so do what the API server does.
@@ -225,7 +206,8 @@ func TestRepeatedPauseKeepsALaterResume(t *testing.T) {
 		t.Fatalf("pause = %v, %v", applied, err)
 	}
 	resume := f.change(applied.Schedule, "resume")
-	if _, err := f.Save(t.Context(), f.write(gatewayapi.UpdateWorkflowScheduleRequest{Suspend: new(false)}, resume)); err != nil {
+	resumed := f.write(gatewayapi.UpdateWorkflowScheduleRequest{Suspend: new(false)}, resume)
+	if _, err := f.Save(t.Context(), resumed); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.Restrict(t.Context(), pause); err != nil {
@@ -234,7 +216,8 @@ func TestRepeatedPauseKeepsALaterResume(t *testing.T) {
 	if f.get("nightly").Spec.Suspend {
 		t.Fatal("a repeated pause undid the resume")
 	}
-	if _, err := f.Restrict(t.Context(), f.restriction(record, pb.ScheduleRestriction_SUSPEND, 2)); err != nil {
+	repeat := f.restriction(record, pb.ScheduleRestriction_SUSPEND, 2)
+	if _, err := f.Restrict(t.Context(), repeat); err != nil {
 		t.Fatal(err)
 	}
 	if !f.get("nightly").Spec.Suspend {
@@ -304,16 +287,7 @@ func TestDeletionSparesOtherSchedules(t *testing.T) {
 func TestScheduleScopeIsEnforced(t *testing.T) {
 	f := newScheduleFixture(t)
 	record := f.create("nightly")
-	other := &pb.ConfigurationScope{
-		InstallationId: testInstallation,
-		ActorId:        "user",
-		Workspace: &pb.WorkspaceRef{
-			OrganizationId: testOrganization,
-			WorkspaceId:    "two",
-			InstallationId: testInstallation,
-			Uid:            "two",
-		},
-	}
+	other := agentScope("two")
 	deletion := f.restriction(record, pb.ScheduleRestriction_DELETE, 1)
 	deletion.Scope = other
 	if _, err := f.Restrict(t.Context(), deletion); err != nil {
@@ -331,16 +305,8 @@ func TestScheduleScopeIsEnforced(t *testing.T) {
 	if _, err := f.Stage(t.Context(), write); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("staging for another workspace's agent = %v", err)
 	}
-	deletion.Scope = &pb.ConfigurationScope{
-		InstallationId: "another",
-		ActorId:        "user",
-		Workspace: &pb.WorkspaceRef{
-			OrganizationId: testOrganization,
-			WorkspaceId:    "one",
-			InstallationId: "another",
-			Uid:            "one",
-		},
-	}
+	deletion.Scope = agentScope("one")
+	deletion.Scope.InstallationId, deletion.Scope.Workspace.InstallationId = "another", "another"
 	if _, err := f.Restrict(t.Context(), deletion); err == nil {
 		t.Fatal("another installation deleted the schedule")
 	}

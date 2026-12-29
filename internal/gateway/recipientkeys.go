@@ -189,7 +189,7 @@ func (s *Service) ApproveClusterEncryptionKey(w http.ResponseWriter, r *http.Req
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	cluster, apiErr := s.changeCluster(r.Context(), clusterID, "cluster.approve_encryption_key", func(ctx context.Context, tx pgx.Tx, change clusterChange) (bool, error) {
+	approve := func(ctx context.Context, tx pgx.Tx, change clusterChange) (bool, error) {
 		if change.cluster.ActiveKeyID.String == req.Fingerprint {
 			return false, nil
 		}
@@ -216,7 +216,8 @@ func (s *Service) ApproveClusterEncryptionKey(w http.ResponseWriter, r *http.Req
 			ID:         req.Fingerprint,
 			ApprovedBy: pgtype.Text{String: claims.UserID, Valid: true},
 		})
-	})
+	}
+	cluster, apiErr := s.changeCluster(r.Context(), clusterID, "cluster.approve_encryption_key", approve)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -231,13 +232,14 @@ func (s *Service) ReplaceClusterEncryptionKey(w http.ResponseWriter, r *http.Req
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	cluster, apiErr := s.changeCluster(r.Context(), clusterID, "cluster.replace_encryption_key", func(ctx context.Context, tx pgx.Tx, change clusterChange) (bool, error) {
+	replace := func(ctx context.Context, tx pgx.Tx, change clusterChange) (bool, error) {
 		current := []string{change.cluster.ActiveKeyID.String, change.cluster.PendingKeyID.String}
 		if !slices.Contains(current, req.Fingerprint) {
 			return false, errKeyNotPending
 		}
 		return true, s.enqueueRecipientKey(ctx, tx, clusterID, req.Fingerprint)
-	})
+	}
+	cluster, apiErr := s.changeCluster(r.Context(), clusterID, "cluster.replace_encryption_key", replace)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return

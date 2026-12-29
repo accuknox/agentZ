@@ -220,17 +220,10 @@ export function PoolSheet({
     setSubmitDetails([])
     form.clearErrors()
     startTransition(async () => {
-      const result = pool
-        ? await saveInferencePoolAction(
-            scope,
-            {
-              poolName: pool.id,
-              resourceVersion: pool.resource_version,
-              pool: input,
-            },
-            operation(input)
-          )
-        : await saveInferencePoolAction(scope, { pool: input }, operation(input))
+      const target = pool
+        ? { poolName: pool.id, resourceVersion: pool.resource_version, pool: input }
+        : { pool: input }
+      const result = await saveInferencePoolAction(scope, target, operation(input))
       if (result.error) {
         const details: string[] = []
         const messages = new Map<keyof InferencePoolWrite, string[]>()

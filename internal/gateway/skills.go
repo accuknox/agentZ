@@ -712,15 +712,16 @@ func (s *Service) resolveSkillImportAgents(ctx context.Context, names []gatewaya
 		if apiErr != nil {
 			return nil, apiErr
 		}
-		if access.installationID != "" {
-			_, apiErr = s.agentRef(ctx, access, name)
-		} else if _, err := s.kube.resolver.resolveAgent(ctx, access.namespace, name); err != nil {
-			apiErr = mapKubeHTTPError("get Agent", err)
-		}
-		if apiErr != nil {
-			return nil, apiErr
-		}
 		agents = append(agents, access)
+		if access.installationID != "" {
+			if _, apiErr := s.agentRef(ctx, access, name); apiErr != nil {
+				return nil, apiErr
+			}
+			continue
+		}
+		if _, err := s.kube.resolver.resolveAgent(ctx, access.namespace, name); err != nil {
+			return nil, mapKubeHTTPError("get Agent", err)
+		}
 	}
 	return agents, nil
 }
@@ -836,12 +837,12 @@ func (s *Service) ListImmutableSkillSummaries(w http.ResponseWriter, r *http.Req
 	sortBy := ptr.Deref(params.SortBy, "")
 	descending := ptr.Deref(params.SortOrder, "") == gatewayapi.ListImmutableSkillSummariesParamsSortOrderDesc
 	req.Files = true
-	if !descending && (sortBy == "" || sortBy == gatewayapi.ListImmutableSkillSummariesParamsSortBySkillSummarySortName) {
+	byName := sortBy == "" || sortBy == gatewayapi.ListImmutableSkillSummariesParamsSortBySkillSummarySortName
+	if !descending && byName {
 		req.FileOffset, req.FileLimit = uint64(offset), uint32(limit)
 	}
 	records, apiErr := s.listSkillRecords(r.Context(), access, req)
-	offline := apiErr != nil && access.installationID != "" && apiErr.Status == http.StatusServiceUnavailable
-	if offline && ptr.Deref(params.AllowSummary, false) {
+	if apiErr != nil && offlineSummary(access, apiErr, params.AllowSummary) {
 		s.skillStates(w, r, access, offset, limit)
 		return
 	}

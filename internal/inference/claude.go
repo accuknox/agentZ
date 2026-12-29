@@ -64,8 +64,8 @@ func refreshClaudeSubscription(ctx context.Context, client *http.Client, record 
 		return SubscriptionRecord{}, fmt.Errorf("refresh Claude token: %w", err)
 	}
 	var token claudeTokens
-	if err := json.Unmarshal(payload, &token); err != nil {
-		return SubscriptionRecord{}, fmt.Errorf("decode Claude refresh response: %w", err)
+	if json.Unmarshal(payload, &token) != nil {
+		return SubscriptionRecord{}, fmt.Errorf("%w: claude token response is not valid JSON", oauth.ErrOutcomeUnknown)
 	}
 	if token.AccessToken == "" || token.ExpiresIn <= 0 || token.ExpiresIn > 31536000 {
 		return SubscriptionRecord{}, errors.New("invalid Claude refresh response")

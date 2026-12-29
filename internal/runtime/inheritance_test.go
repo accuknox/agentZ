@@ -112,11 +112,13 @@ func TestInheritanceIsScopedToTheCluster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Items) != 1 || page.Items[0].Name != "shared" || len(page.Items[0].Consumers) != 1 || page.Items[0].Consumers[0].Name != "helper" {
+	listed := len(page.Items) == 1 && page.Items[0].Name == "shared"
+	if !listed || len(page.Items[0].Consumers) != 1 || page.Items[0].Consumers[0].Name != "helper" {
 		t.Fatalf("selectable sandboxes = %v", page.Items)
 	}
 	var observed api.SandboxStatus
-	if err := json.Unmarshal(page.Items[0].StatusJson, &observed); err != nil || !observed.InferenceReady {
+	err = json.Unmarshal(page.Items[0].StatusJson, &observed)
+	if err != nil || !observed.InferenceReady {
 		t.Fatalf("status = %s, %v", page.Items[0].StatusJson, err)
 	}
 

@@ -424,7 +424,8 @@ func (c *Client) DownloadManifest(ctx context.Context, manifestPath, targetDir s
 	}
 	defer os.RemoveAll(staging)
 
-	for i, item := range manifest.Skills {
+	for i := range manifest.Skills {
+		item := &manifest.Skills[i]
 		if ValidateName(item.Name) != nil {
 			return errors.New("immutable skill name is invalid")
 		}
@@ -434,18 +435,15 @@ func (c *Client) DownloadManifest(ctx context.Context, manifestPath, targetDir s
 		if item.Version < 1 {
 			return errors.New("immutable skill version is invalid")
 		}
-		namespace := item.Namespace
-		if namespace == "" {
-			namespace = manifest.Namespace
+		if item.Namespace == "" {
+			item.Namespace = manifest.Namespace
 		}
-		if len(namespace) > KubernetesDNSLabelMax || !dnsLabel.MatchString(namespace) {
+		if len(item.Namespace) > KubernetesDNSLabelMax || !dnsLabel.MatchString(item.Namespace) {
 			return errors.New("immutable skill namespace is invalid")
 		}
-		storagePath := c.StoragePath(namespace, item.Name, item.Version)
-		if item.StoragePath != storagePath {
+		if item.StoragePath != c.StoragePath(item.Namespace, item.Name, item.Version) {
 			return errors.New("immutable skill storage path does not match its identity")
 		}
-		manifest.Skills[i].Namespace = namespace
 	}
 
 	group, ctx := errgroup.WithContext(ctx)

@@ -87,7 +87,8 @@ func TestSignInStoresTokensOnce(t *testing.T) {
 	if err := s.flows.Complete(t.Context(), flowPath, binding, answer, s.code, s.keep); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.stored) != 1 || s.stored[0].Token.RefreshToken == "" || s.stored[0].AuthMethod != "client_secret_post" {
+	refreshable := len(s.stored) == 1 && s.stored[0].Token.RefreshToken != ""
+	if !refreshable || s.stored[0].AuthMethod != "client_secret_post" {
 		t.Fatalf("stored %d grants", len(s.stored))
 	}
 	err := s.flows.Complete(t.Context(), flowPath, binding, answer, s.code, s.keep)
@@ -97,7 +98,8 @@ func TestSignInStoresTokensOnce(t *testing.T) {
 	if found := oauthtest.Leaks(s.bao.Dump()); len(found) > 0 {
 		t.Errorf("a finished flow still holds %v", found)
 	}
-	if phase, err := s.flows.Status(t.Context(), flowPath, binding); err != nil || phase != oauth.PhaseDone {
+	phase, err := s.flows.Status(t.Context(), flowPath, binding)
+	if err != nil || phase != oauth.PhaseDone {
 		t.Errorf("status = %s, %v", phase, err)
 	}
 }
@@ -146,10 +148,12 @@ func TestSignInNeverRepeatsALostExchange(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 	s.provider.Intercept = nil
-	if _, err := s.flows.Status(t.Context(), flowPath, binding); !errors.Is(err, oauth.ErrOutcomeUnknown) {
+	_, err = s.flows.Status(t.Context(), flowPath, binding)
+	if !errors.Is(err, oauth.ErrOutcomeUnknown) {
 		t.Fatalf("status = %v", err)
 	}
-	if err := s.flows.Complete(t.Context(), flowPath, binding, answer, s.code, s.keep); !errors.Is(err, oauth.ErrFlowUsed) {
+	err = s.flows.Complete(t.Context(), flowPath, binding, answer, s.code, s.keep)
+	if !errors.Is(err, oauth.ErrFlowUsed) {
 		t.Fatalf("second attempt returned %v", err)
 	}
 	if sent := s.provider.Requests("authorization_code"); sent != 1 {
@@ -169,14 +173,17 @@ func TestUnrecordedLostExchangeTimesOut(t *testing.T) {
 		s.bao.Before = func(*http.Request) error { return custodytest.ErrLost }
 		return oauthtest.Drop(w, form)
 	}
-	if err := s.flows.Complete(t.Context(), flowPath, binding, answer, s.code, s.keep); !errors.Is(err, oauth.ErrOutcomeUnknown) {
+	err := s.flows.Complete(t.Context(), flowPath, binding, answer, s.code, s.keep)
+	if !errors.Is(err, oauth.ErrOutcomeUnknown) {
 		t.Fatalf("error = %v", err)
 	}
 	s.provider.Intercept, s.bao.Before = nil, nil
-	if phase, err := s.flows.Status(t.Context(), flowPath, binding); err != nil || phase != oauth.PhaseExchanging {
+	phase, err := s.flows.Status(t.Context(), flowPath, binding)
+	if err != nil || phase != oauth.PhaseExchanging {
 		t.Fatalf("status = %s, %v", phase, err)
 	}
-	if err := s.flows.Complete(t.Context(), flowPath, binding, answer, s.code, s.keep); !errors.Is(err, oauth.ErrFlowUsed) {
+	err = s.flows.Complete(t.Context(), flowPath, binding, answer, s.code, s.keep)
+	if !errors.Is(err, oauth.ErrFlowUsed) {
 		t.Fatalf("second attempt returned %v", err)
 	}
 	raw, err := json.Marshal(oauth.Flow{
@@ -190,7 +197,8 @@ func TestUnrecordedLostExchangeTimesOut(t *testing.T) {
 	if _, err := s.kv.Put(t.Context(), flowPath, map[string]any{"flow": string(raw)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.flows.Status(t.Context(), flowPath, binding); !errors.Is(err, oauth.ErrOutcomeUnknown) {
+	_, err = s.flows.Status(t.Context(), flowPath, binding)
+	if !errors.Is(err, oauth.ErrOutcomeUnknown) {
 		t.Fatalf("status after the time limit = %v", err)
 	}
 }
@@ -233,7 +241,8 @@ func TestWithdrawnSignInIsRevoked(t *testing.T) {
 func TestUncertainStorageIsNotRevoked(t *testing.T) {
 	s := newSignIn(t)
 	answer := callback(s.begin(t))
-	err := s.flows.Complete(t.Context(), flowPath, binding, answer, s.code, func(context.Context, any) error { return errors.New("timeout") })
+	timeout := func(context.Context, any) error { return errors.New("timeout") }
+	err := s.flows.Complete(t.Context(), flowPath, binding, answer, s.code, timeout)
 	if err == nil || len(s.provider.Revoked()) != 0 {
 		t.Fatalf("error = %v, revoked = %v", err, s.provider.Revoked())
 	}
@@ -245,19 +254,23 @@ func TestHeldGrantHasOneTaker(t *testing.T) {
 	if err := s.flows.Complete(t.Context(), flowPath, binding, answer, s.code, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.flows.Held(t.Context(), flowPath, "someone else"); !errors.Is(err, oauth.ErrFlowForeign) {
+	_, err := s.flows.Held(t.Context(), flowPath, "someone else")
+	if !errors.Is(err, oauth.ErrFlowForeign) {
 		t.Fatalf("foreign read returned %v", err)
 	}
 	unavailable := errors.New("storage is down")
-	if err := s.flows.Take(t.Context(), flowPath, binding, "save-1", func(json.RawMessage) error { return unavailable }); !errors.Is(err, unavailable) {
+	fail := func(json.RawMessage) error { return unavailable }
+	keep := func(json.RawMessage) error { return nil }
+	err = s.flows.Take(t.Context(), flowPath, binding, "save-1", fail)
+	if !errors.Is(err, unavailable) {
 		t.Fatalf("error = %v", err)
 	}
-	if err := s.flows.Take(t.Context(), flowPath, binding, "save-2", func(json.RawMessage) error { return nil }); !errors.Is(err, oauth.ErrFlowUsed) {
+	err = s.flows.Take(t.Context(), flowPath, binding, "save-2", keep)
+	if !errors.Is(err, oauth.ErrFlowUsed) {
 		t.Fatalf("a second taker got %v", err)
 	}
 	for range 2 {
-		err := s.flows.Take(t.Context(), flowPath, binding, "save-1", func(json.RawMessage) error { return nil })
-		if err != nil {
+		if err := s.flows.Take(t.Context(), flowPath, binding, "save-1", keep); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -289,7 +302,8 @@ func TestManualClientIsRequiredWithoutRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	flow := oauth.Flow{Binding: binding, RedirectURL: redirect, Server: server}
-	if _, err := s.flows.Begin(t.Context(), flowPath, flow, s.code); !errors.Is(err, oauth.ErrClientRequired) {
+	_, err = s.flows.Begin(t.Context(), flowPath, flow, s.code)
+	if !errors.Is(err, oauth.ErrClientRequired) {
 		t.Fatalf("error = %v", err)
 	}
 	flow.Client = oauth.Record{ClientID: "manual", ClientSecret: "synthetic-client-secret"}
@@ -349,7 +363,8 @@ func expiresIn(t *testing.T, s *signIn, remaining time.Duration) oauth.Stored[oa
 		t.Fatal(err)
 	}
 	data["receipt"] = "kept"
-	if _, err := s.kv.Put(t.Context(), credentialPath, data, baoapi.WithCheckAndSet(0)); err != nil {
+	_, err = s.kv.Put(t.Context(), credentialPath, data, baoapi.WithCheckAndSet(0))
+	if err != nil {
 		t.Fatal(err)
 	}
 	return stored
@@ -387,7 +402,8 @@ func TestLostRenewalNeedsANewSignIn(t *testing.T) {
 	}
 	s.provider.Intercept = nil
 	age(t, s, stored)
-	if _, _, err := stored.Renew(t.Context(), s.kv, credentialPath); !errors.Is(err, oauth.ErrUnknown) || !oauth.NeedsSignIn(err) {
+	_, _, err = stored.Renew(t.Context(), s.kv, credentialPath)
+	if !errors.Is(err, oauth.ErrUnknown) || !oauth.NeedsSignIn(err) {
 		t.Fatalf("error = %v", err)
 	}
 	if replayed := s.provider.Replayed(); len(replayed) != 0 {
@@ -403,7 +419,8 @@ func TestLostEarlyRenewalKeepsCurrentAccessUntilExpiry(t *testing.T) {
 	for range 6 {
 		group.Go(func() {
 			record, attempted, err := stored.Renew(t.Context(), s.kv, credentialPath)
-			if err != nil || !attempted || record.Token == nil || record.Token.AccessToken != s.stored[0].Token.AccessToken {
+			current := record.Token != nil && record.Token.AccessToken == s.stored[0].Token.AccessToken
+			if err != nil || !attempted || !current {
 				t.Errorf("expected the current access token after early renewal, got %v", err)
 			}
 		})
@@ -456,7 +473,8 @@ func TestDelayedEarlyRenewalKeepsCurrentAccessDuringBackoff(t *testing.T) {
 	}
 	for range 2 {
 		record, _, err := stored.Renew(t.Context(), s.kv, credentialPath)
-		if err != nil || record.Token == nil || record.Token.AccessToken != s.stored[0].Token.AccessToken {
+		current := record.Token != nil && record.Token.AccessToken == s.stored[0].Token.AccessToken
+		if err != nil || !current {
 			t.Fatalf("expected the current access token during backoff, got %v", err)
 		}
 	}
@@ -480,7 +498,8 @@ func TestReusableRefreshTokenSurvivesALostAnswer(t *testing.T) {
 	}
 	s.provider.Intercept = nil
 	age(t, s, stored)
-	if record, _, err := stored.Renew(t.Context(), s.kv, credentialPath); err != nil || !oauth.TokenUsable(record.Token, time.Now()) {
+	record, _, err := stored.Renew(t.Context(), s.kv, credentialPath)
+	if err != nil || !oauth.TokenUsable(record.Token, time.Now()) {
 		t.Fatalf("error = %v", err)
 	}
 }
@@ -547,11 +566,13 @@ func TestProviderFailureIsRetriedButRejectionIsNot(t *testing.T) {
 	if !errors.Is(err, oauth.ErrRejected) {
 		t.Fatalf("error = %v", err)
 	}
-	if found := oauthtest.Leaks(err.Error()); len(found) > 0 || strings.Contains(err.Error(), "echo") {
+	found := oauthtest.Leaks(err.Error())
+	if len(found) > 0 || strings.Contains(err.Error(), "echo") {
 		t.Errorf("the error repeats the provider's text: %v", err)
 	}
 	sent := s.provider.Requests("refresh_token")
-	if _, _, err := stored.Renew(t.Context(), s.kv, credentialPath); !errors.Is(err, oauth.ErrRejected) || s.provider.Requests("refresh_token") != sent {
+	_, _, err = stored.Renew(t.Context(), s.kv, credentialPath)
+	if !errors.Is(err, oauth.ErrRejected) || s.provider.Requests("refresh_token") != sent {
 		t.Errorf("a rejected token was sent again: %v", err)
 	}
 }

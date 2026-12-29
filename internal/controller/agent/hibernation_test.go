@@ -954,7 +954,8 @@ func TestShortageExplainsFailedStart(t *testing.T) {
 			for range 2 {
 				h.step()
 				degraded := h.condition(agentzv1alpha1.ConditionTypeDegraded)
-				if degraded.Status != metav1.ConditionTrue || degraded.Reason != agentzv1alpha1.ReasonWakeFailed || degraded.Message != want {
+				failed := degraded.Status == metav1.ConditionTrue && degraded.Reason == agentzv1alpha1.ReasonWakeFailed
+				if !failed || degraded.Message != want {
 					t.Fatalf("Degraded = %+v, want %q", degraded, want)
 				}
 			}
@@ -1048,8 +1049,12 @@ type outgoingPodStage struct {
 func TestOutgoingPodIsNotReady(t *testing.T) {
 	t.Parallel()
 	tests := map[string]outgoingPodCase{
-		"hosted":           {newHibernation, metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady},
-		"customer cluster": {newWorkerHibernation, metav1.ConditionFalse, agentzv1alpha1.ReasonDeploymentNotReady},
+		"hosted": {newHibernation, metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady},
+		"customer cluster": {
+			start:    newWorkerHibernation,
+			outgoing: metav1.ConditionFalse,
+			reason:   agentzv1alpha1.ReasonDeploymentNotReady,
+		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -1057,16 +1062,38 @@ func TestOutgoingPodIsNotReady(t *testing.T) {
 			h := tc.start(t, idleTimeout)
 			h.settle()
 			stages := []outgoingPodStage{
-				{"running", func(*appsv1.Deployment) {}, metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady},
-				{"changed", func(dep *appsv1.Deployment) { dep.Generation++ }, tc.outgoing, tc.reason},
-				{"stopping", func(dep *appsv1.Deployment) {
-					dep.Status.ObservedGeneration = dep.Generation
-					dep.Status.UpdatedReplicas = 0
-				}, tc.outgoing, tc.reason},
-				{"stopped", func(dep *appsv1.Deployment) { dep.Status.ReadyReplicas = 0 }, metav1.ConditionFalse, agentzv1alpha1.ReasonDeploymentNotReady},
-				{"replaced", func(dep *appsv1.Deployment) {
-					dep.Status.UpdatedReplicas, dep.Status.ReadyReplicas = 1, 1
-				}, metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady},
+				{
+					name:   "running",
+					apply:  func(*appsv1.Deployment) {},
+					ready:  metav1.ConditionTrue,
+					reason: agentzv1alpha1.ReasonDeploymentReady,
+				},
+				{
+					name:   "changed",
+					apply:  func(dep *appsv1.Deployment) { dep.Generation++ },
+					ready:  tc.outgoing,
+					reason: tc.reason,
+				},
+				{
+					name: "stopping",
+					apply: func(dep *appsv1.Deployment) {
+						dep.Status.ObservedGeneration, dep.Status.UpdatedReplicas = dep.Generation, 0
+					},
+					ready:  tc.outgoing,
+					reason: tc.reason,
+				},
+				{
+					name:   "stopped",
+					apply:  func(dep *appsv1.Deployment) { dep.Status.ReadyReplicas = 0 },
+					ready:  metav1.ConditionFalse,
+					reason: agentzv1alpha1.ReasonDeploymentNotReady,
+				},
+				{
+					name:   "replaced",
+					apply:  func(dep *appsv1.Deployment) { dep.Status.UpdatedReplicas, dep.Status.ReadyReplicas = 1, 1 },
+					ready:  metav1.ConditionTrue,
+					reason: agentzv1alpha1.ReasonDeploymentReady,
+				},
 			}
 			for _, stage := range stages {
 				h.updateDeployment(h.agent.Name, stage.apply)

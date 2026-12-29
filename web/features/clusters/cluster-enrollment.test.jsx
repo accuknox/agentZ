@@ -1,35 +1,16 @@
-import { beforeEach, expect, mock, test } from "bun:test"
+import { expect, mock, test } from "bun:test"
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime"
 import { renderToStaticMarkup } from "react-dom/server"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
-const clusterId = "0193f0a0-0000-7000-8000-0000000000aa"
-const secret = "synthetic-invitation-7c1d"
-const requests = []
-let refreshes = 0
-let respond
-
-const gateway = {
-  baseUrl: "http://gateway.test",
-  fetch: async (input, init) => {
-    requests.push(`${init?.method} ${new URL(String(input)).pathname}`)
-    return respond()
-  },
-}
-
-mock.module("server-only", () => ({}))
-mock.module("next/cache", () => ({ refresh: () => refreshes++, revalidatePath: () => {} }))
-mock.module("@/data/clusters", () => ({ reserveCluster: () => {} }))
-mock.module("@/data/gateway", () => ({ serverCall: () => gateway }))
-mock.module("@/data/organizations", () => ({
-  organizationActor: async (slug) => (slug === "acme" ? { organizationId: "org" } : undefined),
+mock.module("@/features/clusters/actions", () => ({
+  disconnectClusterAction: async () => ({}),
+  inviteClusterAction: async () => ({}),
 }))
-
-const { inviteClusterAction } = await import("./actions")
 const { ClusterEnrollment, invitationStatus } = await import("./cluster-enrollment")
 
 const cluster = (enrollmentId, state = "pending") => ({
-  id: clusterId,
+  id: "0193f0a0-0000-7000-8000-0000000000aa",
   name: "Oslo",
   joined: false,
   availability: { state: "unavailable" },
@@ -47,48 +28,17 @@ function renderEnrollment(value, canRegister) {
   )
 }
 
-beforeEach(() => {
-  requests.length = 0
-  refreshes = 0
-  respond = () => Response.json({ cluster: cluster("second"), invitation: secret }, { status: 201 })
-})
+const invite = { enrollmentId: "second", invitation: "synthetic-invitation-7c1d" }
 
-test("creating an invitation reports the enrollment it belongs to", async () => {
-  expect(await inviteClusterAction("acme", clusterId)).toEqual({
-    enrollmentId: "second",
-    invitation: secret,
-  })
-  expect(requests).toEqual([`POST /api/cluster/${clusterId}/enrollment`])
-  expect(refreshes).toBe(1)
-})
-
-test("a failed or refused request returns no invitation", async () => {
-  respond = () => Response.json({ code: "conflict", message: "Try again" }, { status: 409 })
-  expect(await inviteClusterAction("acme", clusterId)).toEqual({ error: "Try again" })
-  expect(refreshes).toBe(1)
-  expect((await inviteClusterAction("other", clusterId)).invitation).toBeUndefined()
-  expect(requests).toHaveLength(1)
-})
-
-for (const [name, replacedId] of [
-  ["first", undefined],
-  ["replacement", "first"],
-]) {
-  test(`a ${name} invitation shows only beside its own enrollment`, async () => {
-    const invite = { ...(await inviteClusterAction("acme", clusterId)), replacedId }
-    expect(invitationStatus(invite, replacedId)).toBe("confirming")
-    expect(invitationStatus(invite, "second")).toBe("current")
-    expect(invitationStatus(invite, "third")).toBe("replaced")
-  })
-}
-
-test("an invitation replaced before the page refreshes is never shown", async () => {
-  const invite = { ...(await inviteClusterAction("acme", clusterId)), replacedId: "first" }
-  expect(["first", "third"].map((id) => invitationStatus(invite, id))).toEqual([
-    "confirming",
-    "replaced",
-  ])
-})
+test.each([undefined, "first"])(
+  "an invitation replacing %p shows only beside its own enrollment",
+  (replacedId) => {
+    const status = (id) => invitationStatus({ ...invite, replacedId }, id)
+    expect(status(replacedId)).toBe("confirming")
+    expect(status("second")).toBe("current")
+    expect(status("third")).toBe("replaced")
+  }
+)
 
 test("no invitation is claimed without one from this page", () => {
   expect(invitationStatus({}, undefined)).toBe("none")

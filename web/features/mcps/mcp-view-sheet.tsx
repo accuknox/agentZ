@@ -134,16 +134,7 @@ export function McpViewSheet({
   const popup = useOAuthPopup("mcp-reauthenticate")
   const target = { installationId, organizationId, workspaceId }
   const signIn = useProviderSignIn(target)
-  const saveSealed = useSealedSubmission<McpReplacement>({
-    prepare: (id, replacement) =>
-      sealing
-        ? sealing.prepareReplacementAction(id, replacement)
-        : Promise.reject(new Error("Hosted connections are not encrypted in the browser")),
-    submit: (id, envelope) =>
-      sealing
-        ? sealing.submitReplacementAction(name, id, envelope)
-        : Promise.reject(new Error("Hosted connections are not encrypted in the browser")),
-  })
+  const saveSealed = useSealedSubmission<McpReplacement>()
   const connectionQuery = queryOptions({
     enabled: open,
     queryKey: ["mcp-connection", organizationId, workspaceId ?? installationId, scope, name],
@@ -183,7 +174,7 @@ export function McpViewSheet({
           clientId && clientSecret
             ? { client_id: clientId, client_secret: clientSecret }
             : undefined,
-        draft: JSON.stringify([connection.revision, clientId, clientSecret]),
+        draft: [connection.revision, clientId, clientSecret],
         expected: sealing && {
           configuration: credentialDestination({ name, endpoint: connection.endpoint, location }),
           installationId: sealing.installationId,
@@ -205,7 +196,11 @@ export function McpViewSheet({
         token
       )
     }
-    const result = await saveSealed({
+    const actions = {
+      prepare: sealing.prepareReplacementAction,
+      submit: (id: string, envelope: string) => sealing.submitReplacementAction(name, id, envelope),
+    }
+    const result = await saveSealed(actions, {
       credential: { token },
       expected: {
         configuration: credentialDestination({

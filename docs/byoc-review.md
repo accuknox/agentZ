@@ -1,8 +1,8 @@
 # Review and test a BYOC deployment
 
-Start with [how a workspace runs on your cluster](byoc.md). The most important review question is
-what happens when a request succeeds on the worker but the reply never reaches the gateway. Check
-what the user sees, what proves the outcome and what a retry can do.
+Start with [how a workspace runs on your cluster](byoc.md). The key question is what happens when a
+request succeeds on the worker but the reply never reaches the gateway: what the user sees, what
+proves the outcome and what a retry can do.
 
 ## Prepare a review
 
@@ -24,7 +24,6 @@ what the user sees, what proves the outcome and what a retry can do.
 Run these checks from a clean checkout with the development dependencies installed.
 
 ```bash
-git diff --stat main...HEAD
 git diff --check main...HEAD
 make generate
 git diff --exit-code
@@ -35,8 +34,8 @@ make build
 
 Run the [API inventory](../hack/parity/README.md) from a checkout that contains the baseline commit.
 The [OpenCode restart check](../hack/opencode/README.md#process-restart) uses synthetic services. It
-demonstrates why seeing another model call after a restart does not prove that the gateway
-dispatched a second prompt. Check the dispatch ID and the native session together.
+shows that another model call after a restart does not prove a second dispatch. Check the dispatch
+ID and the native session together.
 
 ```bash
 bun hack/parity/inventory.mjs
@@ -54,7 +53,7 @@ bun hack/opencode/restart.mjs
       edit or delete from affecting a replacement object.
 - [ ] Follow a message from [queueing](../internal/gateway/queue.go) through
       [admission](../internal/agentexec/admission.go). Check which component owns a retry before and
-      after handoff, and how [Stop](../internal/gateway/conversation_stop.go) fences a late result.
+      after handoff, and how [Stop](../internal/gateway/conversations.go) fences a late result.
 - [ ] Inspect the [manager role](../deploy/kustomize/rbac/role.yaml) against the rendered manager
       permissions in both charts. The worker needs EndpointSlice reads for its local checks. Review
       the worker, observer and optional updater service accounts separately. Check that a native

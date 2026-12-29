@@ -87,10 +87,8 @@ func (s *Service) projectGrants(ctx context.Context, grants []db.GatewayListDele
 				if err != nil {
 					return err
 				}
-				return sendGrants(
-					ctx, remote, &pb.DelegationProjection{Owner: owner, AllowClaudeSubscription: allowed},
-					grouped[owner.InstallationId],
-				)
+				snapshot := &pb.DelegationProjection{Owner: owner, AllowClaudeSubscription: allowed}
+				return sendGrants(ctx, remote, snapshot, grouped[owner.InstallationId])
 			})
 		}
 	}
@@ -131,6 +129,7 @@ func sendGrants(ctx context.Context, remote pb.DelegationsClient, snapshot *pb.D
 	return err
 }
 
+// Project replaces the grants this cluster serves with the control plane's snapshot.
 func (w *workerDelegations) Project(stream pb.Delegations_ProjectServer) error {
 	ctx := stream.Context()
 	first, err := stream.Recv()
@@ -174,7 +173,8 @@ func (w *workerDelegations) Project(stream pb.Delegations_ProjectServer) error {
 				return invalid
 			}
 			for _, ref := range a.Workspaces {
-				if ref.OrganizationId != owner.OrganizationId || ref.InstallationId != owner.InstallationId {
+				sameOwner := ref.OrganizationId == owner.OrganizationId && ref.InstallationId == owner.InstallationId
+				if !sameOwner {
 					return invalid
 				}
 			}
@@ -195,7 +195,8 @@ func (w *workerDelegations) Project(stream pb.Delegations_ProjectServer) error {
 			continue
 		}
 		g := &grant.row.DelegationGrant
-		if grant.access == nil || len(part.SelectionJson) == 0 || len(g.Selection)+len(part.SelectionJson) > 512<<10 {
+		oversized := len(g.Selection)+len(part.SelectionJson) > 512<<10
+		if grant.access == nil || len(part.SelectionJson) == 0 || oversized {
 			return invalid
 		}
 		g.Selection = append(g.Selection, part.SelectionJson...)
@@ -224,7 +225,8 @@ func (w *workerDelegations) projectClaudeSubscription(ctx context.Context, owner
 		return err
 	}
 	id := installation.Spec.Identity
-	if id == nil || id.OrganizationID != owner.OrganizationId || id.InstallationID != owner.InstallationId || !installation.DeletionTimestamp.IsZero() {
+	same := id != nil && id.OrganizationID == owner.OrganizationId && id.InstallationID == owner.InstallationId
+	if !same || !installation.DeletionTimestamp.IsZero() {
 		return status.Error(codes.PermissionDenied, "Installation changed")
 	}
 	const kind = api.InstallationConditionClaudeSubscription

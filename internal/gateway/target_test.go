@@ -18,17 +18,12 @@ type targetQueries struct {
 	installation uuid.UUID
 }
 
+// GatewayFindInstallation finds only the fixture organization's own cluster.
 func (q *targetQueries) GatewayFindInstallation(_ context.Context, arg gatewaydb.GatewayFindInstallationParams) (uuid.UUID, error) {
 	if arg.ID == q.installation && arg.OrganizationID == testOrganizationID {
 		return arg.ID, nil
 	}
 	return uuid.Nil, pgx.ErrNoRows
-}
-
-type targetRequest struct {
-	name, path, workspace string
-	targets               []string
-	want                  int
 }
 
 // TestOrganizationTargetNeverFallsBackToHosted refuses every request whose
@@ -38,31 +33,28 @@ func TestOrganizationTargetNeverFallsBackToHosted(t *testing.T) {
 	own := uuid.New()
 	svc := &Service{}
 	svc.db.queries = &targetQueries{installation: own}
-	requests := []targetRequest{
-		{"unregistered or foreign cluster", "/api/sandbox", "", []string{uuid.NewString()}, http.StatusNotFound},
-		{"malformed cluster", "/api/sandbox", "", []string{"hosted"}, http.StatusBadRequest},
-		{"two clusters", "/api/sandbox", "", []string{own.String(), own.String()}, http.StatusBadRequest},
-		{"workspace override", "/api/sandbox", testWorkspaceID, []string{own.String()}, http.StatusBadRequest},
-		{"unsupported route", "/api/workspace", "", []string{own.String()}, http.StatusConflict},
+	reached := func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("the request reached a handler") })
 	}
-	for _, tt := range requests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			router := gatewayapi.HandlerWithOptions(svc, gatewayapi.ChiServerOptions{
-				Middlewares: []gatewayapi.MiddlewareFunc{sandboxTestAuth, svc.selectTarget, func(http.Handler) http.Handler {
-					return http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("the request reached a handler") })
-				}},
-			})
-			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
-			req.Header.Set("X-AgentZ-Workspace-ID", tt.workspace)
-			for _, target := range tt.targets {
-				req.Header.Add(installationHeader, target)
-			}
-			res := httptest.NewRecorder()
-			router.ServeHTTP(res, req)
-			if res.Code != tt.want {
-				t.Fatalf("status = %d, want %d: %s", res.Code, tt.want, res.Body)
-			}
-		})
+	router := gatewayapi.HandlerWithOptions(svc, gatewayapi.ChiServerOptions{
+		Middlewares: []gatewayapi.MiddlewareFunc{sandboxTestAuth, svc.selectTarget, reached},
+	})
+	send := func(want int, path, workspace string, targets ...string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("X-AgentZ-Workspace-ID", workspace)
+		for _, target := range targets {
+			req.Header.Add(installationHeader, target)
+		}
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+		if res.Code != want {
+			t.Errorf("%s for %q in %q = %d, want %d: %s", path, targets, workspace, res.Code, want, res.Body)
+		}
 	}
+	send(http.StatusNotFound, "/api/sandbox", "", uuid.NewString())
+	send(http.StatusBadRequest, "/api/sandbox", "", "hosted")
+	send(http.StatusBadRequest, "/api/sandbox", "", own.String(), own.String())
+	send(http.StatusBadRequest, "/api/sandbox", testWorkspaceID, own.String())
+	send(http.StatusConflict, "/api/workspace", "", own.String())
 }

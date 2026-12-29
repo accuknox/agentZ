@@ -85,7 +85,11 @@ func (s *Service) submitSteps(ctx context.Context, target stepTarget, req gatewa
 	if s.worker != nil && target.workflow == nil {
 		for _, part := range components {
 			wf := part.Existing
-			if wf != nil && (wf.Annotations[steps.AuthorAnnotation] != target.input.AuthorID || steps.Held(wf) && wf.Annotations[stepInputAnnotation] != target.input.ID.String()) {
+			if wf == nil {
+				continue
+			}
+			otherTurn := steps.Held(wf) && wf.Annotations[steps.InputAnnotation] != target.input.ID.String()
+			if wf.Annotations[steps.AuthorAnnotation] != target.input.AuthorID || otherTurn {
 				return receipt, apiutil.Conflict("the earlier steps belong to a different participant or turn", nil)
 			}
 		}
@@ -117,7 +121,9 @@ func (s *Service) submitSteps(ctx context.Context, target stepTarget, req gatewa
 		if s.kube.client.Get(ctx, client.ObjectKeyFromObject(wf), &existing) != nil {
 			break
 		}
-		if !metav1.IsControlledBy(&existing, run) || !steps.SameSubmission(&existing, wf) || existing.Annotations[stepInputAnnotation] != wf.Annotations[stepInputAnnotation] {
+		same := metav1.IsControlledBy(&existing, run) && steps.SameSubmission(&existing, wf)
+		sameInput := existing.Annotations[steps.InputAnnotation] == wf.Annotations[steps.InputAnnotation]
+		if !same || !sameInput {
 			break
 		}
 		pending[i].Existing = &existing
@@ -172,9 +178,10 @@ func (s *Service) releaseSteps(ctx context.Context, target stepTarget, component
 		return nil
 	}
 	var err error
-	if target.workflow != nil {
+	switch {
+	case target.workflow != nil:
 		err = s.registerRunSteps(ctx, target.workflow, held)
-	} else {
+	default:
 		err = s.execution().Register(ctx, chatTarget(target.run.Namespace, target.input), target.input.DispatchID, held)
 	}
 	for _, wf := range held {
@@ -196,11 +203,16 @@ func (s *Service) releaseSteps(ctx context.Context, target stepTarget, component
 		return mapKubeHTTPError("register steps", err)
 	}
 	for _, wf := range held {
-		if cancelErr := steps.Cancel(ctx, s.kube.client, wf); client.IgnoreNotFound(cancelErr) != nil {
+		cancelErr := steps.Cancel(ctx, s.kube.client, wf)
+		if client.IgnoreNotFound(cancelErr) != nil {
 			slog.WarnContext(ctx, "cancel step batch", "namespace", wf.Namespace, "batch", wf.Name, "error", cancelErr)
 		}
 	}
-	return apiutil.NewError(http.StatusConflict, "turn_stopped", "This turn was stopped. Its steps will not run", err)
+	return stepsStopped(err)
+}
+
+func stepsStopped(cause error) *apiutil.APIError {
+	return apiutil.NewError(http.StatusConflict, "turn_stopped", "This turn was stopped. Its steps will not run", cause)
 }
 
 // registerRunSteps competes with the run's end for its status.
@@ -210,7 +222,8 @@ func (s *Service) registerRunSteps(ctx context.Context, parent *agentzv1alpha1.W
 		if err := s.kube.client.Get(ctx, client.ObjectKeyFromObject(parent), run); err != nil {
 			return err
 		}
-		if run.UID != parent.UID || !run.DeletionTimestamp.IsZero() || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+		running := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseRunning
+		if run.UID != parent.UID || !run.DeletionTimestamp.IsZero() || !running {
 			return agentexec.ErrClosed
 		}
 		patch := client.MergeFromWithOptions(run.DeepCopy(), client.MergeFromWithOptimisticLock{})
@@ -273,7 +286,8 @@ func (s *Service) compileSteps(ctx context.Context, target stepTarget, parts []*
 		return nil, apiutil.RequestFailed(err)
 	}
 	auth, _ := requestAuthState(ctx)
-	if s.worker != nil && (auth.workerAgent == nil || !metav1.IsControlledBy(template, auth.workerAgent) || !template.DeletionTimestamp.IsZero()) {
+	owned := auth.workerAgent != nil && metav1.IsControlledBy(template, auth.workerAgent) && template.DeletionTimestamp.IsZero()
+	if s.worker != nil && !owned {
 		return nil, apiutil.Conflict("the agent step environment changed", nil)
 	}
 	var batches []steps.Batch
@@ -306,7 +320,7 @@ func (s *Service) compileSteps(ctx context.Context, target stepTarget, parts []*
 		wf := steps.Compile(run, tenant, batches[i], template, s.cfg.InternalK8sTokenAudience)
 		part.Stamp(wf)
 		if target.workflow == nil {
-			wf.Annotations[stepInputAnnotation] = target.input.ID.String()
+			wf.Annotations[steps.InputAnnotation] = target.input.ID.String()
 			if s.worker != nil {
 				wf.Annotations[steps.AuthorAnnotation] = target.input.AuthorID
 				wf.Annotations[steps.DispatchAnnotation] = strconv.FormatInt(target.input.DispatchID, 10)

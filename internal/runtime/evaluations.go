@@ -52,6 +52,7 @@ func (s *LocalEvaluations) open(ctx context.Context, agt *api.Agent) (gatewayapi
 	})
 }
 
+// Check refuses models, variants or a workflow revision the agent cannot use.
 func (s *LocalEvaluations) Check(ctx context.Context, req *pb.EvaluationCheck) (*emptypb.Empty, error) {
 	agt, err := s.runs.boundAgent(ctx, req.GetAgent())
 	if err != nil {
@@ -70,7 +71,9 @@ func (s *LocalEvaluations) Check(ctx context.Context, req *pb.EvaluationCheck) (
 		if err != nil {
 			return nil, workflowError(err)
 		}
-		if !metav1.IsControlledBy(active, agt) || definition.Publication == nil || definition.Publication.ActiveRevision == nil || definition.Publication.ActiveRevision.String() != active.Spec.Revision {
+		publication := ptr.Deref(definition.Publication, gatewayapi.WorkflowPublication{})
+		current := publication.ActiveRevision != nil && publication.ActiveRevision.String() == active.Spec.Revision
+		if !current || !metav1.IsControlledBy(active, agt) {
 			return nil, status.Error(codes.Aborted, "Wait for the workflow to finish publishing and try again")
 		}
 		if err := s.runs.checkSkills(ctx, agt, &definition); err != nil {
@@ -81,7 +84,8 @@ func (s *LocalEvaluations) Check(ctx context.Context, req *pb.EvaluationCheck) (
 	if err != nil {
 		return nil, workflowError(err)
 	}
-	if err := s.runs.local.Wake(ctx, agt.Namespace, agt.Name, true); err != nil && !errors.Is(err, agentexec.ErrAsleep) {
+	err = s.runs.local.Wake(ctx, agt.Namespace, agt.Name, true)
+	if err != nil && !errors.Is(err, agentexec.ErrAsleep) {
 		return nil, err
 	}
 	configs := make([]gatewayapi.EvaluationModel, len(req.ModelsJson)+1)
@@ -92,7 +96,7 @@ func (s *LocalEvaluations) Check(ctx context.Context, req *pb.EvaluationCheck) (
 	}
 	var catalog []gatewayapi.OpencodeModelInfo
 	variants := slices.ContainsFunc(configs, func(model gatewayapi.EvaluationModel) bool {
-		return model.Variant != nil && *model.Variant != ""
+		return ptr.Deref(model.Variant, "") != ""
 	})
 	if variants {
 		const unavailable = "Could not load the agent's model variants. Try again"
@@ -122,7 +126,8 @@ func (s *LocalEvaluations) Check(ctx context.Context, req *pb.EvaluationCheck) (
 			})
 			continue
 		}
-		if model.Variant == nil || *model.Variant == "" {
+		variant := ptr.Deref(model.Variant, "")
+		if variant == "" {
 			continue
 		}
 		offered := false
@@ -130,8 +135,8 @@ func (s *LocalEvaluations) Check(ctx context.Context, req *pb.EvaluationCheck) (
 			if candidate.ProviderID != model.ProviderId || candidate.Id != model.ModelId {
 				continue
 			}
-			offered = slices.ContainsFunc(candidate.Variants, func(variant gatewayapi.OpencodeModelVariant) bool {
-				return variant.Id == *model.Variant
+			offered = slices.ContainsFunc(candidate.Variants, func(offer gatewayapi.OpencodeModelVariant) bool {
+				return offer.Id == variant
 			})
 			if offered {
 				break
@@ -140,7 +145,7 @@ func (s *LocalEvaluations) Check(ctx context.Context, req *pb.EvaluationCheck) (
 		if !offered {
 			fields = append(fields, gatewayapi.FieldError{
 				Field:   field,
-				Message: model.Label + " does not offer variant " + *model.Variant,
+				Message: model.Label + " does not offer variant " + variant,
 			})
 		}
 	}
@@ -150,6 +155,7 @@ func (s *LocalEvaluations) Check(ctx context.Context, req *pb.EvaluationCheck) (
 	return &emptypb.Empty{}, nil
 }
 
+// Candidate streams the execution of one candidate in chunks.
 func (s *LocalEvaluations) Candidate(req *pb.EvaluationCandidate, stream pb.Evaluations_CandidateServer) error {
 	execution, uid, err := s.Advance(stream.Context(), req)
 	if err != nil {
@@ -168,11 +174,12 @@ func (s *LocalEvaluations) Candidate(req *pb.EvaluationCandidate, stream pb.Eval
 }
 
 func ownedCandidate(run *api.WorkflowRun, agt *api.Agent, id, name, uid string) bool {
-	return id != "" && run.Labels[api.WorkflowRunLabelEvaluation] == id &&
-		metav1.IsControlledBy(run, agt) && run.Spec.AgentName == agt.Name && run.Spec.WorkflowName == name &&
-		(uid == "" || string(run.UID) == uid)
+	labeled := id != "" && run.Labels[api.WorkflowRunLabelEvaluation] == id && (uid == "" || string(run.UID) == uid)
+	return labeled && metav1.IsControlledBy(run, agt) && run.Spec.AgentName == agt.Name && run.Spec.WorkflowName == name
 }
 
+// Advance starts the run of a candidate once and reports its execution. It
+// returns the UID of the run it read.
 func (s *LocalEvaluations) Advance(ctx context.Context, req *pb.EvaluationCandidate) (*gatewayapi.EvaluationExecution, string, error) {
 	agt, err := s.runs.boundAgent(ctx, req.GetAgent())
 	if err != nil {
@@ -224,7 +231,8 @@ func (s *LocalEvaluations) Advance(ctx context.Context, req *pb.EvaluationCandid
 	if err != nil {
 		return nil, "", workflowError(err)
 	}
-	if !ownedCandidate(run, agt, req.EvaluationId, req.WorkflowName, req.Uid) || run.Spec.Model == nil || *run.Spec.Model != *model {
+	sameModel := run.Spec.Model != nil && *run.Spec.Model == *model
+	if !sameModel || !ownedCandidate(run, agt, req.EvaluationId, req.WorkflowName, req.Uid) {
 		execution.State = gatewayapi.EvaluationExecutionStateError
 		execution.Message = new("Workflow run does not belong to this evaluation.")
 		return execution, req.Uid, nil
@@ -255,7 +263,8 @@ func (s *LocalEvaluations) Advance(ctx context.Context, req *pb.EvaluationCandid
 		err = CollectEvaluationTranscript(ctx, upstream, agt.Name, execution)
 	}
 	if err != nil {
-		if run.Status.CompletedAt != nil && time.Since(run.Status.CompletedAt.Time) < 2*time.Minute {
+		recent := run.Status.CompletedAt != nil && time.Since(run.Status.CompletedAt.Time) < 2*time.Minute
+		if recent {
 			return execution, uid, nil
 		}
 		slog.WarnContext(ctx, "collect evaluation execution", "run", run.Name, "error", err)
@@ -268,6 +277,7 @@ func (s *LocalEvaluations) Advance(ctx context.Context, req *pb.EvaluationCandid
 	return execution, uid, nil
 }
 
+// Remove deletes the runs of an evaluation and reports whether they are gone.
 func (s *LocalEvaluations) Remove(ctx context.Context, req *pb.EvaluationCleanup) (*pb.EvaluationRemoval, error) {
 	agt, err := s.runs.boundAgent(ctx, req.GetAgent())
 	if err != nil {
@@ -288,10 +298,8 @@ func (s *LocalEvaluations) Remove(ctx context.Context, req *pb.EvaluationCleanup
 		}
 		result.Complete = false
 		if run.DeletionTimestamp.IsZero() {
-			err = s.runs.Target.Delete(
-				ctx, &run, client.Preconditions{UID: &run.UID},
-				client.PropagationPolicy(metav1.DeletePropagationForeground),
-			)
+			foreground := client.PropagationPolicy(metav1.DeletePropagationForeground)
+			err = s.runs.Target.Delete(ctx, &run, client.Preconditions{UID: &run.UID}, foreground)
 			if client.IgnoreNotFound(err) != nil {
 				return nil, err
 			}
@@ -343,8 +351,6 @@ func CollectEvaluationTranscript(ctx context.Context, upstream gatewayapi.Client
 		return fmt.Errorf("subagent sessions %v are gone", run.Missing)
 	}
 	transcript := []gatewayapi.EvaluationTranscriptSession{}
-	// Workflow bookkeeping is not work the model chose to do.
-	bookkeeping := []string{"get_workflow", "set_workflowrun_status", "report_progress"}
 	var calls int
 	partial := false
 	for _, item := range run.Sessions {
@@ -386,43 +392,12 @@ func CollectEvaluationTranscript(ctx context.Context, upstream gatewayapi.Client
 			if info.Time.Created < run.Started {
 				continue
 			}
-			for _, content := range info.Content {
-				kind, err := content.Discriminator()
-				if err != nil {
-					return err
-				}
-				if kind != "tool" {
-					continue
-				}
-				tool, err := content.AsOpencodeSessionMessageAssistantTool()
-				if err != nil {
-					return err
-				}
-				state, err := tool.State.Discriminator()
-				if err != nil {
-					return err
-				}
-				if state != "completed" && state != "error" {
-					return fmt.Errorf("tool %s is incomplete", tool.Id)
-				}
-				if tool.Name == "subagent" && state == "error" {
-					failed, err := tool.State.AsOpencodeSessionMessageToolStateError()
-					if err != nil {
-						return err
-					}
-					if failed.Metadata != nil {
-						// An interrupted call can leave behind a child that used tokens.
-						child, _ := (*failed.Metadata)["sessionID"].(string)
-						collected := slices.ContainsFunc(run.Sessions, func(session inputworkflow.ExecutionSession) bool {
-							return session.ID == child
-						})
-						partial = partial || child != "" && !collected
-					}
-				}
-				if !slices.Contains(bookkeeping, tool.Name) {
-					calls++
-				}
+			made, lost, err := toolCalls(info, run.Sessions)
+			if err != nil {
+				return err
 			}
+			calls += made
+			partial = partial || lost
 		}
 		if !answered {
 			return fmt.Errorf("session %s has no completed response", item.ID)
@@ -442,6 +417,54 @@ func CollectEvaluationTranscript(ctx context.Context, upstream gatewayapi.Client
 	return nil
 }
 
+// toolCalls counts the finished tool calls of info that the model chose to
+// make, and reports whether one left behind a session that was not collected.
+func toolCalls(info gatewayapi.OpencodeSessionMessageAssistant, sessions []inputworkflow.ExecutionSession) (int, bool, error) {
+	// Workflow bookkeeping is not work the model chose to do.
+	bookkeeping := []string{"get_workflow", "set_workflowrun_status", "report_progress"}
+	calls, partial := 0, false
+	for _, content := range info.Content {
+		kind, err := content.Discriminator()
+		if err != nil {
+			return 0, false, err
+		}
+		if kind != "tool" {
+			continue
+		}
+		tool, err := content.AsOpencodeSessionMessageAssistantTool()
+		if err != nil {
+			return 0, false, err
+		}
+		state, err := tool.State.Discriminator()
+		if err != nil {
+			return 0, false, err
+		}
+		if state != "completed" && state != "error" {
+			return 0, false, fmt.Errorf("tool %s is incomplete", tool.Id)
+		}
+		if !slices.Contains(bookkeeping, tool.Name) {
+			calls++
+		}
+		if tool.Name != "subagent" || state != "error" {
+			continue
+		}
+		failed, err := tool.State.AsOpencodeSessionMessageToolStateError()
+		if err != nil {
+			return 0, false, err
+		}
+		if failed.Metadata == nil {
+			continue
+		}
+		// An interrupted call can leave behind a child that used tokens.
+		child, _ := (*failed.Metadata)["sessionID"].(string)
+		collected := slices.ContainsFunc(sessions, func(session inputworkflow.ExecutionSession) bool {
+			return session.ID == child
+		})
+		partial = partial || child != "" && !collected
+	}
+	return calls, partial, nil
+}
+
 // CountStepTokens charges an execution for its steps, which report the tokens
 // they used outside the run's sessions.
 func CountStepTokens(execution *gatewayapi.EvaluationExecution, runSteps []gatewayapi.RunStep) {
@@ -451,7 +474,10 @@ func CountStepTokens(execution *gatewayapi.EvaluationExecution, runSteps []gatew
 		if step.Tokens != nil {
 			reported = true
 			used += float64(*step.Tokens)
-		} else if step.Kind == api.StepKindSubagent && (step.StartedAt != nil || step.Status == gatewayapi.StepStatusSucceeded) {
+			continue
+		}
+		ran := step.StartedAt != nil || step.Status == gatewayapi.StepStatusSucceeded
+		if step.Kind == api.StepKindSubagent && ran {
 			// A partial total would give the candidate an undeserved efficiency score.
 			execution.Tokens = nil
 		}

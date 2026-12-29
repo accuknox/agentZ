@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -70,13 +69,16 @@ func delegationAccess(row db.GatewayGetDelegationGrantRow, selection gatewayapi.
 	seen := map[string]bool{}
 	add := func(id string, allowed []string) error {
 		p, ok := placements[id]
-		if !ok || id == "" || !slices.Contains(allowed, id) || registered && (row.WorkspaceID.String != id || row.AgentOrganizationID.String != g.OrganizationID.String) {
+		elsewhere := registered && (row.WorkspaceID.String != id || row.AgentOrganizationID.String != g.OrganizationID.String)
+		if !ok || id == "" || !slices.Contains(allowed, id) || elsewhere {
 			return errors.New("resource delegation is no longer allowed")
 		}
 		if seen[id] {
 			return nil
 		}
-		if len(a.Workspaces) > 0 && a.Workspaces[0].InstallationId != p.Installation || (p.Installation == "") != (p.UID == "") {
+		split := len(a.Workspaces) > 0 && a.Workspaces[0].InstallationId != p.Installation
+		partial := (p.Installation == "") != (p.UID == "")
+		if split || partial {
 			return errors.New("delegated resources must be on one target")
 		}
 		seen[id] = true
@@ -153,6 +155,7 @@ func NewWorkerDelegations(ctx context.Context, c client.Client, namespace, accou
 	return &workerDelegations{Service: s, stopping: ctx}
 }
 
+// Catalog streams what a workspace on this cluster can delegate.
 func (w *workerDelegations) Catalog(query *pb.DelegationQuery, stream pb.Delegations_CatalogServer) error {
 	ctx := stream.Context()
 	if query.GetWorkspace().GetInstallationId() == "" {
@@ -179,24 +182,6 @@ func (w *workerDelegations) Catalog(query *pb.DelegationQuery, stream pb.Delegat
 	return nil
 }
 
-func (s *Service) grantedResources(ctx context.Context, a *pb.DelegationAccess, selection gatewayapi.DelegationCatalog) (*delegationResources, error) {
-	refs := make(map[string]*pb.WorkspaceRef, len(a.Workspaces))
-	for _, ref := range a.Workspaces {
-		if s.delegation.destinations.Private {
-			if ref.GetInstallationId() == "" {
-				return nil, errors.New("missing installation")
-			}
-			if _, err := runtime.ReadyWorkspace(ctx, s.kube.live, ref); err != nil {
-				return nil, err
-			}
-		} else if ref.GetInstallationId() != "" {
-			return nil, errors.New("wrong installation")
-		}
-		refs[ref.WorkspaceId] = ref
-	}
-	return s.localSelection(ctx, selection, a, refs)
-}
-
 func delegationPolicies(a *pb.DelegationAccess) ([]api.ResourceReference, error) {
 	var policies []api.ResourceReference
 	err := json.Unmarshal(a.PoliciesJson, &policies)
@@ -212,6 +197,8 @@ type delegatedTransport struct {
 	cancel    context.CancelFunc
 }
 
+// RoundTrip serves a delegated request on Hosted, or forwards it to the
+// cluster that holds its resources.
 func (t *delegatedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body != nil {
 		defer req.Body.Close()
@@ -222,11 +209,11 @@ func (t *delegatedTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if len(a.Workspaces) == 0 || a.Workspaces[0].InstallationId == "" {
 		return t.service.invokeDelegated(req, t.cancel, call, t.selection, t.body, t.input)
 	}
-	id, err := uuid.Parse(a.Workspaces[0].InstallationId)
-	if err != nil || t.service.clusters == nil {
+	conn, err := t.service.clusterConn(a.Workspaces[0].InstallationId)
+	if err != nil {
 		return nil, status.Error(codes.FailedPrecondition, "Cluster unavailable")
 	}
-	remote := pb.NewDelegationsClient(t.service.clusters.Conn(id))
+	remote := pb.NewDelegationsClient(conn)
 	// MCP allowlists live on the projected backend. Never send them or the
 	// full model catalog on every streamed request.
 	targets := t.selection
@@ -274,6 +261,7 @@ func delegatedHeader(name string) bool {
 	return strings.HasPrefix(strings.ToLower(name), "x-stainless-")
 }
 
+// Invoke serves one delegated request the control plane forwarded.
 func (w *workerDelegations) Invoke(stream pb.Delegations_InvokeServer) error {
 	ctx, cancel := context.WithCancel(stream.Context())
 	defer cancel()
@@ -284,7 +272,8 @@ func (w *workerDelegations) Invoke(stream pb.Delegations_InvokeServer) error {
 	call := first.GetOpen().GetDelegated()
 	a := call.GetAccess()
 	invalid := status.Error(codes.InvalidArgument, "Invalid delegated request")
-	if len(first.Data) > 0 || len(a.GetWorkspaces()) == 0 || a.GrantId == "" || len(a.Revision) != sha256.Size || strings.ContainsAny(a.GrantId, "/\\.?#") {
+	grant := a.GetGrantId() != "" && len(a.GetRevision()) == sha256.Size && !strings.ContainsAny(a.GetGrantId(), "/\\.?#")
+	if len(first.Data) > 0 || len(a.GetWorkspaces()) == 0 || !grant {
 		return invalid
 	}
 	var targets gatewayapi.DelegationCatalog
@@ -299,7 +288,8 @@ func (w *workerDelegations) Invoke(stream pb.Delegations_InvokeServer) error {
 		}
 	}
 	var body []byte
-	if ws := first.Open.Upgrade; ws != nil {
+	switch ws := first.Open.Upgrade; {
+	case ws != nil:
 		if call.Operation != "/realtime" || call.Length != 0 {
 			return invalid
 		}
@@ -307,8 +297,9 @@ func (w *workerDelegations) Invoke(stream pb.Delegations_InvokeServer) error {
 		req.Header.Set("Upgrade", "websocket")
 		req.Header.Set("Sec-WebSocket-Key", ws.Key)
 		req.Header.Set("Sec-WebSocket-Version", ws.Version)
-	} else {
-		if call.Operation == "/realtime" || call.Length < 0 || call.Length > 32<<20 || len(targets.Mcp) > 0 && call.Length > 4<<20 {
+	default:
+		oversized := call.Length > 32<<20 || len(targets.Mcp) > 0 && call.Length > 4<<20
+		if call.Operation == "/realtime" || call.Length < 0 || oversized {
 			return invalid
 		}
 		if !w.delegation.reserveBody(ctx, call.Length) {

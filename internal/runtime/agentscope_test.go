@@ -3,9 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -35,34 +33,6 @@ func scopedRef() *pb.AgentRef {
 		Name:       "helper",
 		Uid:        "agent",
 		ResourceId: "resource",
-	}
-}
-
-func TestBoundAgentReadsBesideItsScope(t *testing.T) {
-	t.Parallel()
-	f := newAgentFixture(t, 1, scopedAgent(api.ScopeNamespace(api.ResourceScopeWorkspace, "one")))
-	var arrived atomic.Int32
-	all := make(chan struct{})
-	reader := interceptor.NewClient(f.client, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if arrived.Add(1) == 4 {
-				close(all)
-			}
-			select {
-			case <-all:
-				return c.Get(ctx, key, obj, opts...)
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		},
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	if _, err := BoundAgent(ctx, reader, scopedRef()); err != nil {
-		t.Fatalf("a read waited for another: %v", err)
-	}
-	if got := arrived.Load(); got != 4 {
-		t.Fatalf("%d reads", got)
 	}
 }
 

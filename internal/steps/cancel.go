@@ -55,10 +55,10 @@ func Release(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow) error 
 		if !Held(wf) {
 			return nil
 		}
-		held := wf.DeepCopy()
+		patch := ctrlclient.MergeFromWithOptions(wf.DeepCopy(), ctrlclient.MergeFromWithOptimisticLock{})
 		metav1.SetMetaDataLabel(&wf.ObjectMeta, agentzv1alpha1.ArgoInstanceIDLabel, agentzv1alpha1.ArgoInstanceID)
 		wf.Spec.Suspend = nil
-		return c.Patch(ctx, wf, ctrlclient.MergeFromWithOptions(held, ctrlclient.MergeFromWithOptimisticLock{}))
+		return c.Patch(ctx, wf, patch)
 	})
 }
 
@@ -71,13 +71,12 @@ func Cancel(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow) error {
 		if requested && wf.Spec.Shutdown == wfv1.ShutdownStrategyStop {
 			return nil
 		}
-		previous, held := wf.DeepCopy(), Held(wf)
-		patch := ctrlclient.MergeFromWithOptions(previous, ctrlclient.MergeFromWithOptimisticLock{})
+		patch := ctrlclient.MergeFromWithOptions(wf.DeepCopy(), ctrlclient.MergeFromWithOptimisticLock{})
+		if Held(wf) {
+			mark(wf, canceledAnnotation)
+		}
 		if !requested {
 			mark(wf, cancelRequestedAnnotation)
-		}
-		if held {
-			mark(wf, canceledAnnotation)
 		}
 		wf.Spec.Shutdown = wfv1.ShutdownStrategyStop
 		return c.Patch(ctx, wf, patch)
@@ -158,15 +157,12 @@ func RecordTimes(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow, po
 	if err != nil {
 		return err
 	}
-	recorded, err := recordedAdmissions(wf)
+	admitted, err := recordedAdmissions(wf)
 	if err != nil {
 		return err
 	}
-	admitted, err := admissions(wf, pods, workloads)
-	if err != nil {
-		return err
-	}
-	commands := len(starts) + len(finishes)
+	recorded := len(starts) + len(finishes) + len(admitted)
+	capacity := capacityTimes(workloads)
 	for _, pod := range pods {
 		node := pod.Annotations[agentzv1alpha1.ArgoNodeIDAnnotation]
 		main := containerState(&pod, mainContainer)
@@ -174,8 +170,12 @@ func RecordTimes(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow, po
 		if ran := main.Terminated; ran != nil && !ran.FinishedAt.IsZero() {
 			keep(finishes, node, &ran.FinishedAt.Time)
 		}
+		_, known := admitted[pod.UID]
+		if at, ok := capacityAt(&pod, capacity); ok && !known {
+			admitted[pod.UID] = admission{Node: node, Created: pod.CreationTimestamp.Time, At: at}
+		}
 	}
-	if len(starts)+len(finishes) == commands && len(admitted) == len(recorded) {
+	if len(starts)+len(finishes)+len(admitted) == recorded {
 		return nil
 	}
 	patch := ctrlclient.MergeFrom(wf.DeepCopy())
@@ -198,12 +198,8 @@ func TimesUnrecorded(wf *wfv1.Workflow, workloads []kueue.Workload) bool {
 	if err != nil {
 		return true
 	}
-	for i := range workloads {
-		owner := metav1.GetControllerOf(&workloads[i])
-		if _, ok := AdmittedAt(&workloads[i]); !ok || owner == nil {
-			continue
-		}
-		if _, recorded := admitted[owner.UID]; !recorded {
+	for pod := range capacityTimes(workloads) {
+		if _, recorded := admitted[pod]; !recorded {
 			return true
 		}
 	}

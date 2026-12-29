@@ -76,7 +76,8 @@ func EditSchedule(schedule *agentzv1alpha1.WorkflowSchedule, req gatewayapi.Upda
 		spec.FailedRunsHistoryLimit = historyLimit(*req.FailedRunsHistoryLimit)
 	}
 	last := schedule.Status.LastScheduledAt
-	if resuming && spec.RunAt != nil && !spec.RunAt.After(now) && (last == nil || last.Before(spec.RunAt)) {
+	passed := resuming && spec.RunAt != nil && !spec.RunAt.After(now)
+	if passed && (last == nil || last.Before(spec.RunAt)) {
 		return ErrRunAtPassed
 	}
 	return nil

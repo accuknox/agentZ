@@ -61,16 +61,6 @@ type authorizationRequest struct {
 	ManualClient bool `json:"manual_client,omitempty"`
 }
 
-type authorizationRuntime struct {
-	discover func(context.Context, *pb.DiscoverAuthorizationRequest) (*pb.DiscoveredAuthorization, error)
-	begin    func(context.Context, *pb.BeginAuthorizationRequest) (*pb.AuthorizationChallenge, error)
-	complete func(context.Context, *pb.CompleteAuthorizationRequest) (*pb.AuthorizationResult, error)
-	poll     func(context.Context, *pb.AuthorizationRef) (*pb.AuthorizationResult, error)
-	status   func(context.Context, *pb.AuthorizationRef) (*pb.AuthorizationResult, error)
-	cancel   func(context.Context, *pb.AuthorizationRef) (*pb.AuthorizationResult, error)
-	models   func(context.Context, *pb.SubscriptionModelsRequest) (*pb.SubscriptionModels, error)
-}
-
 func (s *Service) hostedAuthorizations(a resourceAccess) *runtime.Authorizations {
 	target := configuration.Target{Reader: s.kube.authorityReader(), Writer: s.kube.client}
 	return runtime.HostedAuthorizations(target, a.namespace, a.owner, runtime.AuthorizationStore{
@@ -80,25 +70,10 @@ func (s *Service) hostedAuthorizations(a resourceAccess) *runtime.Authorizations
 	})
 }
 
-func (s *Service) authorizationRuntime(a resourceAccess) (authorizationRuntime, error) {
-	if a.installationID == "" {
-		local := s.hostedAuthorizations(a)
-		return authorizationRuntime{local.Discover, local.Begin, local.Complete, local.Poll, local.Status, local.Cancel, local.Models}, nil
-	}
-	conn, err := s.clusterConn(a.installationID)
-	if err != nil {
-		return authorizationRuntime{}, err
-	}
-	remote := pb.NewAuthorizationsClient(conn)
-	return authorizationRuntime{
-		discover: remoteCall(remote.Discover),
-		begin:    remoteCall(remote.Begin),
-		complete: remoteCall(remote.Complete),
-		poll:     remoteCall(remote.Poll),
-		status:   remoteCall(remote.Status),
-		cancel:   remoteCall(remote.Cancel),
-		models:   remoteCall(remote.Models),
-	}, nil
+func (s *Service) authorizationRuntime(a resourceAccess) (pb.AuthorizationsClient, error) {
+	return runtimeClient(s, a, &pb.Authorizations_ServiceDesc, pb.NewAuthorizationsClient, func(configuration.Target) any {
+		return s.hostedAuthorizations(a)
+	})
 }
 
 var authorizationFailures = map[pb.AuthorizationFailure]string{
@@ -140,7 +115,7 @@ func (s *Service) discoverAuthorization(ctx context.Context, a resourceAccess, e
 	}
 	ctx, cancel := context.WithTimeout(ctx, authorizationCallTimeout)
 	defer cancel()
-	found, err := target.discover(ctx, &pb.DiscoverAuthorizationRequest{
+	found, err := target.Discover(ctx, &pb.DiscoverAuthorizationRequest{
 		Scope:       a.configurationScope(),
 		EndpointUrl: endpoint,
 		KnownJson:   raw,
@@ -218,12 +193,12 @@ func (s *Service) saveAuthorization(ctx context.Context, a resourceAccess, id uu
 	if err != nil {
 		return gatewaydb.ProviderAuthorization{}, apiutil.RequestFailed(err)
 	}
-	installation, err := uuid.Parse(a.installationID)
+	installation, parseErr := uuid.Parse(a.installationID)
 	row, err := s.db.queries.GatewaySaveAuthorization(ctx, gatewaydb.GatewaySaveAuthorizationParams{
 		ID:               id,
 		OrganizationID:   a.organizationID,
 		WorkspaceID:      a.workspaceID,
-		InstallationID:   pgtype.UUID{Bytes: installation, Valid: err == nil},
+		InstallationID:   pgtype.UUID{Bytes: installation, Valid: parseErr == nil},
 		ActorID:          claims.UserID,
 		BrowserSessionID: claims.BrowserSessionID,
 		ResourceName:     name,
@@ -240,12 +215,18 @@ func (s *Service) saveAuthorization(ctx context.Context, a resourceAccess, id uu
 	return row, nil
 }
 
-// hostedIntent binds a sign-in on Hosted, where no cluster reserves the
-// resource first.
-func hostedIntent(a resourceAccess, id uuid.UUID, kind custody.Kind, resource custody.Resource, expected uuid.UUID, cfg any) ([]byte, *apiutil.APIError) {
+// signInIntent binds a sign-in that no credential reservation binds: one on
+// Hosted, or one for a subscription, whose provider's own save binds it later.
+func signInIntent(a resourceAccess, id uuid.UUID, kind custody.Kind, resource custody.Resource, expected uuid.UUID, cfg any) ([]byte, *apiutil.APIError) {
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, apiutil.RequestFailed(err)
+	}
+	var installation uuid.UUID
+	if a.installationID != "" {
+		if installation, err = uuid.Parse(a.installationID); err != nil {
+			return nil, apiutil.RequestFailed(err)
+		}
 	}
 	purpose := custody.PurposeCreate
 	if resource.UID != "" {
@@ -257,6 +238,7 @@ func hostedIntent(a resourceAccess, id uuid.UUID, kind custody.Kind, resource cu
 			Actor:            a.userID,
 			Organization:     a.organizationID,
 			Workspace:        a.workspaceID,
+			Installation:     installation,
 			Kind:             kind,
 			Purpose:          purpose,
 			Resource:         resource,
@@ -299,7 +281,7 @@ func (s *Service) beginAuthorization(ctx context.Context, a resourceAccess, row 
 	}
 	call, cancel := context.WithTimeout(ctx, authorizationCallTimeout)
 	defer cancel()
-	challenge, err := target.begin(call, &pb.BeginAuthorizationRequest{
+	challenge, err := target.Begin(call, &pb.BeginAuthorizationRequest{
 		Authorization: authorizationRef(a, row),
 		RedirectUrl:   request.RedirectURL,
 		Client:        envelope,
@@ -358,33 +340,27 @@ func (s *Service) storedCredential(ctx context.Context, row gatewaydb.ProviderAu
 	return &op, nil
 }
 
-func operationScope(op gatewaydb.CredentialOperation) credentialScope {
-	return credentialScope{
-		installationID: op.InstallationID,
-		organizationID: op.OrganizationID,
-		workspaceID:    op.WorkspaceID.String,
-		kind:           custody.Kind(op.Kind),
-		agentUID:       op.AgentUid,
-	}
-}
-
 // abandonCredential releases what a failed sign-in had reserved. The cluster
 // decides whether it was stored after all.
 func (s *Service) abandonCredential(ctx context.Context, op *gatewaydb.CredentialOperation) {
 	if op == nil {
 		return
 	}
-	_, apiErr := s.cancelCredential(context.WithoutCancel(ctx), operationScope(*op), op.ID)
+	scope := credentialScope{
+		installationID: op.InstallationID,
+		organizationID: op.OrganizationID,
+		workspaceID:    op.WorkspaceID.String,
+		kind:           custody.Kind(op.Kind),
+		agentUID:       op.AgentUid,
+	}
+	_, apiErr := s.cancelCredential(context.WithoutCancel(ctx), scope, op.ID)
 	if apiErr != nil && apiErr.Status >= http.StatusInternalServerError {
 		slog.WarnContext(ctx, "release sign-in reservation", slog.String("authorization_id", op.ID.String()), slog.Any("err", apiErr.Cause))
 	}
 }
 
 func errForeignAuthorization(cause string) *apiutil.APIError {
-	return apiutil.NewError(
-		http.StatusForbidden, "oauth_foreign", "This sign-in belongs to a different session. Start again.",
-		errors.New(cause),
-	)
+	return apiutil.NewError(http.StatusForbidden, "oauth_foreign", "This sign-in belongs to a different session. Start again.", errors.New(cause))
 }
 
 // authorizeRow checks that the caller started the sign-in in this browser
@@ -415,12 +391,10 @@ func (s *Service) authorizeRow(ctx context.Context, row gatewaydb.ProviderAuthor
 	if auth.targetID != "" && auth.targetID != installation {
 		return ctx, a, d, errForeignAuthorization("request names another target")
 	}
-	replaces := d.Purpose == custody.PurposeReplace
-
 	switch d.Kind {
 	case custody.KindAgentSecret:
-		var cfg secretstore.Configuration
-		if cfg, err = secretstore.ParseConfiguration(d.Configuration); err != nil {
+		cfg, err := secretstore.ParseConfiguration(d.Configuration)
+		if err != nil {
 			return ctx, a, d, apiutil.RequestFailed(err)
 		}
 		ctx = placedAgents(ctx)
@@ -436,22 +410,22 @@ func (s *Service) authorizeRow(ctx context.Context, row gatewaydb.ProviderAuthor
 			auth.targetID = installation
 		}
 		ctx = context.WithValue(ctx, authContextKey{}, auth)
-		operation := authorization.OperationCreateMCPConnection
-		creator := s.requireMCPCreator
-		if replaces {
-			operation = authorization.OperationReauthenticateMCPConnection
-		}
-		if d.Kind == custody.KindInferenceProvider {
-			operation, creator = authorization.OperationCreateInferenceProvider, s.requireInferenceCreator
-			if replaces {
-				operation = authorization.OperationUpdateInferenceProvider
-			}
-		}
+		replaces := d.Purpose == custody.PurposeReplace
 		var name string
 		if replaces {
 			name = row.ResourceName
 		}
-		if a, apiErr = s.configurationAccess(ctx, row.WorkspaceID, name, operation, true, creator); apiErr != nil {
+		operation, creator := authorization.OperationCreateMCPConnection, s.requireMCPCreator
+		switch {
+		case d.Kind == custody.KindInferenceProvider && replaces:
+			operation, creator = authorization.OperationUpdateInferenceProvider, s.requireInferenceCreator
+		case d.Kind == custody.KindInferenceProvider:
+			operation, creator = authorization.OperationCreateInferenceProvider, s.requireInferenceCreator
+		case replaces:
+			operation = authorization.OperationReauthenticateMCPConnection
+		}
+		a, apiErr = s.configurationAccess(ctx, row.WorkspaceID, name, operation, true, creator)
+		if apiErr != nil {
 			return ctx, a, d, apiErr
 		}
 	}
@@ -546,7 +520,7 @@ func (s *Service) completeAuthorization(ctx context.Context, req gatewayapi.Comp
 	}
 	call, cancel := context.WithTimeout(ctx, authorizationCallTimeout)
 	defer cancel()
-	result, err := target.complete(call, &pb.CompleteAuthorizationRequest{
+	result, err := target.Complete(call, &pb.CompleteAuthorizationRequest{
 		Authorization: authorizationRef(a, row),
 		State:         req.State,
 		Code:          ptr.Deref(req.Code, ""),
@@ -578,24 +552,17 @@ func (s *Service) abandonAuthorization(ctx context.Context, row gatewaydb.Provid
 // GetAuthorization handles GET /api/authorization/{authorizationId}. It reads
 // the target's evidence, which finishes a sign-in whose reply was lost.
 func (s *Service) GetAuthorization(w http.ResponseWriter, r *http.Request, id gatewayapi.AuthorizationIDPath) {
-	s.advanceAuthorization(w, r, id, func(ctx context.Context, target authorizationRuntime, ref *pb.AuthorizationRef) (*pb.AuthorizationResult, error) {
-		return target.status(ctx, ref)
-	})
+	s.advanceAuthorization(w, r, id, false)
 }
 
 // PollAuthorization handles POST /api/authorization/{authorizationId}/poll.
 func (s *Service) PollAuthorization(w http.ResponseWriter, r *http.Request, id gatewayapi.AuthorizationIDPath) {
-	s.advanceAuthorization(w, r, id, func(ctx context.Context, target authorizationRuntime, ref *pb.AuthorizationRef) (*pb.AuthorizationResult, error) {
-		result, err := target.poll(ctx, ref)
-		if err == nil && result.Failure == pb.AuthorizationFailure_AUTHORIZATION_FAILURE_USED {
-			// An earlier poll finished it, and only its reply was lost.
-			return target.status(ctx, ref)
-		}
-		return result, err
-	})
+	s.advanceAuthorization(w, r, id, true)
 }
 
-func (s *Service) advanceAuthorization(w http.ResponseWriter, r *http.Request, id uuid.UUID, advance func(context.Context, authorizationRuntime, *pb.AuthorizationRef) (*pb.AuthorizationResult, error)) {
+// advanceAuthorization reads the target's evidence of a sign-in, after it polls
+// the provider if poll is set.
+func (s *Service) advanceAuthorization(w http.ResponseWriter, r *http.Request, id uuid.UUID, poll bool) {
 	ctx, row, a, d, apiErr := s.loadAuthorization(r.Context(), id)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -613,11 +580,19 @@ func (s *Service) advanceAuthorization(w http.ResponseWriter, r *http.Request, i
 	call, cancel := context.WithTimeout(ctx, authorizationCallTimeout)
 	defer cancel()
 	ref := authorizationRef(a, row)
-	result, err := advance(call, target, ref)
+	advance := target.Status
+	if poll {
+		advance = target.Poll
+	}
+	result, err := advance(call, ref)
+	if poll && err == nil && result.Failure == pb.AuthorizationFailure_AUTHORIZATION_FAILURE_USED {
+		// An earlier poll finished it, and only its reply was lost.
+		result, err = target.Status(call, ref)
+	}
 	overdue := row.AnsweredAt.Valid && time.Since(row.AnsweredAt.Time) > authorizationCallTimeout
 	if err == nil && overdue && result.State == pb.AuthorizationState_AUTHORIZATION_STATE_WAITING {
 		// The code was lost on its way, and the browser cannot send it again.
-		result, err = target.cancel(call, ref)
+		result, err = target.Cancel(call, ref)
 	}
 	if err != nil {
 		apiutil.WriteError(w, r, clusterCallError(err))
@@ -649,25 +624,26 @@ func (s *Service) CancelAuthorization(w http.ResponseWriter, r *http.Request, id
 	if err == nil {
 		call, cancel := context.WithTimeout(ctx, authorizationCallTimeout)
 		defer cancel()
-		result, err = target.cancel(call, authorizationRef(a, row))
+		result, err = target.Cancel(call, authorizationRef(a, row))
 	}
 	view := gatewayapi.Authorization{
 		Id:      row.ID,
 		State:   gatewayapi.AuthorizationFailed,
 		Message: "Sign-in canceled.",
 	}
-	if a.installationID == "" {
+	switch {
+	case a.installationID != "":
 		if err != nil {
-			apiutil.WriteError(w, r, clusterCallError(err))
-			return
+			slog.WarnContext(ctx, "cancel provider sign-in", slog.String("authorization_id", d.Operation.String()), slog.Any("err", err))
 		}
-		var apiErr *apiutil.APIError
-		if view, apiErr = s.cancelHostedSave(ctx, view, row, d, result); apiErr != nil {
-			apiutil.WriteError(w, r, apiErr)
-			return
-		}
-	} else if err != nil {
-		slog.WarnContext(ctx, "cancel provider sign-in", slog.String("authorization_id", d.Operation.String()), slog.Any("err", err))
+	case err != nil:
+		apiErr = clusterCallError(err)
+	default:
+		view, apiErr = s.cancelHostedSave(ctx, view, row, d, result)
+	}
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, view)
 }
@@ -697,7 +673,8 @@ func (s *Service) signInChange(ctx context.Context, row gatewaydb.ProviderAuthor
 		return change, err
 	}
 	sameScope := change.OrganizationID == row.OrganizationID && change.WorkspaceID == row.WorkspaceID && change.InstallationID == ""
-	if !sameScope || change.ActorID != row.ActorID || change.Kind != kind || change.Name != name || change.Action != action {
+	sameChange := change.ActorID == row.ActorID && change.Kind == kind && change.Name == name && change.Action == action
+	if !sameScope || !sameChange {
 		return gatewaydb.ConfigurationChange{}, pgx.ErrNoRows
 	}
 	var request authorizationRequest
@@ -756,7 +733,8 @@ func (s *Service) settleAuthorization(ctx context.Context, a resourceAccess, row
 			return view, apiErr
 		}
 		view.State, view.Message = gatewayapi.AuthorizationWaiting, "Finishing the sign-in."
-		if stored != nil && (stored.State == gatewaydb.CredentialStateClosing || stored.State == gatewaydb.CredentialStateClosed) {
+		closed := stored != nil && (stored.State == gatewaydb.CredentialStateClosing || stored.State == gatewaydb.CredentialStateClosed)
+		if closed {
 			view.State, view.Message = gatewayapi.AuthorizationFailed, "This sign-in ended before it finished. Start again."
 		}
 		return view, nil
@@ -842,7 +820,8 @@ func (s *Service) activateAuthorization(ctx context.Context, view gatewayapi.Aut
 	credential := credentialView(op)
 	view.Credential, view.State, view.Message = &credential, gatewayapi.AuthorizationCompleted, "Signed in. "+credential.Message
 	switch op.State {
-	case gatewaydb.CredentialStateClosing, gatewaydb.CredentialStateClosed, gatewaydb.CredentialStateRemoving, gatewaydb.CredentialStateRemoved:
+	case gatewaydb.CredentialStateClosing, gatewaydb.CredentialStateClosed,
+		gatewaydb.CredentialStateRemoving, gatewaydb.CredentialStateRemoved:
 		view.State, view.Message = gatewayapi.AuthorizationFailed, credential.Message
 	}
 	return view, nil
@@ -854,29 +833,29 @@ func (s *Service) saveHostedAuthorization(ctx context.Context, a resourceAccess,
 		return view, apiutil.RequestFailed(fmt.Errorf("decode sign-in: %w", err))
 	}
 	var apiErr *apiutil.APIError
-	if d.Kind == custody.KindAgentSecret {
+	write := &pb.MCPConnectionWrite{}
+	switch {
+	case d.Kind == custody.KindAgentSecret:
 		view.Warning, apiErr = s.saveSignedInSecret(ctx, a, row, d, request)
-	} else {
-		write := &pb.MCPConnectionWrite{}
-		if d.Purpose == custody.PurposeCreate {
-			cfg, err := internalmcp.ParseConfiguration(d.Configuration)
-			if err != nil {
-				return view, apiutil.RequestFailed(err)
-			}
-			spec, err := cfg.Spec()
-			if err != nil {
-				return view, apiutil.RequestFailed(err)
-			}
-			if write.SpecJson, err = json.Marshal(spec); err != nil {
-				return view, apiutil.RequestFailed(err)
-			}
+	case d.Purpose == custody.PurposeCreate:
+		cfg, err := internalmcp.ParseConfiguration(d.Configuration)
+		if err != nil {
+			return view, apiutil.RequestFailed(err)
 		}
-		_, apiErr = s.saveMCPConnection(
-			ctx, a, row.ResourceName, row.ID, request.Revision, write,
-			&hostedMCPCredential{signIn: authorizationRef(a, row)},
-		)
+		spec, err := cfg.Spec()
+		if err != nil {
+			return view, apiutil.RequestFailed(err)
+		}
+		if write.SpecJson, err = json.Marshal(spec); err != nil {
+			return view, apiutil.RequestFailed(err)
+		}
+		fallthrough
+	default:
+		credential := &hostedMCPCredential{signIn: authorizationRef(a, row)}
+		_, apiErr = s.saveMCPConnection(ctx, a, row.ResourceName, row.ID, request.Revision, write, credential)
 	}
-	if apiErr != nil && (apiErr.Status == http.StatusConflict || apiErr.Status == http.StatusNotFound) {
+	raced := apiErr != nil && (apiErr.Status == http.StatusConflict || apiErr.Status == http.StatusNotFound)
+	if raced {
 		// A concurrent read or the repair job may have settled this save, and
 		// what it saved may be gone.
 		change, err := s.signInChange(ctx, row, d)
@@ -913,11 +892,10 @@ func (s *Service) StartMCPConnectionAuthorization(w http.ResponseWriter, r *http
 	}
 	name := strings.TrimSpace(req.Name)
 	a, apiErr := s.mcpAccess(ctx, ptr.Deref(params.XAgentZWorkspaceID, ""), "", authorization.OperationCreateMCPConnection)
-	if apiErr != nil {
-		s.rejectResource(w, r, a, name, apiErr)
-		return
+	var view gatewayapi.Authorization
+	if apiErr == nil {
+		view, apiErr = s.startMCPAuthorization(ctx, a, name, req)
 	}
-	view, apiErr := s.startMCPAuthorization(ctx, a, name, req)
 	if apiErr != nil {
 		s.rejectResource(w, r, a, name, apiErr)
 		return
@@ -993,7 +971,7 @@ func (s *Service) startMCPAuthorization(ctx context.Context, a resourceAccess, n
 
 	request := authorizationRequest{RedirectURL: redirect, ManualClient: req.Client != nil}
 	if a.installationID == "" {
-		intent, apiErr := hostedIntent(a, req.Id, custody.KindMCPConnection, custody.Resource{}, uuid.Nil, cfg)
+		intent, apiErr := signInIntent(a, req.Id, custody.KindMCPConnection, custody.Resource{}, uuid.Nil, cfg)
 		if apiErr != nil {
 			return zero, apiErr
 		}
@@ -1015,7 +993,8 @@ func (s *Service) startAuthorization(ctx context.Context, a resourceAccess, id u
 			"This runs on your own cluster. Encrypt the client ID and secret before you submit them",
 			errors.New("plaintext OAuth client submitted for a customer cluster"))
 	}
-	if a.installationID == "" && client != nil && (ptr.Deref(manual.ClientId, "") == "" || ptr.Deref(manual.ClientSecret, "") == "") {
+	incomplete := ptr.Deref(manual.ClientId, "") == "" || ptr.Deref(manual.ClientSecret, "") == ""
+	if a.installationID == "" && client != nil && incomplete {
 		return gatewayapi.Authorization{}, invalidRequest(
 			gatewayapi.FieldError{Field: "client.client_id", Message: "required"},
 			gatewayapi.FieldError{Field: "client.client_secret", Message: "required"},
@@ -1126,7 +1105,7 @@ func (s *Service) startMCPReauthorization(ctx context.Context, a resourceAccess,
 	// Older connections may not have a revision, which matches the zero value.
 	expected, _ := uuid.Parse(internalmcp.Revision(&conn))
 	resourceID, _ := uuid.Parse(conn.Annotations[configuration.ResourceID])
-	intent, apiErr := hostedIntent(a, req.Id, custody.KindMCPConnection, custody.Resource{ID: resourceID, UID: conn.UID}, expected, cfg)
+	intent, apiErr := signInIntent(a, req.Id, custody.KindMCPConnection, custody.Resource{ID: resourceID, UID: conn.UID}, expected, cfg)
 	if apiErr != nil {
 		return zero, apiErr
 	}
@@ -1222,7 +1201,7 @@ func (s *Service) startSubscriptionAuthorization(w http.ResponseWriter, r *http.
 		}
 		resource.UID = provider.UID
 	}
-	intent, apiErr := subscriptionIntent(a, id, resource, cfg)
+	intent, apiErr := signInIntent(a, id, custody.KindInferenceProvider, resource, uuid.Nil, cfg)
 	var view gatewayapi.Authorization
 	if apiErr == nil {
 		view, apiErr = s.startAuthorization(ctx, a, id, name, intent, authorizationRequest{Revision: revision}, nil, nil)
@@ -1234,26 +1213,6 @@ func (s *Service) startSubscriptionAuthorization(w http.ResponseWriter, r *http.
 	apiutil.WriteJSON(w, http.StatusOK, view)
 }
 
-func subscriptionIntent(a resourceAccess, id uuid.UUID, resource custody.Resource, cfg runtime.SubscriptionConfiguration) ([]byte, *apiutil.APIError) {
-	intent, apiErr := hostedIntent(a, id, custody.KindInferenceProvider, resource, uuid.Nil, cfg)
-	if apiErr != nil || a.installationID == "" {
-		return intent, apiErr
-	}
-	// The provider's own save binds the credential on a customer cluster, so
-	// only the target is added here.
-	d, err := custody.ParseDescriptor(intent)
-	if err == nil {
-		d.Installation, err = uuid.Parse(a.installationID)
-	}
-	if err == nil {
-		intent, err = jsonv2.Marshal(d)
-	}
-	if err != nil {
-		return nil, apiutil.RequestFailed(err)
-	}
-	return intent, nil
-}
-
 func (s *Service) refreshSubscriptionModels(w http.ResponseWriter, r *http.Request, access resourceAccess, provider *agentzv1alpha1.InferenceProvider) {
 	if !provider.Spec.Kind.IsSubscription() {
 		writeProviderInputError(w, r, &inference.InputError{
@@ -1262,7 +1221,8 @@ func (s *Service) refreshSubscriptionModels(w http.ResponseWriter, r *http.Reque
 		})
 		return
 	}
-	if apiErr := s.checkSubscription(r.Context(), access.organizationID, provider.Spec.Kind); apiErr != nil {
+	apiErr := s.checkSubscription(r.Context(), access.organizationID, provider.Spec.Kind)
+	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
@@ -1273,7 +1233,7 @@ func (s *Service) refreshSubscriptionModels(w http.ResponseWriter, r *http.Reque
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), authorizationCallTimeout)
 	defer cancel()
-	found, err := target.models(ctx, &pb.SubscriptionModelsRequest{
+	found, err := target.Models(ctx, &pb.SubscriptionModelsRequest{
 		Scope:    access.configurationScope(),
 		Name:     provider.Name,
 		Revision: configuration.Revision(provider),
@@ -1385,7 +1345,7 @@ func (s *Service) startSecretAuthorization(ctx context.Context, name string, req
 		if apiErr := s.secretKeyFree(ctx, a.namespace, name, key); apiErr != nil {
 			return zero, apiErr
 		}
-		intent, apiErr := hostedIntent(a, req.Id, custody.KindAgentSecret, custody.Resource{}, uuid.Nil, cfg)
+		intent, apiErr := signInIntent(a, req.Id, custody.KindAgentSecret, custody.Resource{}, uuid.Nil, cfg)
 		if apiErr != nil {
 			return zero, apiErr
 		}
@@ -1457,6 +1417,9 @@ func (s *Service) saveSignedInSecret(ctx context.Context, a resourceAccess, row 
 	if apiErr != nil {
 		return nil, apiErr
 	}
+	if uid != cfg.AgentUID {
+		return nil, authorizationRefused(pb.AuthorizationFailure_AUTHORIZATION_FAILURE_RESOURCE_CHANGED)
+	}
 	secret := hostedSecret(ns, secretstore.ObjectName(cfg.AgentUID, cfg.Key), tenant, agentzv1alpha1.SecretSpec{
 		ResourceAudit: agentzv1alpha1.ResourceAudit{
 			CreatedByUserID:      row.ActorID,
@@ -1469,9 +1432,6 @@ func (s *Service) saveSignedInSecret(ctx context.Context, a resourceAccess, row 
 		OAuth:    cfg.OAuth.Spec(),
 		Revision: row.ID.String(),
 	})
-	if uid != cfg.AgentUID {
-		return nil, authorizationRefused(pb.AuthorizationFailure_AUTHORIZATION_FAILURE_RESOURCE_CHANGED)
-	}
 	secretwebhook.ApplyDefaults(&secret.Spec, a.destinations())
 	if err := secretwebhook.Validate(secret, a.destinations()); err != nil {
 		return nil, mapKubeHTTPError("create secret", err)
@@ -1538,9 +1498,10 @@ func (s *Service) storeSignedInSecret(ctx context.Context, a resourceAccess, cha
 			return apiutil.RequestFailed(err)
 		}
 	}
-	if current == nil || string(current.UID) != change.Uid {
+	switch {
+	case current == nil || string(current.UID) != change.Uid:
 		err = status.Error(codes.Aborted, "the secret was deleted")
-	} else if change.Revision == "" {
+	case change.Revision == "":
 		err = s.hostedAuthorizations(a).Take(ctx, signIn)
 	}
 	if err != nil {

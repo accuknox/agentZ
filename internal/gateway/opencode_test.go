@@ -25,8 +25,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/accuknox/agentz/internal/agentexec"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/native"
 	"github.com/accuknox/agentz/internal/runtime"
 	inputworkflow "github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -298,7 +300,7 @@ func TestPromptAttribution(t *testing.T) {
 		userID:    "user_test",
 		userName:  "Terminal user",
 	}
-	route := &opencodeRouteMatch{ID: "session.prompt"}
+	route := &native.Match{ID: "session.prompt"}
 	if err := attributeOpenCodePrompt(req, route, auth); err != nil {
 		t.Fatal(err)
 	}
@@ -307,8 +309,8 @@ func TestPromptAttribution(t *testing.T) {
 		t.Fatal(err)
 	}
 	metadata := *body.Metadata
-	_, forgedInput := metadata[opencodeInputMetadataKey]
-	forgedQueue := forgedInput || metadata[unprocessedStepsKey] != nil || metadata[inputworkflow.RunMetadataKey] != nil
+	_, forgedInput := metadata[agentexec.InputKey]
+	forgedQueue := forgedInput || metadata[agentexec.UnprocessedStepsKey] != nil || metadata[inputworkflow.RunMetadataKey] != nil
 	if forgedQueue || metadata["client"] != "tui" {
 		t.Fatalf("metadata = %v", metadata)
 	}
@@ -381,7 +383,8 @@ func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
  "attachments":[],"model":{"modelID":"test","providerID":"local"}
  }`)
 	q.input = row
-	if _, err := service.admitChatInput(t.Context(), resourceAccess{namespace: testWorkspaceNS}, row, false); err == nil {
+	_, err := service.admitChatInput(t.Context(), resourceAccess{namespace: testWorkspaceNS}, row, false)
+	if err == nil {
 		t.Fatal("a lost response was treated as confirmed admission")
 	}
 	if q.input.MessageID != "msg_test" || q.input.State != "sending" {
@@ -390,7 +393,7 @@ func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
 	restarted, queries, _ := readinessService(t, agent, readinessAgent(agentzv1alpha1.ConditionTypeReady))
 	restarted.kube.clientset = service.kube.clientset
 	queries.input = q.input
-	row, err := restarted.admitChatInput(t.Context(), resourceAccess{namespace: testWorkspaceNS}, queries.input, false)
+	row, err = restarted.admitChatInput(t.Context(), resourceAccess{namespace: testWorkspaceNS}, queries.input, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,10 +409,11 @@ func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
 		t.Fatalf("lost native skills: %v", prompt.Skills)
 	}
 	metadata := *prompt.Metadata
-	if got := metadata[unprocessedStepsKey].([]any); len(got) != 1 || got[0] != "batch.extract" {
+	got := metadata[agentexec.UnprocessedStepsKey].([]any)
+	if len(got) != 1 || got[0] != "batch.extract" {
 		t.Fatalf("missing unprocessed attempts: %v", metadata)
 	}
-	if *prompt.Id != "msg_test" || metadata[opencodeInputMetadataKey] != row.ID.String() {
+	if *prompt.Id != "msg_test" || metadata[agentexec.InputKey] != row.ID.String() {
 		t.Fatalf("used id %s, metadata %v", *prompt.Id, metadata)
 	}
 	actor := messageActor(t, metadata)
@@ -434,11 +438,13 @@ func TestChatInputReplicasShareReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row.State == "delivered" || q.input.State != "delivered" || q.input.Revision != input.Revision+1 || agent.sends.Load() != 1 {
+	saved := q.input.State == "delivered" && q.input.Revision == input.Revision+1
+	if row.State == "delivered" || !saved || agent.sends.Load() != 1 {
 		t.Fatalf("second receipt = %q, saved = %q revision %d, sends = %d", row.State, q.input.State, q.input.Revision, agent.sends.Load())
 	}
 	q.input.DispatchID++
-	if _, err := second.admitChatInput(t.Context(), access, input, false); !errors.Is(err, pgx.ErrNoRows) {
+	_, err = second.admitChatInput(t.Context(), access, input, false)
+	if !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("different dispatch returned %v", err)
 	}
 }
@@ -525,7 +531,7 @@ func chatInputRow(t *testing.T, origin gatewaydb.ChatInputOrigin) gatewaydb.Chat
 
 func messageActor(t *testing.T, metadata map[string]any) gatewayapi.MessageActor {
 	t.Helper()
-	raw, err := json.Marshal(metadata[opencodeActorMetadataKey])
+	raw, err := json.Marshal(metadata[agentexec.ActorKey])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -564,7 +570,7 @@ func (q *metadataQueries) GatewaySessionMetadata(_ context.Context, arg gatewayd
 func TestSessionGetAndUnchangedListReuseMetadata(t *testing.T) {
 	q := new(metadataQueries)
 	s := &Service{db: database{queries: q}}
-	route := &opencodeRouteMatch{
+	route := &native.Match{
 		Method: http.MethodGet,
 		ID:     "session.get",
 		Params: map[string]string{"sessionID": "ses_one"},
@@ -610,6 +616,7 @@ type pendingChats struct {
 	started chan string
 }
 
+// GatewayChatInputTargets reports one Hosted workspace with pending input.
 func (q *pendingChats) GatewayChatInputTargets(context.Context) ([]gatewaydb.GatewayChatInputTargetsRow, error) {
 	return []gatewaydb.GatewayChatInputTargetsRow{{WorkspaceIds: []string{"ws"}}}, nil
 }
@@ -676,12 +683,14 @@ type pendingTargets struct {
 	targets []gatewaydb.GatewayChatInputTargetsRow
 }
 
+// GatewayChatInputTargets returns the current installations.
 func (q *pendingTargets) GatewayChatInputTargets(context.Context) ([]gatewaydb.GatewayChatInputTargetsRow, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return slices.Clone(q.targets), nil
 }
 
+// GatewayPendingChatInputs returns more queued results than one installation may deliver at once.
 func (q *pendingTargets) GatewayPendingChatInputs(_ context.Context, args gatewaydb.GatewayPendingChatInputsParams) ([]gatewaydb.GatewayPendingChatInputsRow, error) {
 	ws := args.WorkspaceIds[0]
 	var rows []gatewaydb.GatewayPendingChatInputsRow
@@ -767,6 +776,7 @@ func TestChatWorkerWakesAfterReconnect(t *testing.T) {
 
 type pipedEvents struct{ body io.ReadCloser }
 
+// RoundTrip answers with the piped event stream.
 func (p pipedEvents) RoundTrip(*http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: p.body}, nil
 }

@@ -1418,7 +1418,7 @@ paths:
       - $ref: '#/components/parameters/ClusterIDPath'
       responses:
         '201':
-          description: Invitation issued. Its secret value is returned only once.
+          description: Invitation issued. The invitation token is returned only once.
           content:
             application/json:
               schema:
@@ -11040,7 +11040,7 @@ components:
           $ref: '#/components/schemas/Cluster'
         invitation:
           type: string
-          description: Single-use secret for the worker installation.
+          description: Single-use invitation token for the worker installation.
 
     Tenant:
       type: object
@@ -11049,6 +11049,10 @@ components:
         byoc_enabled:
           type: boolean
           description: Whether the organization can register clusters and place new General workspaces on them.
+        cluster_addresses:
+          type: array
+          items: {type: string}
+          description: Host and port pairs that customer clusters connect out to. Absent when this installation accepts no clusters.
         allow_claude_subscription:
           type: boolean
           description: Whether external Claude Code and Desktop agents may use Claude subscriptions.

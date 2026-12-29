@@ -334,7 +334,7 @@ export function QuestionDock({
                         className="field-sizing-content max-h-32 min-h-9 resize-none scroll-mb-3 rounded-none border-0 pt-0 pb-2.5 focus-visible:ring-0 dark:bg-transparent"
                         disabled={pending}
                         rows={1}
-                        placeholder="Your answer…"
+                        placeholder="Your answer..."
                         value={entry.custom[tab] ?? ""}
                         onFocus={(event) =>
                           event.currentTarget.scrollIntoView({ block: "nearest" })

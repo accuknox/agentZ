@@ -288,9 +288,9 @@ export function McpSheet({
   const unsupported = authMode === "oauth" ? signInUnsupported : undefined
   const submitDisabledReason = unsupported ?? submitBlocker()
   let submitLabel = "Add connection"
-  if (isSubmitting) submitLabel = "Adding connection…"
-  if (isDiscoveryPendingForCurrentURL) submitLabel = "Discovering OAuth…"
-  if (oauthPopupFlowId) submitLabel = "Waiting for OAuth…"
+  if (isSubmitting) submitLabel = "Adding connection..."
+  if (isDiscoveryPendingForCurrentURL) submitLabel = "Discovering OAuth..."
+  if (oauthPopupFlowId) submitLabel = "Waiting for OAuth..."
   const submitButton = (
     <LoadingButton
       pending={submitPending}

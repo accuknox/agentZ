@@ -1110,7 +1110,7 @@ export type WatchClustersEvent = {
 export type CreateClusterEnrollmentResponse = {
   cluster: Cluster
   /**
-   * Single-use secret for the worker installation.
+   * Single-use invitation token for the worker installation.
    */
   invitation: string
 }
@@ -1120,6 +1120,10 @@ export type Tenant = {
    * Whether the organization can register clusters and place new General workspaces on them.
    */
   byoc_enabled: boolean
+  /**
+   * Host and port pairs that customer clusters connect out to. Absent when this installation accepts no clusters.
+   */
+  cluster_addresses?: Array<string>
   /**
    * Whether external Claude Code and Desktop agents may use Claude subscriptions.
    */
@@ -8053,7 +8057,7 @@ export type CreateClusterEnrollmentError =
 
 export type CreateClusterEnrollmentResponses = {
   /**
-   * Invitation issued. Its secret value is returned only once.
+   * Invitation issued. The invitation token is returned only once.
    */
   201: CreateClusterEnrollmentResponse
 }

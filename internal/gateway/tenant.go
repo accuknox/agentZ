@@ -158,8 +158,13 @@ func (s *Service) tenantView(ctx context.Context, claims gatewayClaims, tenant *
 	if err != nil {
 		return gatewayapi.Tenant{}, err
 	}
+	var clusterAddresses *[]string
+	if s.cfg.SPIFFEWorkloadAPI != "" {
+		clusterAddresses = &[]string{s.cfg.Enrollment.PublicGatewayAddress, s.cfg.Enrollment.PublicSPIREAddress}
+	}
 	return gatewayapi.Tenant{
 		ByocEnabled:                     tenant.Spec.Experimental.BYOC,
+		ClusterAddresses:                clusterAddresses,
 		AllowClaudeSubscription:         new(tenant.Spec.AllowClaudeSubscription),
 		SkillCapabilities:               capabilities.skill,
 		McpConnectionCapabilities:       capabilities.mcp,

@@ -4331,7 +4331,7 @@ components:
         cluster:
           $ref: '#/components/schemas/Cluster'
         invitation:
-          description: Single-use secret for the worker installation.
+          description: Single-use invitation token for the worker installation.
           type: string
       required:
       - cluster
@@ -24294,6 +24294,11 @@ components:
         byoc_enabled:
           description: Whether the organization can register clusters and place new General workspaces on them.
           type: boolean
+        cluster_addresses:
+          description: Host and port pairs that customer clusters connect out to. Absent when this installation accepts no clusters.
+          items:
+            type: string
+          type: array
         guardrail_connection_capabilities:
           $ref: '#/components/schemas/ResourceCapabilities'
         guardrail_event_capabilities:
@@ -28691,7 +28696,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CreateClusterEnrollmentResponse'
-          description: Invitation issued. Its secret value is returned only once.
+          description: Invitation issued. The invitation token is returned only once.
         "401":
           $ref: '#/components/responses/Unauthorized'
         "403":

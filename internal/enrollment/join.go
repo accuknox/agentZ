@@ -67,7 +67,7 @@ func Join(ctx context.Context, kube ctrlclient.Client, cfg JoinConfig) error {
 	}
 	host, port, err := net.SplitHostPort(invitation.SPIREAddress)
 	if err != nil {
-		return fmt.Errorf("the invitation has an invalid SPIRE address: %w", err)
+		return fmt.Errorf("the invitation token has an invalid SPIRE address: %w", err)
 	}
 	if err := claimCluster(ctx, kube, invitation); err != nil {
 		return err
@@ -148,7 +148,7 @@ func claimCluster(ctx context.Context, kube ctrlclient.Client, invitation Invita
 	}
 	if *installation.Spec.Identity != want {
 		return fmt.Errorf("this cluster already belongs to AgentZ installation %s. "+
-			"Use an invitation for that installation, or a different cluster", installation.Spec.Identity.InstallationID)
+			"Use an invitation token from that installation, or a different cluster", installation.Spec.Identity.InstallationID)
 	}
 	return nil
 }

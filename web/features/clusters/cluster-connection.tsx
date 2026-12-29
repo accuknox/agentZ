@@ -1,4 +1,4 @@
-import { Activity, Blocks, ChevronRight, CircleAlert, Plug } from "lucide-react"
+import { Activity, Blocks, ChevronRight, CircleAlert, CircleX, Plug } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Status } from "@/components/status"
 import { Button } from "@/components/ui/button"
@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/table"
 import type { Cluster } from "@/lib/gateway/client"
 import { ClusterSheet } from "./cluster-sheet"
+import { prerequisitesGuide, SetupPanel, WorkerStatus } from "./cluster-setup"
 
 const connections: Record<Cluster["connection"]["state"], string> = {
   never_connected: "Not connected yet",
@@ -146,5 +147,51 @@ function FeatureSupport({ cluster }: { cluster: Cluster }) {
         </TableBody>
       </Table>
     </ClusterSheet>
+  )
+}
+
+export function ClusterReadiness({ cluster }: { cluster: Cluster }) {
+  const { availability, connection } = cluster
+  const connected = connection.state === "connected"
+  const notReady = connected && connection.readiness.state === "not_ready"
+  const failures = connection.readiness.checks
+    .filter(({ ready }) => !ready)
+    .map(({ message }) => message)
+  if (notReady && !failures.length && availability.message) failures.push(availability.message)
+  let title = "Checking the cluster"
+  let description = "The worker is connected and checking the cluster."
+  let label = "Checking readiness"
+  if (notReady) {
+    title = "Fix the cluster"
+    description = "The worker found problems with the prerequisites."
+    label = "Not ready"
+  }
+  if (!connected) {
+    title = "Reconnect the worker"
+    description =
+      connection.guidance ??
+      "The worker isn't connected to the CP. Check that it's running on the cluster."
+    label = connections[connection.state]
+  }
+
+  return (
+    <SetupPanel
+      description={description}
+      id="cluster-readiness"
+      guide={notReady ? prerequisitesGuide : undefined}
+      status={<WorkerStatus label={label} state={connected && !notReady ? "waiting" : "offline"} />}
+      title={title}
+    >
+      {notReady && failures.length ? (
+        <ul className="divide-y rounded-lg border text-sm">
+          {failures.map((message) => (
+            <li className="flex items-start gap-2.5 px-3 py-2.5" key={message}>
+              <CircleX aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
+              {message}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </SetupPanel>
   )
 }

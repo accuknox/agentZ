@@ -7,7 +7,7 @@ import {
 } from "@/components/administration"
 import { RequestError } from "@/components/request-error"
 import { ClusterDetail } from "@/features/clusters/cluster-detail"
-import { canRegisterCluster, getCluster } from "@/data/clusters"
+import { canRegisterCluster, getCluster, getClusterAddresses } from "@/data/clusters"
 import { missingRoute, RememberRoute } from "@/data/route-memory"
 type Props = PageProps<"/orgs/[orgSlug]/clusters/[clusterId]">
 
@@ -29,9 +29,10 @@ export default function ClusterPage(props: Props) {
 
 async function ClusterSetup({ params }: Props) {
   const { orgSlug, clusterId } = await params
-  const [result, canRegister] = await Promise.all([
+  const [result, canRegister, addresses] = await Promise.all([
     getCluster(orgSlug, clusterId),
     canRegisterCluster(orgSlug),
+    getClusterAddresses(orgSlug),
   ])
   if (result === undefined) {
     return (
@@ -59,6 +60,7 @@ async function ClusterSetup({ params }: Props) {
         organizationId={result.organizationId}
         orgSlug={orgSlug}
         canRegister={canRegister === true}
+        addresses={addresses}
       />
     </>
   )

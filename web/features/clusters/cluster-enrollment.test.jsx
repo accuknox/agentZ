@@ -45,8 +45,8 @@ test("no invitation is claimed without one from this page", () => {
   expect(invitationStatus({ error: "Lost", replacedId: "first" }, "first")).toBe("none")
   const html = renderEnrollment(cluster("first"), true)
   expect(html).toContain("Replace invitation")
-  expect(html).toContain("Replace it if you no longer have a copy")
-  expect(html).not.toContain("Copy invitation")
+  expect(html).toContain("The token is no longer shown")
+  expect(html).not.toContain("Copy invitation token")
   expect(html).not.toContain("was replaced")
   expect(html).not.toContain("aria-busy")
 })
@@ -58,7 +58,6 @@ test("turning off registration blocks invitations for unjoined clusters but keep
   expect(reserved).not.toContain("Create invitation")
   const pending = renderEnrollment(cluster("first"), false)
   expect(pending).not.toContain("Replace invitation")
-  expect(pending).not.toContain("Replace it if you no longer have a copy")
   expect(pending).toContain("Cancel invitation")
 })
 
@@ -66,4 +65,10 @@ test("a previously joined installation can rejoin with registration off", () => 
   const joined = (state) => renderEnrollment({ ...cluster("first", state), joined: true }, false)
   expect(joined("disconnected")).toContain(">Rejoin<")
   expect(joined("pending")).toContain("Replace invitation")
+})
+
+test("the invitation links to the worker guide before and after it is created", () => {
+  const guide = "self-hosting-guide/worker.md"
+  expect(renderEnrollment(cluster("first"), true)).toContain(guide)
+  expect(renderEnrollment(cluster(), true)).toContain(guide)
 })

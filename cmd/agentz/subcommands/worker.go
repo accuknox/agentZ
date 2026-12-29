@@ -69,7 +69,7 @@ var workerEnrollCmd = &cli.Command{
 	Flags: []cli.Flag{
 		&cli.StringFlag{
 			Name:  "invitation-file",
-			Usage: "Invitation copied from AgentZ",
+			Usage: "File with the invitation token copied from AgentZ",
 			Value: "/run/agentz/invitation/invitation",
 		},
 		&cli.StringFlag{

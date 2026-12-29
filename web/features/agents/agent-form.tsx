@@ -300,7 +300,7 @@ function SandboxSelect({
             className="flex items-center gap-2 px-2 py-1.5 text-xs text-muted-foreground"
           >
             {loading ? <Spinner aria-hidden="true" /> : null}
-            {loading ? "Loading sandboxes…" : "Scroll for more sandboxes"}
+            {loading ? "Loading sandboxes..." : "Scroll for more sandboxes"}
           </div>
         ) : null}
         {error ? (

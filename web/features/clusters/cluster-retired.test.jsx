@@ -11,7 +11,11 @@ mock.module("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }))
 mock.module("@/components/confirm-delete-dialog", () => ({ ConfirmDeleteDialog: () => null }))
-mock.module("@/data/clusters", () => ({ canRegisterCluster: async () => true, getCluster }))
+mock.module("@/data/clusters", () => ({
+  canRegisterCluster: async () => true,
+  getCluster,
+  getClusterAddresses: async () => [],
+}))
 mock.module("@/data/route-memory", () => ({ missingRoute() {}, RememberRoute: () => null }))
 mock.module("@/features/clusters/actions", () => ({
   abandonClusterAction: action,

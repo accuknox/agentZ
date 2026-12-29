@@ -1,6 +1,17 @@
 "use client"
 
-import { Bot, Boxes, CirclePlay, ListOrdered, Server, Sun } from "lucide-react"
+import { useMemo, useState } from "react"
+import {
+  Bot,
+  Boxes,
+  CirclePlay,
+  ListOrdered,
+  MoreHorizontal,
+  Server,
+  Sun,
+  Trash2,
+  Unplug,
+} from "lucide-react"
 import type { Route } from "next"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
 import {
@@ -13,10 +24,20 @@ import {
 import { AdministrationState } from "@/components/administration"
 import { Progress } from "@/components/interior/progress-bar"
 import { clusterStatus, Status } from "@/components/status"
+import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { EmptyValue, RelativeDateTime } from "@/components/ui/table"
 import type { Cluster } from "@/lib/gateway/client"
 import { cn } from "@/lib/utils"
 import { progressColor } from "./cluster-capacity"
+import { DisconnectClusterDialog } from "./cluster-enrollment"
+import { DeleteClusterDialog } from "./cluster-removal"
 
 const layout = {
   name: { minWidth: 150, contentMaxWidth: 320 },
@@ -27,6 +48,7 @@ const layout = {
   queued: { minWidth: 110, width: 124, align: "end", hiddenBelow: "@4xl" },
   contact: { minWidth: 128, width: 144, hiddenBelow: "@3xl" },
   created_at: { minWidth: 128, width: 144, hiddenBelow: "@6xl" },
+  actions: { minWidth: 64, width: 64 },
 } satisfies Record<string, AdminColumnLayout>
 
 function currentCapacity(cluster: Cluster) {
@@ -179,7 +201,18 @@ export function ClusterTable({
   "use no memo"
 
   const clusters = page?.clusters ?? noClusters
-  const table = useTable({ columns, data: clusters, features: adminTableFeatures })
+  const orgSlug = page?.orgSlug ?? ""
+  const withActions = useMemo<ColumnDef<AdminTableFeatures, Cluster>[]>(
+    () => [
+      ...columns,
+      {
+        id: "actions",
+        cell: ({ row }) => <ClusterActions cluster={row.original} orgSlug={orgSlug} />,
+      },
+    ],
+    [orgSlug]
+  )
+  const table = useTable({ columns: withActions, data: clusters, features: adminTableFeatures })
 
   return (
     <div className="flex min-w-0 flex-col">
@@ -193,7 +226,7 @@ export function ClusterTable({
             title="No clusters"
             description={
               page?.canRegister
-                ? "Register a Kubernetes cluster to run General workspaces."
+                ? "Bring your own Kubernetes clusters to host workspaces."
                 : "Cluster registration is turned off for this organization."
             }
           />
@@ -204,6 +237,54 @@ export function ClusterTable({
         rowHref={(cluster) => `/orgs/${page?.orgSlug}/clusters/${cluster.id}` as Route}
         rows={clusters}
         table={table}
+      />
+    </div>
+  )
+}
+
+function ClusterActions({ cluster, orgSlug }: { cluster: Cluster; orgSlug: string }) {
+  const [confirming, setConfirming] = useState<"disconnect" | "delete">()
+  const state = cluster.enrollment?.state
+  const disconnectable = state === "pending" || state === "active"
+  if (cluster.removal) return null
+  const close = (open: boolean) => open || setConfirming(undefined)
+  return (
+    <div
+      className="flex justify-end"
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => event.stopPropagation()}
+    >
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon" className="size-8">
+            <span className="sr-only">Open menu</span>
+            <MoreHorizontal />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuGroup>
+            {disconnectable ? (
+              <DropdownMenuItem variant="destructive" onSelect={() => setConfirming("disconnect")}>
+                <Unplug /> {state === "pending" ? "Cancel invitation" : "Disconnect"}
+              </DropdownMenuItem>
+            ) : null}
+            <DropdownMenuItem variant="destructive" onSelect={() => setConfirming("delete")}>
+              <Trash2 /> Delete
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <DisconnectClusterDialog
+        cluster={cluster}
+        onOpenChange={close}
+        open={confirming === "disconnect"}
+        orgSlug={orgSlug}
+      />
+      <DeleteClusterDialog
+        cluster={cluster}
+        onOpenChange={close}
+        open={confirming === "delete"}
+        orgSlug={orgSlug}
       />
     </div>
   )

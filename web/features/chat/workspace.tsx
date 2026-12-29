@@ -43,7 +43,7 @@ const FilesWorkspace = dynamic(
         role="status"
         className="flex flex-1 items-center justify-center text-sm text-muted-foreground"
       >
-        Loading files…
+        Loading files...
       </div>
     ),
   }

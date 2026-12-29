@@ -146,7 +146,7 @@ export function ProviderSubscription({
                   requires="Authorizations"
                   className="ml-auto"
                   pending={subscriptionOAuth.status === "starting"}
-                  pendingLabel="Connecting…"
+                  pendingLabel="Connecting..."
                   type="button"
                   onClick={connectSubscription}
                   disabled={pending || subscriptionOAuth.status === "starting"}
@@ -236,7 +236,7 @@ export function ProviderSubscription({
                     type="button"
                     size="sm"
                     pending={pending}
-                    pendingLabel="Completing sign-in…"
+                    pendingLabel="Completing sign-in..."
                     disabled={pending || !claudeCallback.trim()}
                     onClick={completeClaudeSignIn}
                   >

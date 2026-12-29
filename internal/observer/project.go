@@ -183,7 +183,7 @@ func shorten(text string) string {
 	if len(text) <= maxText {
 		return text
 	}
-	return strings.ToValidUTF8(text[:maxText], "") + "…"
+	return strings.ToValidUTF8(text[:maxText], "") + "..."
 }
 
 func setAttribute(attrs []*commonpb.KeyValue, key, value string) []*commonpb.KeyValue {

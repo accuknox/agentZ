@@ -73,7 +73,7 @@ export function DirectoryTree({
         className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground"
         role="status"
       >
-        <Spinner className="size-3" /> Loading…
+        <Spinner className="size-3" /> Loading...
       </div>
     )
   }

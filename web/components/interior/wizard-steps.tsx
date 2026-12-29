@@ -1,6 +1,6 @@
 "use client"
 
-import { isValidElement, type ReactElement, type ReactNode, type Ref } from "react"
+import type { ReactNode } from "react"
 import { Check, CircleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -9,7 +9,7 @@ import type { LucideIcon } from "lucide-react"
 export type WizardStep = {
   id: string
   title: string
-  icon: LucideIcon | ReactElement
+  icon: LucideIcon
   done?: boolean
 }
 
@@ -58,8 +58,6 @@ export function WizardStepNav<TStep extends WizardStep>({
   steps,
   label = "Steps",
   issue,
-  waiting,
-  ref,
 }: {
   canVisitStepAction?: (step: TStep, index: number) => boolean
   currentIndex: number
@@ -67,13 +65,10 @@ export function WizardStepNav<TStep extends WizardStep>({
   steps: readonly TStep[]
   label?: string
   issue?: boolean
-  waiting?: boolean
-  ref?: Ref<HTMLOListElement>
 }) {
   return (
     <div className="@container w-full">
       <ol
-        ref={ref}
         aria-label={label}
         className="grid px-2 text-[clamp(0.625rem,2.85cqw,0.75rem)] [--step:clamp(2.5rem,12.5cqw,3rem)] md:px-4 @xl:text-sm @xl:[--step:3.5rem]"
         style={{ gridTemplateColumns: `var(--step) repeat(${steps.length - 1},minmax(0,1fr))` }}
@@ -92,24 +87,14 @@ export function WizardStepNav<TStep extends WizardStep>({
                 aria-hidden
                 className={cn("relative grid size-(--step) place-items-center", tone.icon)}
               >
-                {selected && waiting ? (
-                  <span
-                    data-halo
-                    className="absolute size-10 rounded-full border border-primary/50 bg-primary/10 @xl:size-14"
-                  />
-                ) : null}
-                {isValidElement(Icon) ? (
-                  Icon
-                ) : (
-                  <span
-                    className={cn(
-                      "grid size-8 place-items-center rounded-full @xl:size-10",
-                      tone.badge
-                    )}
-                  >
-                    <Icon className="size-4 @xl:size-5" />
-                  </span>
-                )}
+                <span
+                  className={cn(
+                    "grid size-8 place-items-center rounded-full @xl:size-10",
+                    tone.badge
+                  )}
+                >
+                  <Icon className="size-4 @xl:size-5" />
+                </span>
                 <span
                   className={cn(
                     "absolute right-0.5 bottom-1 grid size-4 place-items-center rounded-full bg-success text-background ring-2 ring-background motion-safe:transition-[scale,opacity] motion-safe:duration-300 motion-safe:ease-out",
@@ -143,7 +128,7 @@ export function WizardStepNav<TStep extends WizardStep>({
               {index > 0 ? (
                 <span
                   aria-hidden
-                  className="@container absolute top-[calc(var(--step)/2)] right-(--step) left-0 h-0.5 overflow-hidden rounded-full bg-border @xl:right-15 @xl:left-1"
+                  className="absolute top-[calc(var(--step)/2)] right-(--step) left-0 h-0.5 overflow-hidden rounded-full bg-border @xl:right-15 @xl:left-1"
                 >
                   <span
                     className={cn(
@@ -151,12 +136,6 @@ export function WizardStepNav<TStep extends WizardStep>({
                       !(done && steps[index - 1]?.done) && "scale-x-0"
                     )}
                   />
-                  {selected && waiting ? (
-                    <span
-                      data-signal
-                      className="absolute inset-0 max-w-16 bg-linear-to-r from-transparent via-primary to-transparent"
-                    />
-                  ) : null}
                 </span>
               ) : null}
 

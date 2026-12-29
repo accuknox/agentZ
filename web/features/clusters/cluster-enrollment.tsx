@@ -1,8 +1,8 @@
 "use client"
 
 import { useEffect, useState, useTransition } from "react"
-import { CircleAlert, KeyRound, Unplug } from "lucide-react"
-import { SetupCommand } from "@/components/interior/setup-command"
+import { CircleAlert, Clock, EyeOff, KeyRound, Unplug } from "lucide-react"
+import { CopyButton } from "@/components/interior/copy-button"
 import { LoadingButton } from "@/components/interior/loading-button"
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -14,11 +14,11 @@ import {
   type InviteClusterState,
 } from "@/features/clusters/actions"
 import type { Cluster, ClusterEnrollmentRejection } from "@/lib/gateway/client"
-import { ClusterRequirements } from "./cluster-requirements"
+import { SetupPanel, WorkerStatus, workerGuide } from "./cluster-setup"
 
 const rejections: Record<ClusterEnrollmentRejection, string> = {
-  cluster_in_use: "This cluster is already registered. Use its existing registration.",
-  wrong_cluster: "The worker is on a different cluster. Rejoin from the original cluster.",
+  cluster_in_use: "This cluster is already registered. Use that registration instead.",
+  wrong_cluster: "This worker is on a different cluster. Rejoin from the original one.",
 }
 
 type Invite = InviteClusterState & { replacedId?: string }
@@ -51,6 +51,7 @@ export function ClusterEnrollment({
   const waiting = state === "pending"
   const invitation = invitationStatus(invite, enrollment?.id)
   const confirming = invitation === "confirming"
+  const shown = waiting && invitation === "current" ? invite.invitation : undefined
   // Next.js keeps a page's state after navigation, and the invitation must not outlive the visit.
   useEffect(() => () => setInvite({}), [])
 
@@ -59,7 +60,7 @@ export function ClusterEnrollment({
     startTransition(async () => {
       const result = await inviteClusterAction(orgSlug, cluster.id).catch(
         (): InviteClusterState => ({
-          error: "The response was lost. Create a new invitation. It replaces any unused one.",
+          error: "The response didn't arrive. Create a new invitation. It replaces any unused one.",
         })
       )
       setInvite({ ...result, replacedId: enrollment?.id })
@@ -69,43 +70,57 @@ export function ClusterEnrollment({
   let label = "Create invitation"
   if (joined) label = "Rejoin"
   if (waiting) label = "Replace invitation"
+  const invitationButton = canInvite ? (
+    <LoadingButton
+      onClick={createInvitation}
+      pending={pending || confirming}
+      pendingLabel="Creating..."
+      type="button"
+      variant={waiting ? "outline" : "default"}
+    >
+      <KeyRound data-icon="inline-start" />
+      {label}
+    </LoadingButton>
+  ) : null
+
+  let notice: string | undefined
+  if (!canInvite) notice = "Registration is off."
+  if (state === "expired") notice = "The invitation expired. Create a new one."
+  if (state === "disconnected" && !joined) notice = "Invitation canceled."
+  if (state === "rejected" && enrollment?.rejection) notice = rejections[enrollment.rejection]
+
+  let description = "Create a single-use token for the worker on your cluster."
+  if (joined) description = "Create a new token, then rejoin from the same cluster as before."
+  if (waiting) description = "Install the worker on your cluster with this token."
+  if (waiting && !shown)
+    description = "The token is no longer shown. Replace the invitation if you don't have it."
 
   if (state === "active") return null
   return (
-    <section
-      aria-labelledby="cluster-access"
-      className="flex flex-col gap-4 border-t px-4 py-5 md:px-6"
+    <SetupPanel
+      description={description}
+      actions={
+        <>
+          {invitationButton}
+          {waiting ? <DisconnectCluster cluster={cluster} orgSlug={orgSlug} /> : null}
+        </>
+      }
+      guide={workerGuide}
+      id="cluster-invite"
+      status={
+        <WorkerStatus
+          label={waiting ? "Waiting for the worker" : "No worker connected"}
+          state={waiting ? "waiting" : "offline"}
+        />
+      }
+      title={joined ? "Rejoin the cluster" : "Invite the cluster"}
     >
-      <div className="space-y-1">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <h2 className="text-lg font-medium" id="cluster-access">
-            Invitation
-          </h2>
-          {canInvite && !joined ? <ClusterRequirements /> : null}
-        </div>
-        <div className="text-sm text-muted-foreground">
-          {!canInvite ? <p>Registration is off.</p> : null}
-          {waiting && enrollment ? (
-            <p>
-              Expires <RelativeDateTime value={enrollment.expires_at} />
-              {canInvite && invitation === "none"
-                ? ". Replace it if you no longer have a copy."
-                : null}
-            </p>
-          ) : null}
-          {state === "rejected" && enrollment?.rejection ? (
-            <p className="text-destructive">{rejections[enrollment.rejection]}</p>
-          ) : null}
-          {state === "disconnected" && !joined ? <p>Invitation canceled.</p> : null}
-          {canInvite && !waiting && state !== "rejected" ? (
-            <p>
-              {joined
-                ? "Rejoin from the original cluster."
-                : "Install the worker with a single-use invitation."}
-            </p>
-          ) : null}
-        </div>
-      </div>
+      {notice ? (
+        <Alert variant={state === "rejected" ? "destructive" : "info"}>
+          <CircleAlert aria-hidden="true" />
+          <AlertDescription>{notice}</AlertDescription>
+        </Alert>
+      ) : null}
       {invite.error ? (
         <Alert variant="destructive">
           <CircleAlert aria-hidden="true" />
@@ -118,30 +133,32 @@ export function ClusterEnrollment({
           <AlertDescription>Invitation replaced. Only the latest one works.</AlertDescription>
         </Alert>
       ) : null}
-      {waiting && invitation === "current" && invite.invitation ? (
-        <div className="flex min-w-0 flex-col gap-2">
-          <SetupCommand command={invite.invitation} label="Copy invitation" />
-          <p className="text-sm text-muted-foreground">
-            Save as <strong>invitation</strong>. Shown only once.
+      {waiting && enrollment ? (
+        <div className="space-y-2">
+          {shown ? (
+            <div className="flex min-w-0 items-center gap-2.5 rounded-lg border bg-muted/40 py-1.5 pr-1.5 pl-3">
+              <KeyRound aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+              <code className="min-w-0 flex-1 truncate font-mono text-[13px] leading-5">
+                {shown}
+              </code>
+              <CopyButton content={shown} label="Copy invitation token" />
+            </div>
+          ) : null}
+          <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5">
+              <Clock aria-hidden className="size-3.5" />
+              Expires <RelativeDateTime value={enrollment.expires_at} />
+            </span>
+            {shown ? (
+              <span className="inline-flex items-center gap-1.5">
+                <EyeOff aria-hidden className="size-3.5" />
+                You&apos;ll only see it once
+              </span>
+            ) : null}
           </p>
         </div>
       ) : null}
-      <div className="flex flex-wrap gap-2">
-        {canInvite ? (
-          <LoadingButton
-            onClick={createInvitation}
-            pending={pending || confirming}
-            pendingLabel="Creating…"
-            type="button"
-            variant={waiting ? "outline" : "default"}
-          >
-            <KeyRound data-icon="inline-start" />
-            {label}
-          </LoadingButton>
-        ) : null}
-        {waiting ? <DisconnectCluster cluster={cluster} orgSlug={orgSlug} /> : null}
-      </div>
-    </section>
+    </SetupPanel>
   )
 }
 
@@ -150,23 +167,45 @@ export function DisconnectCluster({ cluster, orgSlug }: { cluster: Cluster; orgS
   const waiting = cluster.enrollment?.state === "pending"
   return (
     <>
-      <Button onClick={() => setDisconnecting(true)} type="button" variant="outline">
+      <Button onClick={() => setDisconnecting(true)} type="button" variant="destructive">
         <Unplug data-icon="inline-start" />
         {waiting ? "Cancel invitation" : "Disconnect"}
       </Button>
-      <ConfirmDeleteDialog
-        action={() => disconnectClusterAction(orgSlug, cluster.id)}
-        confirm={waiting ? "Cancel invitation" : "Disconnect"}
-        description={
-          waiting
-            ? "The invitation stops working."
-            : "You lose access immediately. Running work can continue. Nothing is deleted. You can rejoin from the same cluster."
-        }
+      <DisconnectClusterDialog
+        cluster={cluster}
         onOpenChange={setDisconnecting}
         open={disconnecting}
-        success={waiting ? "Invitation canceled" : "Cluster disconnected"}
-        title={waiting ? "Cancel this invitation?" : `Disconnect ${cluster.name}?`}
+        orgSlug={orgSlug}
       />
     </>
+  )
+}
+
+export function DisconnectClusterDialog({
+  cluster,
+  orgSlug,
+  open,
+  onOpenChange,
+}: {
+  cluster: Cluster
+  orgSlug: string
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const waiting = cluster.enrollment?.state === "pending"
+  return (
+    <ConfirmDeleteDialog
+      action={() => disconnectClusterAction(orgSlug, cluster.id)}
+      confirm={waiting ? "Cancel invitation" : "Disconnect"}
+      description={
+        waiting
+          ? "The invitation token stops working."
+          : "You lose access right away, but running work keeps going and nothing is deleted. You can rejoin from the same cluster later."
+      }
+      onOpenChange={onOpenChange}
+      open={open}
+      success={waiting ? "Invitation canceled" : "Cluster disconnected"}
+      title={waiting ? "Cancel this invitation?" : `Disconnect ${cluster.name}?`}
+    />
   )
 }

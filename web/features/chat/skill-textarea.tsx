@@ -250,7 +250,7 @@ export function SkillTextarea({
             onCloseAutoFocus={(event) => event.preventDefault()}
             onMouseDown={(event) => event.preventDefault()}
           >
-            {!selected && <div className="px-2 py-1.5 text-muted-foreground">Loading skills…</div>}
+            {!selected && <div className="px-2 py-1.5 text-muted-foreground">Loading skills...</div>}
             {matches.map(({ id: skillID, name, description }, i) => (
               <div
                 key={skillID}

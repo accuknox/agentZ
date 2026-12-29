@@ -89,7 +89,7 @@ export function FilesWorkspace({
         className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground"
         role="status"
       >
-        <Spinner /> Loading workspace…
+        <Spinner /> Loading workspace...
       </div>
     )
   } else if (rootQuery.isError) {
@@ -254,7 +254,7 @@ function WorkspaceBody({
   if (results.isFetching || search.trim() !== searchQuery)
     searchResults = (
       <div role="status" className="flex items-center gap-2 p-3 text-xs text-muted-foreground">
-        <Spinner /> Searching files…
+        <Spinner /> Searching files...
       </div>
     )
   else if (results.error)
@@ -384,7 +384,7 @@ function WorkspaceBody({
           <Search className="pointer-events-none absolute top-2.5 left-4.5 size-3.5 text-muted-foreground" />
           <Input
             aria-label="Find a file"
-            placeholder="Find a file…"
+            placeholder="Find a file..."
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             onKeyDown={(event) => {

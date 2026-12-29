@@ -308,7 +308,7 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
                   onValueChangeAction={field.onChange}
                   options={adminOptions}
                   placeholder="No initial administrators"
-                  searchPlaceholder="Search active members…"
+                  searchPlaceholder="Search active members..."
                   value={field.value}
                   aria-describedby="workspace-admins-error"
                 />
@@ -346,7 +346,7 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
                         onValueChangeAction={field.onChange}
                         options={resourceOptions?.[key] ?? []}
                         placeholder={
-                          resourceOptions ? `No ${label.toLowerCase()} selected` : "Loading…"
+                          resourceOptions ? `No ${label.toLowerCase()} selected` : "Loading..."
                         }
                         searchPlaceholder={`Search ${label.toLowerCase()}...`}
                         value={field.value}
@@ -432,7 +432,7 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
             </DialogClose>
             <LoadingButton
               pending={pending}
-              pendingLabel="Creating…"
+              pendingLabel="Creating..."
               data-dialog-submit
               form="workspace-form"
               type="submit"

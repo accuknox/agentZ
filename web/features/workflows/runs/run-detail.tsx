@@ -286,7 +286,7 @@ function RunHeader({
               size="sm"
               variant="outline"
               pending={canceling}
-              pendingLabel="Canceling…"
+              pendingLabel="Canceling..."
               onConfirm={() =>
                 startCancel(async () => {
                   const error = await cancelRunAction()
@@ -549,7 +549,7 @@ function LiveIndicator({ reconnecting }: { reconnecting: boolean }) {
             : "bg-success motion-safe:animate-[pulse_2.4s_ease-in-out_infinite]"
         )}
       />
-      {reconnecting ? "Reconnecting…" : "Live"}
+      {reconnecting ? "Reconnecting..." : "Live"}
     </span>
   )
 }

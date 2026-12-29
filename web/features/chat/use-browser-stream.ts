@@ -188,7 +188,7 @@ export function useBrowserStream({
             return
           }
           if (rendered && Date.now() - started > 10000) attempts = 0
-          setStreamError({ message: "Reconnecting…", retrying: true })
+          setStreamError({ message: "Reconnecting...", retrying: true })
           scheduleRetry()
         }
         connection.onerror = () => connection.close()

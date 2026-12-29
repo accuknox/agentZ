@@ -416,7 +416,7 @@ function SkillRowActions({
               onSelect={() => onExport(skill.key)}
             >
               {exporting ? <Spinner /> : <Download />}
-              {exporting ? "Exporting…" : "Export"}
+              {exporting ? "Exporting..." : "Export"}
             </DropdownMenuItem>
             {skill.type === "mutable" || skill.can_delete ? (
               <DropdownMenuItem variant="destructive" onSelect={() => onDelete(skill.key)}>

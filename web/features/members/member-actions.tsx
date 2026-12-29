@@ -336,7 +336,7 @@ function CreateInvitationForm({
                   value: role.id,
                 }))}
                 placeholder="Select direct roles"
-                searchPlaceholder="Search roles…"
+                searchPlaceholder="Search roles..."
                 value={roleIds}
               />
             </Field>
@@ -352,7 +352,7 @@ function CreateInvitationForm({
                   value: team.id,
                 }))}
                 placeholder="Select teams"
-                searchPlaceholder="Search teams…"
+                searchPlaceholder="Search teams..."
                 value={teamIds}
               />
             </Field>
@@ -367,7 +367,7 @@ function CreateInvitationForm({
         <div className="flex justify-end">
           <LoadingButton
             pending={pending}
-            pendingLabel="Saving…"
+            pendingLabel="Saving..."
             disabled={!ready || pending}
             type="submit"
           >

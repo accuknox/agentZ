@@ -45,9 +45,9 @@ export function WorkspaceList({
         placeholder={
           organizations.length
             ? workspaces.length
-              ? "Search workspaces or organizations…"
-              : "Search organizations…"
-            : "Search workspaces…"
+              ? "Search workspaces or organizations..."
+              : "Search organizations..."
+            : "Search workspaces..."
         }
       />
       <CommandList className="max-h-72">

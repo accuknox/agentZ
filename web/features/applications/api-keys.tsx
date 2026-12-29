@@ -53,7 +53,7 @@ const layout = {
 const confirmations = {
   rotate: {
     label: "Rotate",
-    pendingLabel: "Rotating…",
+    pendingLabel: "Rotating...",
     description:
       "A new key replaces this one with the same models and lifetime. The current key stops working immediately.",
     icon: RefreshCw,
@@ -61,7 +61,7 @@ const confirmations = {
   },
   revoke: {
     label: "Revoke",
-    pendingLabel: "Revoking…",
+    pendingLabel: "Revoking...",
     description: "The key stops working immediately. Work already dispatched may finish.",
     icon: Trash2,
     variant: "destructive",
@@ -116,7 +116,7 @@ export function APIKeys({
       {
         id: "key",
         header: "Key",
-        cell: ({ row }) => <code title={row.original.id}>{row.original.start}…</code>,
+        cell: ({ row }) => <code title={row.original.id}>{row.original.start}...</code>,
       },
       {
         id: "models",
@@ -242,7 +242,7 @@ export function APIKeys({
         <ApplicationAccessSheet
           application={{
             clientId: details.clientId,
-            name: `${details.application} · ${details.start}…`,
+            name: `${details.application} · ${details.start}...`,
             owner: details.organization,
             scopes: details.scopes,
             createdAt: details.createdAt.toISOString(),
@@ -275,7 +275,7 @@ export function APIKeys({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {confirmation?.label} API key {confirming?.key.start}…?
+              {confirmation?.label} API key {confirming?.key.start}...?
             </DialogTitle>
             <DialogDescription>{confirmation?.description}</DialogDescription>
           </DialogHeader>

@@ -39,6 +39,13 @@ export async function canRegisterCluster(orgSlug: string) {
   return tenant?.data?.byoc_enabled === true && !removal
 }
 
+export async function getClusterAddresses(orgSlug: string) {
+  const actor = await organizationActor(orgSlug)
+  if (!actor) return []
+  const tenant = await ensureActiveTenant(actor.organizationId)
+  return tenant?.data?.cluster_addresses ?? []
+}
+
 export async function listClusters(orgSlug: string) {
   const actor = await organizationActor(orgSlug)
   if (!actor) return

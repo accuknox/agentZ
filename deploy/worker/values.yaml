@@ -14,8 +14,8 @@ global:
     priorityClassName: ""
 
 controlPlane:
-  # Secret in the release namespace that holds the invitation from AgentZ under
-  # the key invitation. To rejoin, replace it and restart the worker.
+  # Secret in the release namespace that holds the invitation token from AgentZ under
+  # the key invitation. To rejoin, put a new token in it and restart the worker.
   invitationSecretName: agentz-invitation
   # HTTP proxy that accepts CONNECT, for example http://proxy.example.com:3128.
   proxyURL: ""

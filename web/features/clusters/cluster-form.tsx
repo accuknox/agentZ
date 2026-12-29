@@ -15,7 +15,6 @@ import { Input } from "@/components/ui/input"
 import { reserveClusterAction, type ReserveClusterState } from "@/features/clusters/actions"
 import { lazyResolver } from "@/lib/validation/lazy-resolver"
 import type { clusterFormSchema } from "@/lib/validation/organization"
-import { ClusterRequirements } from "./cluster-requirements"
 
 export function ClusterForm({ clustersHref, orgSlug }: { clustersHref: Route; orgSlug: string }) {
   const router = useRouter()
@@ -34,7 +33,7 @@ export function ClusterForm({ clustersHref, orgSlug }: { clustersHref: Route; or
     form.clearErrors("root")
     const result = await reserveClusterAction(orgSlug, values).catch((): ReserveClusterState => ({
       error:
-        "The response was lost and the cluster may be registered. Submit again to continue its setup.",
+        "The response didn't arrive, so the cluster may already be registered. Submit again to continue its setup.",
     }))
     if (result.href) {
       router.push(result.href)
@@ -60,12 +59,9 @@ export function ClusterForm({ clustersHref, orgSlug }: { clustersHref: Route; or
           control={form.control}
           render={({ field, fieldState }) => (
             <Field data-invalid={fieldState.invalid}>
-              <div className="flex items-center justify-between gap-2">
-                <FieldLabel htmlFor="cluster-name" required>
-                  Name
-                </FieldLabel>
-                <ClusterRequirements />
-              </div>
+              <FieldLabel htmlFor="cluster-name" required>
+                Name
+              </FieldLabel>
               <Input
                 {...field}
                 autoComplete="off"
@@ -86,7 +82,7 @@ export function ClusterForm({ clustersHref, orgSlug }: { clustersHref: Route; or
         <Button asChild variant="outline">
           <Link href={clustersHref}>Cancel</Link>
         </Button>
-        <LoadingButton pending={pending} pendingLabel="Registering…" type="submit">
+        <LoadingButton pending={pending} pendingLabel="Registering..." type="submit">
           <Plus data-icon="inline-start" />
           Register cluster
         </LoadingButton>

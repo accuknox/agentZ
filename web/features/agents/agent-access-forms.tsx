@@ -164,7 +164,7 @@ export function AgentOwnerForm({
           </FieldGroup>
           <div className="flex justify-end">
             {pending || owner ? (
-              <LoadingButton pending={pending} pendingLabel="Transferring…" type="submit">
+              <LoadingButton pending={pending} pendingLabel="Transferring..." type="submit">
                 <RefreshCw />
                 Transfer owner
               </LoadingButton>
@@ -376,7 +376,7 @@ function AgentShareDialogForm({
                   onValueChangeAction={setSelectedCapabilities}
                   options={[]}
                   placeholder="Select capabilities"
-                  searchPlaceholder="Search capabilities…"
+                  searchPlaceholder="Search capabilities..."
                   value={selectedCapabilities}
                   aria-required="true"
                 />
@@ -390,7 +390,7 @@ function AgentShareDialogForm({
                   allowedCapabilities.has(option.value)
                 )}
                 placeholder="Select capabilities"
-                searchPlaceholder="Search capabilities…"
+                searchPlaceholder="Search capabilities..."
                 value={selectedCapabilities}
               />
             )}
@@ -418,7 +418,7 @@ function AgentShareDialogForm({
           ) : (
             <LoadingButton
               pending={pending}
-              pendingLabel="Saving…"
+              pendingLabel="Saving..."
               data-dialog-submit
               type="submit"
             >

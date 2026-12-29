@@ -24,11 +24,25 @@ import {
   replaceClusterEncryptionKeyAction,
 } from "@/features/clusters/actions"
 import type { Cluster } from "@/lib/gateway/client"
+import { SetupPanel, WorkerStatus } from "./cluster-setup"
 
 const fingerprintCommand =
   "kubectl get installation agentz -o jsonpath='{.status.encryptionKey}{\"\\n\"}'"
 
 type Review = { action: "approve" | "replace"; fingerprint: string }
+
+async function runKeyAction(orgSlug: string, clusterId: string, { action, fingerprint }: Review) {
+  const run =
+    action === "approve" ? approveClusterEncryptionKeyAction : replaceClusterEncryptionKeyAction
+  const result = await run(orgSlug, clusterId, fingerprint).catch(() => ({
+    error: "The response didn't arrive. Reload the page to check the key.",
+  }))
+  if (result.error) return result.error
+  toast.success(
+    action === "approve" ? "Encryption key approved" : "The cluster was asked for a new key"
+  )
+  return undefined
+}
 
 /** Approves the key that browsers encrypt this cluster's credentials with. */
 export function ClusterEncryptionKey({ cluster, orgSlug }: { cluster: Cluster; orgSlug: string }) {
@@ -45,21 +59,14 @@ export function ClusterEncryptionKey({ cluster, orgSlug }: { cluster: Cluster; o
     setReview(next)
   }
 
-  function confirm({ action, fingerprint }: Review) {
+  function confirm(next: Review) {
     startTransition(async () => {
-      const run =
-        action === "approve" ? approveClusterEncryptionKeyAction : replaceClusterEncryptionKeyAction
-      const result = await run(orgSlug, cluster.id, fingerprint).catch(() => ({
-        error: "The response was lost. Reload the page to check the key.",
-      }))
-      if (result.error) {
-        setError(result.error)
+      const failure = await runKeyAction(orgSlug, cluster.id, next)
+      if (failure) {
+        setError(failure)
         return
       }
-      toast.success(
-        action === "approve" ? "Encryption key approved" : "The cluster was asked for a new key"
-      )
-      if (action === "replace") setReplacing(fingerprint)
+      if (next.action === "replace") setReplacing(next.fingerprint)
       setReview(undefined)
     })
   }
@@ -99,7 +106,7 @@ export function ClusterEncryptionKey({ cluster, orgSlug }: { cluster: Cluster; o
           <p className="text-sm text-muted-foreground">
             {active
               ? "A new key is waiting for approval."
-              : "Approve the key before saving credentials."}
+              : "Approve the key before you save any credentials."}
           </p>
         ) : null}
         {waiting || (!active && !offered) ? (
@@ -137,8 +144,8 @@ export function ClusterEncryptionKey({ cluster, orgSlug }: { cluster: Cluster; o
             </DialogTitle>
             <DialogDescription>
               {review?.action === "replace"
-                ? "The cluster creates a new key the next time it is connected. You approve it here before it is used."
-                : "Run this command in the cluster. Approve only if it prints the same fingerprint."}
+                ? "The cluster creates a new key the next time it connects. You'll approve it here before it's used."
+                : "Run this command on the cluster. Approve the key only if it prints the same fingerprint."}
             </DialogDescription>
           </DialogHeader>
           {review?.action === "approve" ? (
@@ -150,7 +157,7 @@ export function ClusterEncryptionKey({ cluster, orgSlug }: { cluster: Cluster; o
               </div>
               {active ? (
                 <p className="text-sm text-muted-foreground">
-                  Values already saved with the previous key are still delivered.
+                  Values you saved with the previous key still reach the cluster.
                 </p>
               ) : null}
             </div>
@@ -170,7 +177,7 @@ export function ClusterEncryptionKey({ cluster, orgSlug }: { cluster: Cluster; o
             <LoadingButton
               onClick={() => review && confirm(review)}
               pending={pending}
-              pendingLabel="Saving…"
+              pendingLabel="Saving..."
               type="button"
             >
               {review?.action === "replace" ? "Ask for a new key" : "The fingerprints match"}
@@ -179,5 +186,62 @@ export function ClusterEncryptionKey({ cluster, orgSlug }: { cluster: Cluster; o
         </DialogContent>
       </Dialog>
     </section>
+  )
+}
+
+export function ClusterKeyApproval({ cluster, orgSlug }: { cluster: Cluster; orgSlug: string }) {
+  const [error, setError] = React.useState<string>()
+  const [pending, startTransition] = React.useTransition()
+  const offered = cluster.encryption_key?.pending
+  const approve = (fingerprint: string) =>
+    startTransition(async () => {
+      setError(await runKeyAction(orgSlug, cluster.id, { action: "approve", fingerprint }))
+    })
+
+  return (
+    <SetupPanel
+      description={
+        offered
+          ? "Browsers encrypt the credentials you save with this key. Run the command on the cluster, and approve the key only if it prints the same fingerprint."
+          : "The worker shares its key after it connects. This page updates when it arrives."
+      }
+      id="cluster-key-approval"
+      actions={
+        offered ? (
+          <LoadingButton
+            onClick={() => approve(offered.fingerprint)}
+            pending={pending}
+            pendingLabel="Approving..."
+            type="button"
+          >
+            <ShieldCheck data-icon="inline-start" />
+            Approve key
+          </LoadingButton>
+        ) : undefined
+      }
+      status={
+        <WorkerStatus
+          label={offered ? "Key ready for approval" : "Waiting for the key"}
+          state={offered ? "online" : "waiting"}
+        />
+      }
+      title="Approve the encryption key"
+    >
+      {offered ? (
+        <div className="flex min-w-0 flex-col gap-3">
+          <SetupCommand command={fingerprintCommand} label="Copy command" />
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+            <span className="font-medium">Expected fingerprint</span>
+            <ClusterIdentifier value={offered.fingerprint} label="fingerprint" />
+          </div>
+        </div>
+      ) : null}
+      {error ? (
+        <Alert variant="destructive">
+          <CircleAlert aria-hidden="true" />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+    </SetupPanel>
   )
 }

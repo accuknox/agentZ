@@ -114,17 +114,11 @@ export function ClusterRemoval({ cluster, orgSlug }: { cluster: Cluster; orgSlug
           ) : null}
         </div>
       ) : null}
-      <ConfirmDeleteDialog
-        action={() => deleteClusterAction(orgSlug, cluster.id)}
-        description={
-          joined
-            ? "Deletion finishes when the cluster confirms. If disconnected, rejoin it to finish."
-            : "This deletes the registration and cancels any unused invitation. The cluster does not need to connect."
-        }
+      <DeleteClusterDialog
+        cluster={cluster}
         onOpenChange={(open) => open || setConfirming(undefined)}
         open={confirming === "delete"}
-        success="Cluster deletion requested"
-        title={`Delete ${cluster.name}?`}
+        orgSlug={orgSlug}
       />
       <ConfirmDeleteDialog
         action={() => abandonClusterAction(orgSlug, cluster.id)}
@@ -136,5 +130,32 @@ export function ClusterRemoval({ cluster, orgSlug }: { cluster: Cluster; orgSlug
         title={`Abandon ${cluster.name}?`}
       />
     </section>
+  )
+}
+
+export function DeleteClusterDialog({
+  cluster,
+  orgSlug,
+  open,
+  onOpenChange,
+}: {
+  cluster: Cluster
+  orgSlug: string
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  return (
+    <ConfirmDeleteDialog
+      action={() => deleteClusterAction(orgSlug, cluster.id)}
+      description={
+        cluster.joined
+          ? "Deletion finishes when the cluster confirms. If disconnected, rejoin it to finish."
+          : "This deletes the registration and cancels any unused invitation. The cluster does not need to connect."
+      }
+      onOpenChange={onOpenChange}
+      open={open}
+      success="Cluster deletion requested"
+      title={`Delete ${cluster.name}?`}
+    />
   )
 }

@@ -1,19 +1,25 @@
 "use client"
 
-import { type ReactNode, useEffect, useRef, useState } from "react"
-import { Activity, Blocks, KeyRound, Mail, Server } from "lucide-react"
+import { type ReactNode, useRef, useState } from "react"
+import { Activity, ArrowRight, Blocks, ClipboardList, KeyRound, Mail, Server } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { WizardStepNav } from "@/components/interior/wizard-steps"
 import { useReducedMotion } from "@/hooks/use-media-query"
 import type { Cluster } from "@/lib/gateway/client"
 import { cn } from "@/lib/utils"
-import { ClusterPlacement } from "./cluster-placement"
+import { ClusterReadiness } from "./cluster-connection"
+import { ClusterKeyApproval } from "./cluster-encryption-key"
+import { ClusterAccess } from "./cluster-placement"
+import { prerequisitesGuide, SetupPanel, WorkerStatus } from "./cluster-setup"
 
 export function ClusterJourney({
+  addresses = [],
   cluster,
   children,
   canRegister,
   orgSlug,
 }: {
+  addresses?: string[]
   cluster?: Cluster
   children?: ReactNode
   canRegister: boolean
@@ -26,19 +32,20 @@ export function ClusterJourney({
   const ready = connected && cluster?.connection.readiness.state === "ready"
   const approved = Boolean(cluster?.encryption_key?.active)
   const enabled = Boolean(cluster?.placement_enabled)
+  const [prepared, setPrepared] = useState(false)
   const steps = [
     { title: "Register", icon: Server, done: Boolean(cluster), message: "Register cluster" },
     {
-      title: "Invite",
-      icon: Mail,
-      done: waiting || active,
-      message: "Registered. Create an invitation.",
+      title: "Prepare",
+      icon: ClipboardList,
+      done: prepared || Boolean(cluster?.enrollment || cluster?.joined),
+      message: "Registered. Install the prerequisites.",
     },
     {
-      title: "Worker",
-      icon: <Worker connected={connected} />,
-      done: connected,
-      message: "Waiting for worker",
+      title: "Invite",
+      icon: Mail,
+      done: active,
+      message: waiting ? "Waiting for worker" : "Prerequisites installed. Create an invitation.",
     },
     {
       title: "Ready",
@@ -70,8 +77,24 @@ export function ClusterJourney({
   const [lastStep, setLastStep] = useState(skip ? undefined : current?.title)
   if ((skip || (complete && reduced)) && lastStep) setLastStep(undefined)
   if (!skip && current && current.title !== lastStep) setLastStep(current.title)
-  const list = useWorkerMotion(waiting && !reduced && !skip)
   const content = useRef<HTMLDivElement>(null)
+  let setup: ReactNode
+  if (cluster && !skip) {
+    switch (current?.title) {
+      case "Prepare":
+        if (canRegister)
+          setup = <ClusterPrepare addresses={addresses} onContinue={() => setPrepared(true)} />
+        break
+      case "Ready":
+        setup = <ClusterReadiness cluster={cluster} />
+        break
+      case "Key":
+        setup = <ClusterKeyApproval cluster={cluster} orgSlug={orgSlug} />
+        break
+      case "Access":
+        setup = <ClusterAccess clusterId={cluster.id} orgSlug={orgSlug} />
+    }
+  }
 
   let issue: string | undefined
   if (state === "expired") issue = "Invitation expired"
@@ -106,106 +129,54 @@ export function ClusterJourney({
         >
           <div className="py-5 @lg:py-6">
             <WizardStepNav
-              ref={list}
               label="Cluster setup"
               currentIndex={index}
               steps={steps.map((step) => ({ ...step, id: step.title }))}
               issue={Boolean(issue)}
-              waiting={waiting}
             />
           </div>
-          {cluster && lastStep === "Access" && canRegister ? (
-            <div className="md:px-2">
-              <ClusterPlacement
-                clusterId={cluster.id}
-                orgSlug={orgSlug}
-                canRegister
-                enabled={enabled}
-              />
-            </div>
-          ) : null}
         </div>
       ) : null}
-      {children ? <div ref={content}>{children}</div> : null}
+      {children ? <div ref={content}>{setup ?? children}</div> : null}
     </>
   )
 }
 
-function useWorkerMotion(waiting: boolean) {
-  const list = useRef<HTMLOListElement>(null)
-
-  useEffect(() => {
-    if (!waiting || !list.current) return
-    const animations = Array.from(list.current.querySelectorAll("[data-layer]"), (layer, index) =>
-      layer.animate(
-        [
-          { transform: "translateY(0)" },
-          { transform: "translateY(-5px)" },
-          { transform: "translateY(0)" },
-        ],
-        { duration: 1800, delay: index * 180, easing: "ease-in-out", iterations: Infinity }
-      )
-    )
-    const signal = list.current.querySelector("[data-signal]")
-    if (signal)
-      animations.push(
-        signal.animate([{ transform: "translateX(-100%)" }, { transform: "translateX(100cqw)" }], {
-          duration: 1800,
-          iterations: Infinity,
-          easing: "ease-in-out",
-        })
-      )
-    const halo = list.current.querySelector("[data-halo]")
-    if (halo)
-      animations.push(
-        halo.animate(
-          [
-            { transform: "scale(.65)", opacity: 0.45 },
-            { transform: "scale(1.35)", opacity: 0 },
-          ],
-          { duration: 1800, iterations: Infinity, easing: "ease-out" }
-        )
-      )
-    const sync = () => {
-      for (const animation of animations) {
-        if (document.hidden) animation.pause()
-        else animation.play()
-      }
-    }
-    sync()
-    document.addEventListener("visibilitychange", sync)
-    return () => {
-      document.removeEventListener("visibilitychange", sync)
-      for (const animation of animations) animation.cancel()
-    }
-  }, [waiting])
-
-  return list
-}
-
-function Worker({ connected }: { connected: boolean }) {
+function ClusterPrepare({
+  addresses,
+  onContinue,
+}: {
+  addresses: string[]
+  onContinue: () => void
+}) {
   return (
-    <svg
-      className="relative size-12 overflow-visible @lg:size-16"
-      viewBox="0 0 64 64"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      strokeLinejoin="round"
+    <SetupPanel
+      description="Install the prerequisites on your cluster before you invite it."
+      id="cluster-prepare"
+      actions={
+        <Button onClick={onContinue} type="button">
+          Prerequisites installed
+          <ArrowRight data-icon="inline-end" />
+        </Button>
+      }
+      guide={prerequisitesGuide}
+      status={<WorkerStatus label="No worker connected" state="offline" />}
+      title="Prepare the cluster"
     >
-      {[2, 1, 0].map((level) => (
-        <g data-layer key={level}>
-          <g
-            style={{ transform: `translateY(${level * (connected ? 9 : 12)}px)` }}
-            className="motion-safe:transition-transform motion-safe:duration-500 motion-safe:ease-[cubic-bezier(.24,1.6,.46,1)]"
-          >
-            <path className="fill-background" d="M10 17 32 7l22 10v7L32 34 10 24Z" />
-            <path fill="currentColor" fillOpacity=".12" d="M10 17 32 7l22 10-22 10Z" />
-            <path fill="currentColor" fillOpacity=".28" d="M32 27 54 17v7L32 34Z" />
-            <path strokeLinecap="round" d="m15 23 4 1.8" />
-            <circle cx="48" cy="23.5" r="1.25" fill="currentColor" stroke="none" />
-          </g>
-        </g>
-      ))}
-    </svg>
+      {addresses.length ? (
+        <div className="space-y-2">
+          <p className="text-sm font-medium">Allow outbound access to</p>
+          <ul className="flex flex-wrap gap-2">
+            {addresses.map((address) => (
+              <li key={address}>
+                <code className="inline-flex rounded-md border bg-muted/40 px-2.5 py-1.5 font-mono text-xs text-foreground">
+                  {address}
+                </code>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </SetupPanel>
   )
 }

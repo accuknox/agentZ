@@ -299,7 +299,7 @@ export function ChatControls({
             placeholder={
               showWakeButton
                 ? `You can message ${agentName} once it's awake`
-                : `Message ${agentName}…`
+                : `Message ${agentName}...`
             }
             // Autosize replays input after programmatic edits, but only typing wakes.
             onInput={(event) => {

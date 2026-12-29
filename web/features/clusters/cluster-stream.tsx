@@ -55,7 +55,7 @@ export function useClusters(organizationId: string, initial: Cluster[], clusterI
     forbidden,
     notice: reconnecting ? (
       <span role="status" className="px-4 text-sm text-muted-foreground md:px-6">
-        Reconnecting…
+        Reconnecting...
       </span>
     ) : null,
   }

@@ -5468,7 +5468,7 @@ type CreateAgentRequest struct {
 type CreateClusterEnrollmentResponse struct {
 	Cluster Cluster `json:"cluster"`
 
-	// Invitation Single-use secret for the worker installation.
+	// Invitation Single-use invitation token for the worker installation.
 	Invitation string `json:"invitation"`
 }
 
@@ -15680,7 +15680,10 @@ type Tenant struct {
 	AllowClaudeSubscription *bool `json:"allow_claude_subscription,omitempty"`
 
 	// ByocEnabled Whether the organization can register clusters and place new General workspaces on them.
-	ByocEnabled                     bool                 `json:"byoc_enabled"`
+	ByocEnabled bool `json:"byoc_enabled"`
+
+	// ClusterAddresses Host and port pairs that customer clusters connect out to. Absent when this installation accepts no clusters.
+	ClusterAddresses                *[]string            `json:"cluster_addresses,omitempty"`
 	GuardrailConnectionCapabilities ResourceCapabilities `json:"guardrail_connection_capabilities"`
 	GuardrailEventCapabilities      ResourceCapabilities `json:"guardrail_event_capabilities"`
 	GuardrailPolicyCapabilities     ResourceCapabilities `json:"guardrail_policy_capabilities"`

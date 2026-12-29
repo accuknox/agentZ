@@ -206,7 +206,7 @@ function Stage({
             ))}
             {planning ? (
               <p className="py-1 text-sm">
-                <Shimmer>Planning next batch…</Shimmer>
+                <Shimmer>Planning next batch...</Shimmer>
               </p>
             ) : null}
           </div>

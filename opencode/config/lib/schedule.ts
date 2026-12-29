@@ -138,7 +138,7 @@ function promptWorkflow(name: string, prompt: string) {
   return {
     workflow_name: name,
     title: title.charAt(0).toUpperCase() + title.slice(1),
-    summary: firstLine.length > 200 ? `${firstLine.slice(0, 199)}…` : firstLine,
+    summary: firstLine.length > 200 ? `${firstLine.slice(0, 199)}...` : firstLine,
     nodes: [
       {
         name: "task",

@@ -427,7 +427,7 @@ export function McpViewSheet({
                 disabled={pending || Boolean(popup.flowId)}
               >
                 <FingerprintPattern data-icon="inline-start" />
-                {pending ? "Connecting…" : "Re-authenticate"}
+                {pending ? "Connecting..." : "Re-authenticate"}
               </FeatureButton>
             </div>
           </form>

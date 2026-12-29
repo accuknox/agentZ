@@ -21,11 +21,13 @@ export function ClusterDetail({
   orgSlug,
   initial,
   canRegister,
+  addresses,
 }: {
   organizationId: string
   orgSlug: string
   initial: Cluster
   canRegister: boolean
+  addresses: string[]
 }) {
   const {
     clusters: [cluster],
@@ -74,7 +76,12 @@ export function ClusterDetail({
       />
       <div className="min-w-0">
         {removal ? <ClusterRemoval cluster={cluster} orgSlug={orgSlug} /> : null}
-        <ClusterJourney cluster={cluster} orgSlug={orgSlug} canRegister={canRegister}>
+        <ClusterJourney
+          addresses={addresses}
+          cluster={cluster}
+          orgSlug={orgSlug}
+          canRegister={canRegister}
+        >
           {!retired ? (
             <ClusterEnrollment canRegister={canRegister} cluster={cluster} orgSlug={orgSlug} />
           ) : null}

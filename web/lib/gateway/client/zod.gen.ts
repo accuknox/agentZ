@@ -883,6 +883,7 @@ export const zCreateClusterEnrollmentResponse = z.object({
 
 export const zTenant = z.object({
   byoc_enabled: z.boolean(),
+  cluster_addresses: z.array(z.string()).optional(),
   allow_claude_subscription: z.boolean().optional(),
   guardrail_connection_capabilities: zResourceCapabilities,
   guardrail_policy_capabilities: zResourceCapabilities,
@@ -6169,7 +6170,7 @@ export const zGetClusterReadinessResponse = zClusterReadiness
 export const zSetClusterPlacementResponse = zCluster
 
 /**
- * Invitation issued. Its secret value is returned only once.
+ * Invitation issued. The invitation token is returned only once.
  */
 export const zCreateClusterEnrollmentResponse2 = zCreateClusterEnrollmentResponse
 

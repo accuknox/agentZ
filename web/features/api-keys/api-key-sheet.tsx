@@ -94,7 +94,7 @@ export function APIKeySheet({
             <span className="truncate">{apiKey.name}</span>
           </SheetTitle>
           <SheetDescription>
-            {label} key · <code>{apiKey.start}…</code>
+            {label} key · <code>{apiKey.start}...</code>
           </SheetDescription>
         </SheetHeader>
         <SheetBody>
@@ -139,7 +139,7 @@ export function APIKeySheet({
                   }}
                   options={options}
                   placeholder={`Select ${target}s`}
-                  searchPlaceholder={`Search ${target}s…`}
+                  searchPlaceholder={`Search ${target}s...`}
                   value={selected}
                 />
                 <FieldDescription>

@@ -461,7 +461,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                     </PopoverTrigger>
                     <PopoverContent align="start" className="w-(--radix-popover-trigger-width) p-0">
                       <Command>
-                        <CommandInput placeholder="Search AWS regions…" />
+                        <CommandInput placeholder="Search AWS regions..." />
                         <CommandList>
                           <CommandEmpty>No matching regions.</CommandEmpty>
                           <CommandGroup>
@@ -680,7 +680,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                   Could not check progress. {progressError.message}
                 </p>
               ) : null}
-              <LoadingButton disabled={busy} pending={pending} pendingLabel="Saving…" type="submit">
+              <LoadingButton disabled={busy} pending={pending} pendingLabel="Saving..." type="submit">
                 <Save data-icon="inline-start" />
                 {connection ? "Save changes" : "Add provider"}
               </LoadingButton>

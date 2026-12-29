@@ -993,7 +993,7 @@ export function useOpencodeChat(
       flushQueue()
       void queryClient.invalidateQueries({ queryKey: sessionKey, refetchType: "none" })
       void refetchSession()
-      setStreamError("Connection lost. Reconnecting…")
+      setStreamError("Connection lost. Reconnecting...")
     }
 
     async function consume() {

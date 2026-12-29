@@ -303,7 +303,7 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
             <LoadingButton
               disabled={readOnly}
               pending={pending}
-              pendingLabel="Saving…"
+              pendingLabel="Saving..."
               type="submit"
             >
               <ListTree data-icon="inline-start" />

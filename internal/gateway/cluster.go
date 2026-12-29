@@ -33,7 +33,7 @@ var errNoIdentity = errors.New("gateway has no SPIFFE identity")
 // A worker reports these to the cluster administrator. Retrying cannot clear them.
 var (
 	errEnrollmentRetired = errors.New("this cluster was disconnected from AgentZ or its invitation was replaced. " +
-		"Install a new invitation from an organization superadmin")
+		"Install a new invitation token from an organization superadmin")
 	errClusterInUse = errors.New("this cluster already belongs to another AgentZ installation")
 	errWrongCluster = errors.New("this AgentZ installation belongs to a different cluster")
 )

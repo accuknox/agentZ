@@ -104,7 +104,7 @@ export function ReplaceSecretSheet({
                 autoComplete="off"
                 className="min-h-32 resize-y font-mono"
                 id="replace-secret-value"
-                placeholder="Enter secret value…"
+                placeholder="Enter secret value..."
                 {...register("value")}
               />
               {errors.value ? (
@@ -135,7 +135,7 @@ export function ReplaceSecretSheet({
             ) : null}
           </SheetBody>
           <SheetFooter>
-            <LoadingButton pending={pending} pendingLabel="Encrypting…" type="submit">
+            <LoadingButton pending={pending} pendingLabel="Encrypting..." type="submit">
               <KeyRound data-icon="inline-start" />
               Replace value
             </LoadingButton>

@@ -60,14 +60,14 @@ function useDwell(value: string) {
 
 function statusLine(name: string, readiness: AgentReadiness, slow: boolean, typingWakes: boolean) {
   // A ready Agent's row only lingers while its conversation loads.
-  if (readiness.kind === "idle" || readiness.kind === "unknown") return "Opening your chat…"
+  if (readiness.kind === "idle" || readiness.kind === "unknown") return "Opening your chat..."
   if (readiness.kind === "asleep")
     return typingWakes ? `${name} is asleep. Start typing to wake it up.` : `${name} is asleep.`
   if (readiness.kind === "failed") return `${name} couldn't wake up.`
-  if (slow) return `${name} is taking a little longer than usual…`
-  if (readiness.kind === "starting") return `${name} is getting ready…`
-  if (readiness.stage === "STARTING") return `${name} is almost ready…`
-  return `${name} is waking up…`
+  if (slow) return `${name} is taking a little longer than usual...`
+  if (readiness.kind === "starting") return `${name} is getting ready...`
+  if (readiness.stage === "STARTING") return `${name} is almost ready...`
+  return `${name} is waking up...`
 }
 
 export function AgentStatusRow({

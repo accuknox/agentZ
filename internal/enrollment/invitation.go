@@ -30,7 +30,7 @@ type Invitation struct {
 func (i Invitation) Encode() (string, error) {
 	raw, err := json.Marshal(i)
 	if err != nil {
-		return "", fmt.Errorf("encode invitation: %w", err)
+		return "", fmt.Errorf("encode invitation token: %w", err)
 	}
 	return base64.StdEncoding.EncodeToString(raw), nil
 }
@@ -39,19 +39,19 @@ func (i Invitation) Encode() (string, error) {
 func ReadInvitation(path string) (Invitation, error) {
 	text, err := os.ReadFile(path)
 	if err != nil {
-		return Invitation{}, fmt.Errorf("read invitation: %w", err)
+		return Invitation{}, fmt.Errorf("read invitation token: %w", err)
 	}
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(text)))
 	if err != nil {
-		return Invitation{}, fmt.Errorf("the invitation is incomplete or damaged. Copy it again from AgentZ: %w", err)
+		return Invitation{}, fmt.Errorf("the invitation token is incomplete or damaged. Copy it again from AgentZ: %w", err)
 	}
 	var invitation Invitation
 	if err := json.Unmarshal(raw, &invitation); err != nil {
-		return Invitation{}, fmt.Errorf("the invitation is incomplete or damaged. Copy it again from AgentZ: %w", err)
+		return Invitation{}, fmt.Errorf("the invitation token is incomplete or damaged. Copy it again from AgentZ: %w", err)
 	}
 	_, err = x509bundle.Parse(invitation.TrustDomain, []byte(invitation.TrustBundle))
 	if err != nil {
-		return Invitation{}, fmt.Errorf("the invitation has no usable trust bundle: %w", err)
+		return Invitation{}, fmt.Errorf("the invitation token has no usable trust bundle: %w", err)
 	}
 	return invitation, nil
 }

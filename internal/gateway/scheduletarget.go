@@ -399,7 +399,7 @@ func (s *Service) reserveSchedule(ctx context.Context, a resourceAccess, edit sc
 	}
 	err = pgx.BeginFunc(ctx, s.db.pool, func(tx pgx.Tx) error {
 		q := gatewaydb.New(tx)
-		_, err := workflow.LockDefinitions(ctx, tx, a.namespace, edit.agent, []string{edit.workflow})
+		_, err := workflow.LockDefinition(ctx, tx, a.namespace, edit.agent, edit.workflow)
 		if err != nil {
 			return workflow.MapMutationError(err)
 		}
@@ -429,18 +429,6 @@ func (s *Service) reserveSchedule(ctx context.Context, a resourceAccess, edit sc
 				"This schedule is waiting for the cluster to pause or delete it. Try again once that is done",
 				errBadRequest,
 			)
-		}
-		publishing, err := q.GatewayWorkflowPublicationPending(ctx, gatewaydb.GatewayWorkflowPublicationPendingParams{
-			OrganizationID: a.organizationID,
-			InstallationID: a.installationID,
-			WorkspaceID:    a.workspaceID,
-			Name:           agentzv1alpha1.WorkflowDefinitionName(edit.agent, edit.workflow),
-		})
-		if err != nil {
-			return err
-		}
-		if publishing {
-			return apiutil.Conflict("This workflow is still being published. Try again once that is done", errBadRequest)
 		}
 		if edit.checkInputs {
 			fields, err := workflow.ValidateScheduleInputs(ctx, tx, a.namespace, edit.agent, edit.workflow, edit.settings.Inputs)

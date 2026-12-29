@@ -30,6 +30,7 @@ import (
 	"github.com/accuknox/agentz/internal/agentexec"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -381,6 +382,9 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 		t:     t,
 		agent: agent,
 		r: &Reconciler{
+			ReadRevision: func(context.Context, workflow.Revision) (*gatewayapi.Workflow, error) {
+				return &gatewayapi.Workflow{}, nil
+			},
 			Client:        c,
 			APIReader:     c,
 			GatewayClient: agent,
@@ -778,6 +782,7 @@ func TestPendingRunWaitsForItsAgentToWake(t *testing.T) {
 	}
 }
 
+// TestTerminatingAgentDoesNotBlockRunFinalization allows a run to finish while its agent is being deleted.
 func TestTerminatingAgentDoesNotBlockRunFinalization(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
@@ -1263,7 +1268,7 @@ func TestScheduledRunPromptCarriesBaseline(t *testing.T) {
 	t.Parallel()
 	prompt := func(run *agentzv1alpha1.WorkflowRun) string {
 		t.Helper()
-		request, err := buildPromptRequest(run)
+		request, err := buildPromptRequest(run, &gatewayapi.Workflow{})
 		if err != nil {
 			t.Fatal(err)
 		}

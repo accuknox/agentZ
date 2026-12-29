@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/status"
 	"k8s.io/utils/ptr"
 
@@ -26,11 +26,12 @@ import (
 	"github.com/accuknox/agentz/internal/runtime"
 	"github.com/accuknox/agentz/internal/runtime/configuration"
 	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
+	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 const (
-	workflowConfiguration = "WorkflowDefinition"
+	workflowConfiguration = "Workflow"
 
 	// maxWorkflowMessage leaves room for the rest of one message to a cluster.
 	maxWorkflowMessage = link.MaxMessage - 32<<10
@@ -53,6 +54,38 @@ func (s *Service) workflowClient(a resourceAccess) (pb.WorkflowsClient, error) {
 	return pb.NewWorkflowsClient(conn), nil
 }
 
+type workflowTarget struct {
+	stage   func(context.Context, *pb.WorkflowWrite) (*pb.WorkflowRecord, error)
+	publish func(context.Context, *pb.WorkflowWrite) (*pb.WorkflowRecord, error)
+	resolve func(context.Context, *pb.ConfigurationChange) (*pb.WorkflowRecord, error)
+	remove  func(context.Context, *pb.ConfigurationChange) (*pb.WorkflowDeletion, error)
+}
+
+func (s *Service) workflowTarget(a resourceAccess) (workflowTarget, error) {
+	if a.installationID == "" {
+		target := configuration.Target{Reader: s.kube.authorityReader(), Writer: s.kube.client}
+		local := runtime.HostedWorkflows(target, a.namespace, s.execution())
+		return workflowTarget{
+			stage:   local.Stage,
+			publish: local.Publish,
+			resolve: local.Resolve,
+			remove:  local.Delete,
+		}, nil
+	}
+	remote, err := s.workflowClient(a)
+	if err != nil {
+		return workflowTarget{}, err
+	}
+	return workflowTarget{
+		stage: remoteCall(remote.Stage),
+		publish: func(ctx context.Context, req *pb.WorkflowWrite) (*pb.WorkflowRecord, error) {
+			return runtime.PublishRemoteWorkflow(ctx, remote, req)
+		},
+		resolve: remoteCall(remote.Resolve),
+		remove:  remoteCall(remote.Delete),
+	}, nil
+}
+
 // workflowError explains a call a cluster refused.
 func workflowError(err error) *apiutil.APIError {
 	if fields := runtime.WorkflowFields(err); len(fields) > 0 {
@@ -65,20 +98,19 @@ func workflowError(err error) *apiutil.APIError {
 	return configurationError(err)
 }
 
-func workflowPublications(ctx context.Context, q gatewaydb.Querier, a resourceAccess, agents []string, name string) (map[workflowstore.Key]gatewaydb.GatewayListWorkflowPublicationsRow, error) {
-	rows, err := q.GatewayListWorkflowPublications(ctx, gatewaydb.GatewayListWorkflowPublicationsParams{
-		TenantNamespace: a.namespace,
-		AgentNames:      agents,
+func (s *Service) workflowPublication(ctx context.Context, ns, agent, name string) (*gatewaydb.GatewayListWorkflowPublicationsRow, error) {
+	rows, err := s.db.queries.GatewayListWorkflowPublications(ctx, gatewaydb.GatewayListWorkflowPublicationsParams{
+		TenantNamespace: ns,
+		AgentNames:      []string{agent},
 		WorkflowName:    name,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list workflow publications: %w", err)
+		return nil, fmt.Errorf("read workflow publication: %w", err)
 	}
-	publications := make(map[workflowstore.Key]gatewaydb.GatewayListWorkflowPublicationsRow, len(rows))
-	for _, row := range rows {
-		publications[workflowstore.Key{AgentName: row.AgentName, WorkflowName: row.WorkflowName}] = row
+	if len(rows) == 0 {
+		return nil, nil
 	}
-	return publications, nil
+	return &rows[0], nil
 }
 
 func publicationView(row gatewaydb.GatewayListWorkflowPublicationsRow, actors map[string]gatewayapi.ResourceActor) *gatewayapi.WorkflowPublication {
@@ -104,88 +136,71 @@ func publicationView(row gatewaydb.GatewayListWorkflowPublicationsRow, actors ma
 	return view
 }
 
-// attachPublications adds how each workflow was published, and the ones whose
-// first revision is not active yet.
-func (s *Service) attachPublications(ctx context.Context, a resourceAccess, agents []string, saved []gatewayapi.WorkspaceWorkflow) ([]gatewayapi.WorkspaceWorkflow, error) {
-	publications, err := workflowPublications(ctx, s.db.queries, a, agents, "")
+func (s *Service) listWorkflows(ctx context.Context, ns string, agents []string) ([]gatewayapi.WorkspaceWorkflow, error) {
+	rows, err := s.db.queries.GatewayListWorkflowPublications(ctx, gatewaydb.GatewayListWorkflowPublicationsParams{
+		TenantNamespace: ns,
+		AgentNames:      agents,
+	})
 	if err != nil {
 		return nil, err
 	}
-	users := make([]string, 0, len(publications))
-	for _, row := range publications {
-		users = append(users, row.ActorID)
+	var users []string
+	for _, row := range rows {
+		if row.Outcome == "pending" || row.Outcome == "rejected" {
+			users = append(users, row.ActorID)
+		}
 	}
 	actors, err := s.resourceActors(ctx, users...)
 	if err != nil {
 		return nil, err
 	}
-	for i := range saved {
-		key := workflowstore.Key{
-			AgentName:    saved[i].AgentName,
-			WorkflowName: saved[i].Workflow.WorkflowName,
-		}
-		if row, ok := publications[key]; ok {
-			saved[i].Workflow.Publication = publicationView(row, actors)
-			delete(publications, key)
-		}
-	}
-	for key, row := range publications {
-		saved = append(saved, gatewayapi.WorkspaceWorkflow{
-			AgentName: key.AgentName,
+	workflows := make([]gatewayapi.WorkspaceWorkflow, 0, len(rows))
+	for _, row := range rows {
+		workflows = append(workflows, gatewayapi.WorkspaceWorkflow{
+			AgentName: row.AgentName,
 			Workflow: gatewayapi.WorkflowSummary{
-				WorkflowName: key.WorkflowName,
+				WorkflowName: row.WorkflowName,
 				Title:        row.Title,
 				Summary:      row.Summary,
-				UpdatedAt:    row.ConfirmedAt,
+				Lock:         row.LockState,
+				UpdatedAt:    cmp.Or(row.ActiveAt.Time, row.ConfirmedAt),
 				Publication:  publicationView(row, actors),
 			},
 		})
 	}
-	slices.SortStableFunc(saved, func(x, y gatewayapi.WorkspaceWorkflow) int {
-		return y.Workflow.UpdatedAt.Compare(x.Workflow.UpdatedAt)
-	})
-	return saved, nil
+	return workflows, nil
 }
 
-// placedWorkflow reads the active revision, or the first one while its cluster
+// publishedWorkflow reads the active revision, or the first one while its cluster
 // has not confirmed it.
-func (s *Service) placedWorkflow(ctx context.Context, a resourceAccess, agent, name string) (gatewayapi.Workflow, *apiutil.APIError) {
-	view, err := workflowstore.Get(ctx, s.db.pool, a.namespace, agent, name)
-	missing := errors.Is(err, workflowstore.ErrWorkflowNotFound)
-	if err != nil && !missing {
-		return view, workflowstore.MapGetError(err)
-	}
-	publications, publicationErr := workflowPublications(ctx, s.db.queries, a, []string{agent}, name)
-	if publicationErr != nil {
-		return view, apiutil.RequestFailed(publicationErr)
-	}
-	row, ok := publications[workflowstore.Key{AgentName: agent, WorkflowName: name}]
-	if !ok && missing {
-		return view, workflowstore.MapGetError(err)
-	}
-	if !ok {
-		return view, nil
-	}
-	if missing {
-		raw, err := s.db.queries.GatewayGetWorkflowRevision(ctx, gatewaydb.GatewayGetWorkflowRevisionParams{
-			OperationID:     row.OperationID,
-			TenantNamespace: a.namespace,
-			AgentName:       agent,
-			WorkflowName:    name,
-		})
-		if err != nil {
-			return view, mapGatewayStoreError("read workflow revision", err)
-		}
-		if err := json.Unmarshal(raw, &view); err != nil {
-			return view, apiutil.RequestFailed(fmt.Errorf("decode workflow revision: %w", err))
-		}
-		view.CreatedAt, view.UpdatedAt = row.ConfirmedAt, row.ConfirmedAt
-	}
-	actors, err := s.resourceActors(ctx, row.ActorID)
+func (s *Service) publishedWorkflow(ctx context.Context, ns, agent, name string) (gatewayapi.Workflow, *apiutil.APIError) {
+	var view gatewayapi.Workflow
+	row, err := s.workflowPublication(ctx, ns, agent, name)
 	if err != nil {
 		return view, apiutil.RequestFailed(err)
 	}
-	view.Publication = publicationView(row, actors)
+	if row == nil {
+		return view, workflowstore.MapGetError(workflowstore.ErrWorkflowNotFound)
+	}
+	id := row.OperationID
+	if row.ActiveID.Valid {
+		id = row.ActiveID.Bytes
+	}
+	view, apiErr := s.workflowRevision(ctx, ns, agent, name, id.String())
+	if apiErr != nil {
+		return view, apiErr
+	}
+	view.Lock = row.LockState
+	view.CreatedAt = row.CreatedAt
+	view.UpdatedAt = cmp.Or(row.ActiveAt.Time, row.ConfirmedAt)
+	var actors map[string]gatewayapi.ResourceActor
+	if row.Outcome == "pending" || row.Outcome == "rejected" {
+		actors, err = s.resourceActors(ctx, row.ActorID)
+		if err != nil {
+			return view, apiutil.RequestFailed(err)
+		}
+	}
+	view.Publication = publicationView(*row, actors)
 	return view, nil
 }
 
@@ -220,13 +235,19 @@ func (s *Service) publishWorkflow(ctx context.Context, a resourceAccess, agent s
 	var row gatewaydb.ConfigurationChange
 	var fresh bool
 	err := pgx.BeginFunc(ctx, s.db.workflows, func(tx pgx.Tx) error {
-		rows, err := workflowstore.LockDefinitions(ctx, tx, a.namespace, agent, nil)
+		rows, err := workflowstore.LockDefinitions(ctx, tx, a.namespace, agent, []string{req.WorkflowName})
 		if err != nil {
 			return err
 		}
-		exists, err := workflowstore.Replaceable(rows, req)
-		if err != nil {
-			return err
+		action, tag := "create", ""
+		if len(rows) != 0 {
+			if !ptr.Deref(req.Replace, false) {
+				return apiutil.Conflict("workflow already exists. Read it and use replace: true to submit a complete replacement", nil)
+			}
+			if err := workflowstore.RequireUnlocked(rows); err != nil {
+				return err
+			}
+			action, tag = "edit", rows[0].ActiveEtag
 		}
 		q := gatewaydb.New(tx)
 		editing, err := q.GatewayWorkflowScheduleChangePending(ctx, gatewaydb.GatewayWorkflowScheduleChangePendingParams{
@@ -241,15 +262,7 @@ func (s *Service) publishWorkflow(ctx context.Context, a resourceAccess, agent s
 			message := "A schedule of this workflow is still being saved. Try again shortly"
 			return apiutil.Conflict(message, errors.New("schedule change pending"))
 		}
-		action, tag := "create", ""
-		if exists {
-			publications, err := workflowPublications(ctx, q, a, []string{agent}, req.WorkflowName)
-			if err != nil {
-				return err
-			}
-			action, tag = "edit", publications[workflowstore.Key{AgentName: agent, WorkflowName: req.WorkflowName}].ActiveEtag
-		}
-		name := agentzv1alpha1.WorkflowDefinitionName(agent, req.WorkflowName)
+		name := agentzv1alpha1.WorkflowName(agent, req.WorkflowName)
 		var apiErr *apiutil.APIError
 		row, fresh, apiErr = reserveConfiguration(ctx, q, a, workflowConfiguration, name, action, id, tag, write)
 		if apiErr != nil {
@@ -281,12 +294,15 @@ func (s *Service) publishWorkflow(ctx context.Context, a resourceAccess, agent s
 	if apiErr := s.sendPublication(ctx, a, row, fresh, write); apiErr != nil {
 		return zero, apiErr
 	}
-	return s.placedWorkflow(ctx, a, agent, req.WorkflowName)
+	return s.publishedWorkflow(ctx, a.namespace, agent, req.WorkflowName)
 }
 
 // workflowsSupported refuses a cluster that needs an upgrade before a change is
 // recorded, so nothing is left waiting for its confirmation.
 func (s *Service) workflowsSupported(ctx context.Context, a resourceAccess) *apiutil.APIError {
+	if a.installationID == "" {
+		return nil
+	}
 	reported, apiErr := s.readyCluster(ctx, a)
 	if apiErr != nil || len(reported.Features) == 0 {
 		return apiErr
@@ -302,7 +318,7 @@ func (s *Service) workflowsSupported(ctx context.Context, a resourceAccess) *api
 func (s *Service) repeatPublication(ctx context.Context, a resourceAccess, agent string, req gatewayapi.CreateWorkflowRequest, row gatewaydb.ConfigurationChange) (gatewayapi.Workflow, *apiutil.APIError) {
 	var zero gatewayapi.Workflow
 	same := row.OrganizationID == a.organizationID && row.WorkspaceID == a.workspaceID && row.InstallationID == a.installationID &&
-		row.Kind == workflowConfiguration && row.Name == agentzv1alpha1.WorkflowDefinitionName(agent, req.WorkflowName)
+		row.Kind == workflowConfiguration && row.Name == agentzv1alpha1.WorkflowName(agent, req.WorkflowName)
 	if !same || row.Action == "delete" {
 		return zero, configurationConflict()
 	}
@@ -327,7 +343,7 @@ func (s *Service) repeatPublication(ctx context.Context, a resourceAccess, agent
 			return zero, apiErr
 		}
 	}
-	return s.placedWorkflow(ctx, a, agent, req.WorkflowName)
+	return s.publishedWorkflow(ctx, a.namespace, agent, req.WorkflowName)
 }
 
 // workflowWrite leaves out timestamps and the lock, which belong to the control
@@ -346,15 +362,15 @@ func workflowWrite(ref *pb.AgentRef, agent string, req gatewayapi.CreateWorkflow
 	if err != nil {
 		return nil, apiutil.RequestFailed(fmt.Errorf("encode workflow: %w", err))
 	}
-	if len(raw) > maxWorkflowMessage {
-		message := "This workflow is too large for a customer cluster. Shorten its instructions or split it"
+	if len(raw) > workflow.MaxDefinitionBytes {
+		message := "The workflow exceeds 8 MiB. Shorten its instructions or split it"
 		return nil, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large", message, errBadRequest)
 	}
 	return &pb.WorkflowWrite{Agent: ref, DefinitionJson: raw}, nil
 }
 
 func (s *Service) sendPublication(ctx context.Context, a resourceAccess, row gatewaydb.ConfigurationChange, fresh bool, write *pb.WorkflowWrite) *apiutil.APIError {
-	client, err := s.workflowClient(a)
+	client, err := s.workflowTarget(a)
 	if err != nil {
 		return configurationError(err)
 	}
@@ -362,14 +378,6 @@ func (s *Service) sendPublication(ctx context.Context, a resourceAccess, row gat
 	defer cancel()
 	// submitConfiguration keeps only the status of a refusal, not its fields.
 	var refused error
-	call := func(method func(context.Context, *pb.WorkflowWrite, ...grpc.CallOption) (*pb.WorkflowRecord, error)) func(context.Context, *pb.ConfigurationChange) (*pb.WorkflowRecord, error) {
-		return func(ctx context.Context, change *pb.ConfigurationChange) (*pb.WorkflowRecord, error) {
-			write.Change = change
-			item, err := method(ctx, write)
-			refused = err
-			return item, err
-		}
-	}
 	var apiErr *apiutil.APIError
 	switch {
 	case !fresh && row.Uid != "":
@@ -377,11 +385,18 @@ func (s *Service) sendPublication(ctx context.Context, a resourceAccess, row gat
 	default:
 		var item *pb.WorkflowRecord
 		row, item, apiErr = submitConfiguration(ctx, s, a, row, fresh, configurationWriter[*pb.WorkflowRecord]{
-			stage: call(client.Stage),
-			save:  call(client.Publish),
+			stage: func(ctx context.Context, change *pb.ConfigurationChange) (*pb.WorkflowRecord, error) {
+				return client.stage(ctx, &pb.WorkflowWrite{Agent: write.Agent, Change: change})
+			},
+			save: func(ctx context.Context, change *pb.ConfigurationChange) (*pb.WorkflowRecord, error) {
+				write.Change = change
+				var record *pb.WorkflowRecord
+				record, refused = client.publish(ctx, write)
+				return record, refused
+			},
 		})
 		if apiErr == nil {
-			return s.savedWorkflow(ctx, a, row, item)
+			return s.confirmPublication(ctx, a, row, item)
 		}
 		// The refused call never reached the cluster, so this revision is not active.
 		if apiErr.Code == "cluster_incompatible" {
@@ -403,16 +418,15 @@ func (s *Service) sendPublication(ctx context.Context, a resourceAccess, row gat
 	return apiErr
 }
 
-// savedWorkflow makes a revision its cluster confirmed the saved workflow. Only
-// the caller that settles the change writes it.
-func (s *Service) savedWorkflow(ctx context.Context, a resourceAccess, row gatewaydb.ConfigurationChange, item *pb.WorkflowRecord) *apiutil.APIError {
+// confirmPublication advances the saved revision only after the cluster accepts it.
+func (s *Service) confirmPublication(ctx context.Context, a resourceAccess, row gatewaydb.ConfigurationChange, item *pb.WorkflowRecord) *apiutil.APIError {
 	if !confirms(item, row) {
 		return configurationConflict()
 	}
 	agent, name, _ := strings.Cut(row.Name, ".")
 	tag := configuration.Revision(new(recordMeta(item)))
 	err := pgx.BeginFunc(ctx, s.db.workflows, func(tx pgx.Tx) error {
-		if _, err := workflowstore.LockDefinitions(ctx, tx, a.namespace, agent, nil); err != nil {
+		if err := workflowstore.LockAgent(ctx, tx, a.namespace, agent); err != nil {
 			return err
 		}
 		q := gatewaydb.New(tx)
@@ -436,39 +450,14 @@ func (s *Service) savedWorkflow(ctx context.Context, a resourceAccess, row gatew
 		if err != nil {
 			return err
 		}
-		raw, err := q.GatewayGetWorkflowRevision(ctx, gatewaydb.GatewayGetWorkflowRevisionParams{
-			OperationID:     row.OperationID,
-			TenantNamespace: a.namespace,
-			AgentName:       agent,
-			WorkflowName:    name,
-		})
-		if err != nil {
-			return fmt.Errorf("read workflow revision: %w", err)
-		}
-		var definition gatewayapi.Workflow
-		if err := json.Unmarshal(raw, &definition); err != nil {
-			return fmt.Errorf("decode workflow revision: %w", err)
-		}
-		_, err = workflowstore.Save(ctx, tx, a.namespace, agent, gatewayapi.CreateWorkflowRequest{
-			WorkflowName:  name,
-			Title:         definition.Title,
-			Summary:       definition.Summary,
-			Inputs:        definition.Inputs,
-			ArbitraryJson: definition.ArbitraryJson,
-			Nodes:         definition.Nodes,
-			Edges:         definition.Edges,
-			Replace:       new(true),
-		})
-		if err != nil {
-			return err
-		}
-		return q.GatewayActivateWorkflowRevision(ctx, gatewaydb.GatewayActivateWorkflowRevisionParams{
+		_, err = q.GatewayActivateWorkflowRevision(ctx, gatewaydb.GatewayActivateWorkflowRevisionParams{
 			OperationID:     row.OperationID,
 			ActiveEtag:      tag,
 			TenantNamespace: a.namespace,
 			AgentName:       agent,
 			WorkflowName:    name,
 		})
+		return err
 	})
 	return s.closedWorkflow(ctx, row, "rejected", err)
 }
@@ -495,12 +484,11 @@ func (s *Service) closedWorkflow(ctx context.Context, row gatewaydb.Configuratio
 // settleWorkflow finishes an earlier change to a workflow whose outcome is
 // unknown, so the next one builds on what the cluster holds.
 func (s *Service) settleWorkflow(ctx context.Context, a resourceAccess, agent, name string) *apiutil.APIError {
-	publications, err := workflowPublications(ctx, s.db.queries, a, []string{agent}, name)
+	publication, err := s.workflowPublication(ctx, a.namespace, agent, name)
 	if err != nil {
 		return apiutil.RequestFailed(err)
 	}
-	publication, ok := publications[workflowstore.Key{AgentName: agent, WorkflowName: name}]
-	if !ok || publication.Outcome != "pending" {
+	if publication == nil || publication.Outcome != "pending" {
 		return nil
 	}
 	row, err := s.db.queries.ConfigurationAttempt(ctx, publication.OperationID)
@@ -534,7 +522,7 @@ func (s *Service) repairWorkflow(ctx context.Context, a resourceAccess, row gate
 		}
 		return s.completeConfiguration(ctx, row, "rejected", "")
 	}
-	client, err := s.workflowClient(a)
+	client, err := s.workflowTarget(a)
 	if err != nil {
 		return configurationError(err)
 	}
@@ -543,15 +531,15 @@ func (s *Service) repairWorkflow(ctx context.Context, a resourceAccess, row gate
 
 // resolveWorkflow asks the cluster whether a publication took effect. One that
 // did not is closed there for good.
-func (s *Service) resolveWorkflow(ctx context.Context, a resourceAccess, client pb.WorkflowsClient, row gatewaydb.ConfigurationChange) *apiutil.APIError {
-	item, err := client.Resolve(ctx, configurationChange(a, row))
+func (s *Service) resolveWorkflow(ctx context.Context, a resourceAccess, client workflowTarget, row gatewaydb.ConfigurationChange) *apiutil.APIError {
+	item, err := client.resolve(ctx, configurationChange(a, row))
 	if err != nil {
 		return s.failedConfiguration(ctx, row, err)
 	}
 	if item.Decision == "-"+row.OperationID.String()+"."+row.Digest {
 		return s.closedPublication(ctx, a, row, item)
 	}
-	return s.savedWorkflow(ctx, a, row, item)
+	return s.confirmPublication(ctx, a, row, item)
 }
 
 // closedPublication rejects a publication its cluster closed. Closing replaces
@@ -562,7 +550,7 @@ func (s *Service) closedPublication(ctx context.Context, a resourceAccess, row g
 	}
 	agent, name, _ := strings.Cut(row.Name, ".")
 	err := pgx.BeginFunc(ctx, s.db.workflows, func(tx pgx.Tx) error {
-		if _, err := workflowstore.LockDefinitions(ctx, tx, a.namespace, agent, nil); err != nil {
+		if err := workflowstore.LockAgent(ctx, tx, a.namespace, agent); err != nil {
 			return err
 		}
 		q := gatewaydb.New(tx)
@@ -588,9 +576,9 @@ func (s *Service) closedPublication(ctx context.Context, a resourceAccess, row g
 	return configurationConflict()
 }
 
-// deletePlacedWorkflows records the deletion of every named workflow or of none,
+// deleteWorkflows records the deletion of every named workflow or of none,
 // and reports whether their cluster has confirmed all of them.
-func (s *Service) deletePlacedWorkflows(ctx context.Context, a resourceAccess, agent string, names []string, key *uuid.UUID) (bool, *apiutil.APIError) {
+func (s *Service) deleteWorkflows(ctx context.Context, a resourceAccess, agent string, names []string, key *uuid.UUID) (bool, *apiutil.APIError) {
 	names = slices.Compact(slices.Sorted(slices.Values(names)))
 	operation := func(name string) uuid.UUID {
 		if key == nil {
@@ -600,15 +588,21 @@ func (s *Service) deletePlacedWorkflows(ctx context.Context, a resourceAccess, a
 	}
 	var pending []gatewaydb.ConfigurationChange
 	err := pgx.BeginFunc(ctx, s.db.workflows, func(tx pgx.Tx) error {
-		pending = nil
-		rows, err := workflowstore.LockDefinitions(ctx, tx, a.namespace, agent, nil)
+		rows, err := workflowstore.LockDefinitions(ctx, tx, a.namespace, agent, names)
 		if err != nil {
 			return err
 		}
 		q := gatewaydb.New(tx)
-		publications, err := workflowPublications(ctx, q, a, []string{agent}, "")
+		list, err := q.GatewayListWorkflowPublications(ctx, gatewaydb.GatewayListWorkflowPublicationsParams{
+			TenantNamespace: a.namespace,
+			AgentNames:      []string{agent},
+		})
 		if err != nil {
 			return err
+		}
+		publications := make(map[string]gatewaydb.GatewayListWorkflowPublicationsRow, len(list))
+		for _, row := range list {
+			publications[row.WorkflowName] = row
 		}
 		var missing []gatewayapi.FieldError
 		var targets []string
@@ -619,7 +613,7 @@ func (s *Service) deletePlacedWorkflows(ctx context.Context, a resourceAccess, a
 				return err
 			}
 			if err == nil {
-				definition := agentzv1alpha1.WorkflowDefinitionName(agent, name)
+				definition := agentzv1alpha1.WorkflowName(agent, name)
 				same := previous.Kind == workflowConfiguration && previous.Name == definition && previous.WorkspaceID == a.workspaceID
 				if !same || previous.Action != "delete" {
 					return configurationConflict()
@@ -629,7 +623,7 @@ func (s *Service) deletePlacedWorkflows(ctx context.Context, a resourceAccess, a
 				}
 				continue
 			}
-			if _, ok := publications[workflowstore.Key{AgentName: agent, WorkflowName: name}]; !ok {
+			if _, ok := publications[name]; !ok {
 				missing = append(missing, gatewayapi.FieldError{
 					Field:   "workflow_names." + name,
 					Message: "workflow not found",
@@ -647,7 +641,7 @@ func (s *Service) deletePlacedWorkflows(ctx context.Context, a resourceAccess, a
 			return err
 		}
 		for _, name := range targets {
-			publication := publications[workflowstore.Key{AgentName: agent, WorkflowName: name}]
+			publication := publications[name]
 			row, err := s.reserveWorkflowDeletion(ctx, tx, a, publication, operation(name))
 			if err != nil {
 				return err
@@ -749,11 +743,11 @@ var errWorkflowDeleting = errors.New("the cluster is still deleting the workflow
 // deleteDefinition removes the object of a change from its cluster. Any error
 // leaves that unconfirmed.
 func (s *Service) deleteDefinition(ctx context.Context, a resourceAccess, row gatewaydb.ConfigurationChange) *apiutil.APIError {
-	client, err := s.workflowClient(a)
+	client, err := s.workflowTarget(a)
 	if err != nil {
 		return configurationError(err)
 	}
-	deletion, err := client.Delete(ctx, configurationChange(a, row))
+	deletion, err := client.remove(ctx, configurationChange(a, row))
 	if err != nil {
 		failure := configurationError(err)
 		return apiutil.NewError(max(failure.Status, http.StatusServiceUnavailable), failure.Code, failure.Message, err)
@@ -772,7 +766,7 @@ func (s *Service) removeWorkflow(ctx context.Context, a resourceAccess, row gate
 	}
 	agent, name, _ := strings.Cut(row.Name, ".")
 	err := pgx.BeginFunc(ctx, s.db.workflows, func(tx pgx.Tx) error {
-		if _, err := workflowstore.LockDefinitions(ctx, tx, a.namespace, agent, nil); err != nil {
+		if err := workflowstore.LockAgent(ctx, tx, a.namespace, agent); err != nil {
 			return err
 		}
 		q := gatewaydb.New(tx)
@@ -785,14 +779,6 @@ func (s *Service) removeWorkflow(ctx context.Context, a resourceAccess, row gate
 			// Another request finished it, and the name may be in use again.
 			return nil
 		}
-		if err != nil {
-			return err
-		}
-		_, err = workflowdb.New(tx).WorkflowDeleteMany(ctx, workflowdb.WorkflowDeleteManyParams{
-			TenantNamespace: a.namespace,
-			AgentName:       agent,
-			WorkflowNames:   []string{name},
-		})
 		if err != nil {
 			return err
 		}

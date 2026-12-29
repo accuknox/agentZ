@@ -97,9 +97,11 @@ func (t evaluationTarget) validate(ctx context.Context, definition *gatewayapi.W
 	req := &pb.EvaluationCheck{Agent: t.agent}
 	var err error
 	if definition != nil {
-		if req.WorkflowJson, err = json.Marshal(definition); err != nil {
-			return apiutil.RequestFailed(err)
+		if definition.Publication == nil || definition.Publication.ActiveRevision == nil {
+			return apiutil.Conflict("Publish the workflow before evaluating it", nil)
 		}
+		req.WorkflowName = definition.WorkflowName
+		req.Revision = definition.Publication.ActiveRevision.String()
 	}
 	for _, model := range models {
 		raw, err := json.Marshal(model)
@@ -112,7 +114,7 @@ func (t evaluationTarget) validate(ctx context.Context, definition *gatewayapi.W
 		return apiutil.RequestFailed(err)
 	}
 	if t.agent.Scope.InstallationId != "" && proto.Size(req)+len(inputs) > maxWorkflowMessage {
-		return apiutil.BadRequest("The workflow and inputs are too large for this cluster", nil)
+		return apiutil.BadRequest("The evaluation settings and inputs are too large for this cluster", nil)
 	}
 	if _, err := t.check(ctx, req); err != nil {
 		return workflowError(err)

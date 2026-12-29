@@ -73,7 +73,7 @@ func (s *Service) CreateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer tx.Rollback(r.Context())
-	_, err = workflow.LockDefinitions(r.Context(), tx, ns, agentName, []string{workflowName})
+	_, err = workflow.LockDefinition(r.Context(), tx, ns, agentName, workflowName)
 	if err != nil {
 		apiutil.WriteError(w, r, workflow.MapMutationError(err))
 		return
@@ -247,7 +247,7 @@ func (s *Service) DeleteWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer tx.Rollback(r.Context())
-	_, err = workflow.LockDefinitions(r.Context(), tx, ns, agentName, []string{workflowName})
+	_, err = workflow.LockDefinition(r.Context(), tx, ns, agentName, workflowName)
 	if err != nil {
 		apiutil.WriteError(w, r, workflow.MapMutationError(err))
 		return
@@ -409,7 +409,7 @@ func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer tx.Rollback(r.Context())
-	_, err = workflow.LockDefinitions(r.Context(), tx, ns, agentName, []string{workflowName})
+	_, err = workflow.LockDefinition(r.Context(), tx, ns, agentName, workflowName)
 	if err != nil {
 		apiutil.WriteError(w, r, workflow.MapMutationError(err))
 		return

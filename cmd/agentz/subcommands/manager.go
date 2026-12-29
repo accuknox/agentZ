@@ -799,15 +799,30 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 			return fmt.Errorf("register webhook: %w", err)
 		}
 	}
-	if err := agentwebhook.RegisterWithManager(mgr, resourcesConfig.Tiers, agentNixStoreSize); err != nil {
+	err = agentwebhook.RegisterWithManager(mgr, resourcesConfig.Tiers, agentNixStoreSize)
+	if err != nil {
 		return fmt.Errorf("register Agent webhook: %w", err)
 	}
-	var definitions workflow.Definitions = workflow.GatewayDefinitions{
-		Client:    gwClient,
-		TokenPath: cfg.managerGatewayTokenPath,
+	definitions := workflow.Definitions{
+		Reader: mgr.GetAPIReader(),
+		Read:   workflow.GatewayReader(gwClient, cfg.managerGatewayTokenPath),
 	}
+	var workerResults *results.Store
 	if cfg.worker {
-		definitions = workflow.LocalDefinitions{Reader: mgr.GetAPIReader()}
+		files, err := skillStoreConfig.S3(ctx)
+		if err != nil {
+			return fmt.Errorf("create workflow store: %w", err)
+		}
+		workerResults = &results.Store{
+			Reader: mgr.GetAPIReader(),
+			Files:  files,
+			Bucket: skillStoreConfig.Bucket,
+		}
+		objects := workflow.Objects{Files: files, Bucket: skillStoreConfig.Bucket}
+		definitions.Read = objects.Get
+		if err := workflowruncontroller.WatchRevisions(mgr, objects); err != nil {
+			return err
+		}
 	}
 	err = workflowschedulewebhook.RegisterWithManager(mgr, definitions)
 	if err != nil {
@@ -840,6 +855,8 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		return fmt.Errorf("create Kubernetes clientset: %w", err)
 	}
 	workflowRunReconciler := &workflowruncontroller.Reconciler{
+		ReadRevision:  definitions.Read,
+		Results:       workerResults,
 		Client:        mgr.GetClient(),
 		APIReader:     mgr.GetAPIReader(),
 		GatewayClient: controlClient,
@@ -851,17 +868,6 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		Environments:    environments,
 		OrphanRetention: cfg.workflowRunOrphanRetention,
 		TokenPath:       cfg.managerGatewayTokenPath,
-	}
-	if cfg.worker {
-		files, err := skillStoreConfig.S3(ctx)
-		if err != nil {
-			return fmt.Errorf("create workflow result store: %w", err)
-		}
-		workflowRunReconciler.Results = &results.Store{
-			Reader: mgr.GetAPIReader(),
-			Files:  files,
-			Bucket: skillStoreConfig.Bucket,
-		}
 	}
 	stepRunReconciler := &workflowruncontroller.StepRunReconciler{
 		Client:    mgr.GetClient(),

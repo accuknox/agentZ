@@ -28,7 +28,7 @@ type WorkflowWrite struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Change *ConfigurationChange   `protobuf:"bytes,1,opt,name=change,proto3" json:"change,omitempty"`
 	Agent  *AgentRef              `protobuf:"bytes,2,opt,name=agent,proto3" json:"agent,omitempty"`
-	// The public API's Workflow.
+	// Publish carries the identity once, followed by chunks of the public API's Workflow.
 	DefinitionJson []byte `protobuf:"bytes,3,opt,name=definition_json,json=definitionJson,proto3" json:"definition_json,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
@@ -578,7 +578,6 @@ type GetRunRequest struct {
 	Agent         *AgentRef              `protobuf:"bytes,1,opt,name=agent,proto3" json:"agent,omitempty"`
 	WorkflowName  string                 `protobuf:"bytes,2,opt,name=workflow_name,json=workflowName,proto3" json:"workflow_name,omitempty"`
 	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
-	Definition    bool                   `protobuf:"varint,4,opt,name=definition,proto3" json:"definition,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -632,13 +631,6 @@ func (x *GetRunRequest) GetName() string {
 		return x.Name
 	}
 	return ""
-}
-
-func (x *GetRunRequest) GetDefinition() bool {
-	if x != nil {
-		return x.Definition
-	}
-	return false
 }
 
 type CancelRunRequest struct {
@@ -710,13 +702,11 @@ type WorkflowRunRecord struct {
 	// a page.
 	DetailJson []byte `protobuf:"bytes,4,opt,name=detail_json,json=detailJson,proto3" json:"detail_json,omitempty"`
 	// agentz/v1alpha1.WorkflowDelivery.
-	DeliveryJson []byte `protobuf:"bytes,5,opt,name=delivery_json,json=deliveryJson,proto3" json:"delivery_json,omitempty"`
-	ScheduleUid  string `protobuf:"bytes,6,opt,name=schedule_uid,json=scheduleUid,proto3" json:"schedule_uid,omitempty"`
-	// The frozen public API Workflow, when requested.
-	DefinitionJson []byte `protobuf:"bytes,7,opt,name=definition_json,json=definitionJson,proto3" json:"definition_json,omitempty"`
-	Deleting       bool   `protobuf:"varint,8,opt,name=deleting,proto3" json:"deleting,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	DeliveryJson  []byte `protobuf:"bytes,5,opt,name=delivery_json,json=deliveryJson,proto3" json:"delivery_json,omitempty"`
+	ScheduleUid   string `protobuf:"bytes,6,opt,name=schedule_uid,json=scheduleUid,proto3" json:"schedule_uid,omitempty"`
+	Deleting      bool   `protobuf:"varint,8,opt,name=deleting,proto3" json:"deleting,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *WorkflowRunRecord) Reset() {
@@ -789,13 +779,6 @@ func (x *WorkflowRunRecord) GetScheduleUid() string {
 		return x.ScheduleUid
 	}
 	return ""
-}
-
-func (x *WorkflowRunRecord) GetDefinitionJson() []byte {
-	if x != nil {
-		return x.DefinitionJson
-	}
-	return nil
 }
 
 func (x *WorkflowRunRecord) GetDeleting() bool {
@@ -908,18 +891,15 @@ const file_internal_runtime_runtimepb_workflows_proto_rawDesc = "" +
 	"\x05items\x18\x01 \x03(\v2$.agentz.runtime.v1.WorkflowRunRecordR\x05items\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x12\n" +
 	"\x04more\x18\x03 \x01(\bR\x04more\x12\x1b\n" +
-	"\tlive_uids\x18\x04 \x03(\tR\bliveUids\"\x9b\x01\n" +
+	"\tlive_uids\x18\x04 \x03(\tR\bliveUids\"{\n" +
 	"\rGetRunRequest\x121\n" +
 	"\x05agent\x18\x01 \x01(\v2\x1b.agentz.runtime.v1.AgentRefR\x05agent\x12#\n" +
 	"\rworkflow_name\x18\x02 \x01(\tR\fworkflowName\x12\x12\n" +
-	"\x04name\x18\x03 \x01(\tR\x04name\x12\x1e\n" +
-	"\n" +
-	"definition\x18\x04 \x01(\bR\n" +
-	"definition\"z\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\"z\n" +
 	"\x10CancelRunRequest\x123\n" +
 	"\x03run\x18\x01 \x01(\v2!.agentz.runtime.v1.WorkflowRunRefR\x03run\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage\"\xa2\x02\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\"\xf9\x01\n" +
 	"\x11WorkflowRunRecord\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
 	"\x03uid\x18\x02 \x01(\tR\x03uid\x129\n" +
@@ -928,12 +908,11 @@ const file_internal_runtime_runtimepb_workflows_proto_rawDesc = "" +
 	"\vdetail_json\x18\x04 \x01(\fR\n" +
 	"detailJson\x12#\n" +
 	"\rdelivery_json\x18\x05 \x01(\fR\fdeliveryJson\x12!\n" +
-	"\fschedule_uid\x18\x06 \x01(\tR\vscheduleUid\x12'\n" +
-	"\x0fdefinition_json\x18\a \x01(\fR\x0edefinitionJson\x12\x1a\n" +
-	"\bdeleting\x18\b \x01(\bR\bdeleting2\x8d\x06\n" +
+	"\fschedule_uid\x18\x06 \x01(\tR\vscheduleUid\x12\x1a\n" +
+	"\bdeleting\x18\b \x01(\bR\bdeleting2\x95\x06\n" +
 	"\tWorkflows\x12L\n" +
-	"\x05Stage\x12 .agentz.runtime.v1.WorkflowWrite\x1a!.agentz.runtime.v1.WorkflowRecord\x12N\n" +
-	"\aPublish\x12 .agentz.runtime.v1.WorkflowWrite\x1a!.agentz.runtime.v1.WorkflowRecord\x12T\n" +
+	"\x05Stage\x12 .agentz.runtime.v1.WorkflowWrite\x1a!.agentz.runtime.v1.WorkflowRecord\x12V\n" +
+	"\aPublish\x12 .agentz.runtime.v1.WorkflowWrite\x1a!.agentz.runtime.v1.WorkflowRecord\"\x04\xa8\xbb\x18\x01(\x01\x12T\n" +
 	"\aResolve\x12&.agentz.runtime.v1.ConfigurationChange\x1a!.agentz.runtime.v1.WorkflowRecord\x12U\n" +
 	"\x06Delete\x12&.agentz.runtime.v1.ConfigurationChange\x1a#.agentz.runtime.v1.WorkflowDeletion\x12T\n" +
 	"\bStartRun\x12\".agentz.runtime.v1.StartRunRequest\x1a$.agentz.runtime.v1.WorkflowRunRecord\x12T\n" +

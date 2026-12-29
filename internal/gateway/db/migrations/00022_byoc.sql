@@ -202,8 +202,7 @@ CREATE UNLOGGED TABLE download_tickets (
   expires_at TIMESTAMPTZ NOT NULL
 );
 
--- workflow_revisions keeps what was submitted for a workflow on a customer
--- cluster. configuration_changes records whether the cluster made it active.
+-- workflow_revisions stores immutable graphs. configuration_changes records publication outcomes.
 CREATE TABLE workflow_revisions (
   operation_id UUID PRIMARY KEY REFERENCES configuration_changes(operation_id) ON DELETE CASCADE,
   tenant_namespace TEXT NOT NULL,
@@ -220,7 +219,12 @@ CREATE INDEX workflow_revisions_workflow_idx ON workflow_revisions(tenant_namesp
 CREATE TABLE workflow_publications (
   tenant_namespace TEXT NOT NULL,
   agent_name TEXT NOT NULL,
-  workflow_name TEXT NOT NULL,
+  workflow_name TEXT NOT NULL CHECK (length(workflow_name) <= 32 AND workflow_name ~ '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'),
+  lock_state JSONB NOT NULL DEFAULT '{"locked":false,"version":0}' CHECK (jsonb_typeof(lock_state) = 'object'),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  title TEXT,
+  summary TEXT,
+  input_schema JSONB,
   latest_id UUID NOT NULL REFERENCES configuration_changes(operation_id),
   active_id UUID,
   active_etag TEXT NOT NULL DEFAULT '',

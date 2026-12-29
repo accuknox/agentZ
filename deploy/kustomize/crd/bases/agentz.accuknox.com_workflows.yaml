@@ -3,16 +3,16 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.23.0
-  name: workflowdefinitions.agentz.accuknox.com
+  name: workflows.agentz.accuknox.com
 spec:
   group: agentz.accuknox.com
   names:
-    kind: WorkflowDefinition
-    listKind: WorkflowDefinitionList
-    plural: workflowdefinitions
+    kind: Workflow
+    listKind: WorkflowList
+    plural: workflows
     shortNames:
-    - wfd
-    singular: workflowdefinition
+    - azwf
+    singular: workflow
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
@@ -28,16 +28,14 @@ spec:
       jsonPath: .spec.revision
       name: Revision
       type: string
-    - description: Age of the WorkflowDefinition
+    - description: Age of the Workflow
       jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: |-
-          WorkflowDefinition holds the active revision of a workflow on a customer
-          cluster, where the control plane that authored it may be unreachable.
+        description: Workflow owns an agent’s schedules and runs on its execution cluster.
         properties:
           apiVersion:
             description: |-
@@ -68,13 +66,16 @@ spec:
                 x-kubernetes-validations:
                 - message: agentName is immutable
                   rule: self == oldSelf
-              definition:
-                description: Definition is the workflow graph and input contract new runs freeze.
-                x-kubernetes-preserve-unknown-fields: true
               revision:
-                description: Revision identifies the publication that produced Definition.
-                maxLength: 64
-                minLength: 1
+                description: Revision identifies an immutable definition in the cluster's revision store.
+                format: uuid
+                type: string
+              summary:
+                maxLength: 4096
+                type: string
+              title:
+                description: Title and Summary allow listing workflows without reading every graph.
+                maxLength: 256
                 type: string
               workflowName:
                 description: WorkflowName identifies the workflow of the Agent.
@@ -87,7 +88,6 @@ spec:
                   rule: self == oldSelf
             required:
             - agentName
-            - definition
             - revision
             - workflowName
             type: object

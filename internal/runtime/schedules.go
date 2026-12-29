@@ -167,10 +167,10 @@ func (s *workflowSchedules) Stage(ctx context.Context, req *pb.ScheduleWrite) (*
 	if err != nil {
 		return nil, err
 	}
-	definition := &api.WorkflowDefinition{}
+	definition := &api.Workflow{}
 	key := client.ObjectKey{
 		Namespace: meta.Namespace,
-		Name:      api.WorkflowDefinitionName(agent.Name, req.WorkflowName),
+		Name:      api.WorkflowName(agent.Name, req.WorkflowName),
 	}
 	err = s.Get(ctx, key, definition)
 	if client.IgnoreNotFound(err) != nil {
@@ -184,7 +184,7 @@ func (s *workflowSchedules) Stage(ctx context.Context, req *pb.ScheduleWrite) (*
 			Name:      req.Change.Name,
 			Namespace: meta.Namespace,
 			OwnerReferences: []metav1.OwnerReference{
-				*metav1.NewControllerRef(definition, api.SchemeGroupVersion.WithKind("WorkflowDefinition")),
+				*metav1.NewControllerRef(definition, api.SchemeGroupVersion.WithKind("Workflow")),
 			},
 		},
 		Spec: workflow.NewScheduleSpec(agent.Name, req.WorkflowName, nil),

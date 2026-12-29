@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -15,6 +17,7 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+// TestActiveScheduledRun prevents a second run from overlapping an active one.
 func TestActiveScheduledRun(t *testing.T) {
 	t.Parallel()
 	scheme := runtime.NewScheme()
@@ -171,11 +174,17 @@ func TestOneOffNextRun(t *testing.T) {
 // change, but not when only the title does or JSON is re-encoded.
 func TestWorkKeyFollowsTheWork(t *testing.T) {
 	t.Parallel()
-	definition := []byte(`{"title":"Digest","lock":{"holder":"a"},"nodes":[{"name":"run","instructions":"List issues"}],"edges":[]}`)
-	retitled := []byte(`{"edges":[],"title":"Weekly digest","lock":{},"nodes":[{"instructions":"List issues","name":"run"}]}`)
-	reprompted := []byte(`{"nodes":[{"name":"run","instructions":"List pull requests"}],"edges":[]}`)
+	definition := &gatewayapi.Workflow{
+		Title: "Digest",
+		Nodes: []gatewayapi.WorkflowNode{{Name: "run", Instructions: "List issues"}},
+	}
+	retitled := *definition
+	retitled.Title = "Weekly digest"
+	reprompted := &gatewayapi.Workflow{
+		Nodes: []gatewayapi.WorkflowNode{{Name: "run", Instructions: "List pull requests"}},
+	}
 	key := WorkKey(definition, []byte(`{"repo":"golang/go","limit":5}`))
-	if key != WorkKey(retitled, []byte(`{"limit":5,"repo":"golang/go"}`)) {
+	if key != WorkKey(&retitled, []byte(`{"limit":5,"repo":"golang/go"}`)) {
 		t.Fatal("key changed with the title or the JSON encoding")
 	}
 	prompt := WorkKey(reprompted, []byte(`{"repo":"golang/go","limit":5}`))

@@ -62,22 +62,22 @@ func (s *LocalEvaluations) Check(ctx context.Context, req *pb.EvaluationCheck) (
 	if err != nil {
 		return nil, err
 	}
-	if len(req.WorkflowJson) > 0 && s.runs.hosted == nil {
-		var definition gatewayapi.Workflow
-		if err := json.Unmarshal(req.WorkflowJson, &definition); err != nil {
-			return nil, err
-		}
-		active, err := inputworkflow.ActiveDefinition(ctx, s.runs.Reader, agt.Namespace, agt.Name, definition.WorkflowName)
+	if req.WorkflowName != "" {
+		active, err := inputworkflow.ActiveDefinition(ctx, s.runs.Reader, agt.Namespace, agt.Name, req.WorkflowName)
 		if err != nil {
 			return nil, workflowError(err)
 		}
-		publication := ptr.Deref(definition.Publication, gatewayapi.WorkflowPublication{})
-		current := publication.ActiveRevision != nil && publication.ActiveRevision.String() == active.Spec.Revision
-		if !current || !metav1.IsControlledBy(active, agt) {
+		if active.Spec.Revision != req.Revision || !metav1.IsControlledBy(active, agt) {
 			return nil, status.Error(codes.Aborted, "Wait for the workflow to finish publishing and try again")
 		}
-		if err := s.runs.checkSkills(ctx, agt, &definition); err != nil {
-			return nil, err
+		if s.runs.objects != nil {
+			graph, err := s.runs.objects.Get(ctx, inputworkflow.CurrentRevision(active))
+			if err != nil {
+				return nil, err
+			}
+			if err := s.runs.checkSkills(ctx, agt, graph); err != nil {
+				return nil, err
+			}
 		}
 	}
 	sandboxModels, err := AgentModelCatalog(ctx, s.runs.Reader, sandbox)
@@ -173,9 +173,12 @@ func (s *LocalEvaluations) Candidate(req *pb.EvaluationCandidate, stream pb.Eval
 	return nil
 }
 
-func ownedCandidate(run *api.WorkflowRun, agt *api.Agent, id, name, uid string) bool {
+func (s *LocalEvaluations) ownsCandidate(ctx context.Context, run *api.WorkflowRun, agt *api.Agent, id, name, uid string) (bool, error) {
 	labeled := id != "" && run.Labels[api.WorkflowRunLabelEvaluation] == id && (uid == "" || string(run.UID) == uid)
-	return labeled && metav1.IsControlledBy(run, agt) && run.Spec.AgentName == agt.Name && run.Spec.WorkflowName == name
+	if !labeled || run.Spec.WorkflowName != name {
+		return false, nil
+	}
+	return inputworkflow.BelongsTo(ctx, s.runs.Reader, run, agt)
 }
 
 // Advance starts the run of a candidate once and reports its execution. It
@@ -200,19 +203,25 @@ func (s *LocalEvaluations) Advance(ctx context.Context, req *pb.EvaluationCandid
 	run := &api.WorkflowRun{}
 	key := client.ObjectKey{Namespace: agt.Namespace, Name: req.Name}
 	err = s.runs.Get(ctx, key, run)
-	if apierrors.IsNotFound(err) && req.Uid == "" && len(req.WorkflowJson) != 0 {
+	if apierrors.IsNotFound(err) && req.Uid == "" && req.Revision != "" {
+		active, errRead := inputworkflow.ActiveDefinition(ctx, s.runs.Reader, agt.Namespace, agt.Name, req.WorkflowName)
+		if errRead != nil {
+			return nil, "", workflowError(errRead)
+		}
+		if !metav1.IsControlledBy(active, agt) {
+			return nil, "", status.Error(codes.Aborted, "workflow owner changed")
+		}
 		run = &api.WorkflowRun{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:            req.Name,
 				Namespace:       agt.Namespace,
 				Labels:          map[string]string{api.WorkflowRunLabelEvaluation: req.EvaluationId},
-				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(agt, api.SchemeGroupVersion.WithKind("Agent"))},
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(active, api.SchemeGroupVersion.WithKind("Workflow"))},
 			},
 			Spec: api.WorkflowRunSpec{
 				AgentName:      agt.Name,
 				WorkflowName:   req.WorkflowName,
 				Model:          model,
-				Definition:     apiextensionsv1.JSON{Raw: req.WorkflowJson},
 				Inputs:         apiextensionsv1.JSON{Raw: req.InputsJson},
 				TimeoutSeconds: req.TimeoutSeconds,
 				Revision:       req.Revision,
@@ -232,7 +241,11 @@ func (s *LocalEvaluations) Advance(ctx context.Context, req *pb.EvaluationCandid
 		return nil, "", workflowError(err)
 	}
 	sameModel := run.Spec.Model != nil && *run.Spec.Model == *model
-	if !sameModel || !ownedCandidate(run, agt, req.EvaluationId, req.WorkflowName, req.Uid) {
+	owned, err := s.ownsCandidate(ctx, run, agt, req.EvaluationId, req.WorkflowName, req.Uid)
+	if err != nil {
+		return nil, "", err
+	}
+	if !sameModel || !owned {
 		execution.State = gatewayapi.EvaluationExecutionStateError
 		execution.Message = new("Workflow run does not belong to this evaluation.")
 		return execution, req.Uid, nil
@@ -293,7 +306,11 @@ func (s *LocalEvaluations) Remove(ctx context.Context, req *pb.EvaluationCleanup
 		if err != nil {
 			return nil, err
 		}
-		if !ownedCandidate(&run, agt, req.EvaluationId, req.WorkflowName, uid) {
+		owned, err := s.ownsCandidate(ctx, &run, agt, req.EvaluationId, req.WorkflowName, uid)
+		if err != nil {
+			return nil, err
+		}
+		if !owned {
 			continue
 		}
 		result.Complete = false

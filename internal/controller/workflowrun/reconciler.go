@@ -64,7 +64,8 @@ var errAgentNotReady = errors.New("agent is not ready")
 
 // Reconciler reconciles a WorkflowRun object.
 type Reconciler struct {
-	Results *results.Store
+	Results      *results.Store
+	ReadRevision workflow.ReadRevision
 	client.Client
 	// APIReader reads step batches and pods past the cache.
 	APIReader       client.Reader
@@ -740,4 +741,32 @@ func (r *Reconciler) markPending(ctx context.Context, run *agentzv1alpha1.Workfl
 		status.SetCondition(ready)
 		status.SetCondition(progressing)
 	})
+}
+
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflows,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflows/finalizers,verbs=update
+
+// WatchRevisions reclaims the worker's immutable history when a workflow is deleted.
+func WatchRevisions(mgr ctrl.Manager, objects workflow.Objects) error {
+	c := mgr.GetClient()
+	controller := ctrl.NewControllerManagedBy(mgr).For(&agentzv1alpha1.Workflow{}).Named("workflow-revisions")
+	return controller.Complete(reconcile.Func(func(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+		w := &agentzv1alpha1.Workflow{}
+		if err := c.Get(ctx, req.NamespacedName, w); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
+		if w.DeletionTimestamp.IsZero() || !controllerutil.ContainsFinalizer(w, workflow.RevisionFinalizer) {
+			return ctrl.Result{}, nil
+		}
+		done, err := objects.Delete(ctx, w)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !done {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+		patch := client.MergeFromWithOptions(w.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		controllerutil.RemoveFinalizer(w, workflow.RevisionFinalizer)
+		return ctrl.Result{}, client.IgnoreNotFound(c.Patch(ctx, w, patch))
+	}))
 }

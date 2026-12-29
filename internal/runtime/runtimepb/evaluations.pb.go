@@ -27,7 +27,8 @@ type EvaluationCheck struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Agent *AgentRef              `protobuf:"bytes,1,opt,name=agent,proto3" json:"agent,omitempty"`
 	// A rejudgment needs only the judge, even after a workflow edit.
-	WorkflowJson  []byte   `protobuf:"bytes,2,opt,name=workflow_json,json=workflowJson,proto3" json:"workflow_json,omitempty"`
+	WorkflowName  string   `protobuf:"bytes,2,opt,name=workflow_name,json=workflowName,proto3" json:"workflow_name,omitempty"`
+	Revision      string   `protobuf:"bytes,5,opt,name=revision,proto3" json:"revision,omitempty"`
 	ModelsJson    [][]byte `protobuf:"bytes,3,rep,name=models_json,json=modelsJson,proto3" json:"models_json,omitempty"`
 	JudgeJson     []byte   `protobuf:"bytes,4,opt,name=judge_json,json=judgeJson,proto3" json:"judge_json,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -71,11 +72,18 @@ func (x *EvaluationCheck) GetAgent() *AgentRef {
 	return nil
 }
 
-func (x *EvaluationCheck) GetWorkflowJson() []byte {
+func (x *EvaluationCheck) GetWorkflowName() string {
 	if x != nil {
-		return x.WorkflowJson
+		return x.WorkflowName
 	}
-	return nil
+	return ""
+}
+
+func (x *EvaluationCheck) GetRevision() string {
+	if x != nil {
+		return x.Revision
+	}
+	return ""
 }
 
 func (x *EvaluationCheck) GetModelsJson() [][]byte {
@@ -100,8 +108,7 @@ type EvaluationCandidate struct {
 	Name         string                 `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`
 	Uid          string                 `protobuf:"bytes,5,opt,name=uid,proto3" json:"uid,omitempty"`
 	ModelJson    []byte                 `protobuf:"bytes,6,opt,name=model_json,json=modelJson,proto3" json:"model_json,omitempty"`
-	// Only the initial admission carries the frozen definition and inputs.
-	WorkflowJson   []byte `protobuf:"bytes,7,opt,name=workflow_json,json=workflowJson,proto3" json:"workflow_json,omitempty"`
+	// Only the initial admission carries the revision and inputs.
 	InputsJson     []byte `protobuf:"bytes,8,opt,name=inputs_json,json=inputsJson,proto3" json:"inputs_json,omitempty"`
 	TimeoutSeconds int32  `protobuf:"varint,9,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"`
 	Revision       string `protobuf:"bytes,10,opt,name=revision,proto3" json:"revision,omitempty"`
@@ -177,13 +184,6 @@ func (x *EvaluationCandidate) GetUid() string {
 func (x *EvaluationCandidate) GetModelJson() []byte {
 	if x != nil {
 		return x.ModelJson
-	}
-	return nil
-}
-
-func (x *EvaluationCandidate) GetWorkflowJson() []byte {
-	if x != nil {
-		return x.WorkflowJson
 	}
 	return nil
 }
@@ -379,14 +379,15 @@ var File_internal_runtime_runtimepb_evaluations_proto protoreflect.FileDescripto
 
 const file_internal_runtime_runtimepb_evaluations_proto_rawDesc = "" +
 	"\n" +
-	",internal/runtime/runtimepb/evaluations.proto\x12\x11agentz.runtime.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a'internal/runtime/runtimepb/agents.proto\x1a)internal/runtime/runtimepb/contract.proto\"\xa9\x01\n" +
+	",internal/runtime/runtimepb/evaluations.proto\x12\x11agentz.runtime.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a'internal/runtime/runtimepb/agents.proto\x1a)internal/runtime/runtimepb/contract.proto\"\xc5\x01\n" +
 	"\x0fEvaluationCheck\x121\n" +
 	"\x05agent\x18\x01 \x01(\v2\x1b.agentz.runtime.v1.AgentRefR\x05agent\x12#\n" +
-	"\rworkflow_json\x18\x02 \x01(\fR\fworkflowJson\x12\x1f\n" +
+	"\rworkflow_name\x18\x02 \x01(\tR\fworkflowName\x12\x1a\n" +
+	"\brevision\x18\x05 \x01(\tR\brevision\x12\x1f\n" +
 	"\vmodels_json\x18\x03 \x03(\fR\n" +
 	"modelsJson\x12\x1d\n" +
 	"\n" +
-	"judge_json\x18\x04 \x01(\fR\tjudgeJson\"\xe2\x02\n" +
+	"judge_json\x18\x04 \x01(\fR\tjudgeJson\"\xbd\x02\n" +
 	"\x13EvaluationCandidate\x121\n" +
 	"\x05agent\x18\x01 \x01(\v2\x1b.agentz.runtime.v1.AgentRefR\x05agent\x12#\n" +
 	"\revaluation_id\x18\x02 \x01(\tR\fevaluationId\x12#\n" +
@@ -394,8 +395,7 @@ const file_internal_runtime_runtimepb_evaluations_proto_rawDesc = "" +
 	"\x04name\x18\x04 \x01(\tR\x04name\x12\x10\n" +
 	"\x03uid\x18\x05 \x01(\tR\x03uid\x12\x1d\n" +
 	"\n" +
-	"model_json\x18\x06 \x01(\fR\tmodelJson\x12#\n" +
-	"\rworkflow_json\x18\a \x01(\fR\fworkflowJson\x12\x1f\n" +
+	"model_json\x18\x06 \x01(\fR\tmodelJson\x12\x1f\n" +
 	"\vinputs_json\x18\b \x01(\fR\n" +
 	"inputsJson\x12'\n" +
 	"\x0ftimeout_seconds\x18\t \x01(\x05R\x0etimeoutSeconds\x12\x1a\n" +

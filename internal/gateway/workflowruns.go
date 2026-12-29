@@ -466,7 +466,7 @@ func (s *Service) watchedWorkflowRuns(ctx context.Context, ns, agentName, workfl
 // GetWorkflowRun handles GET /api/workflow/{agentName}/{workflowName}/run/{runName}.
 func (s *Service) GetWorkflowRun(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
 	if access, placed := placedAccess(r.Context()); placed {
-		run, apiErr := s.readPlacedRun(r.Context(), access, agentName, workflowName, runName, false)
+		run, apiErr := s.readPlacedRun(r.Context(), access, agentName, workflowName, runName)
 		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
@@ -501,28 +501,32 @@ func (s *Service) GetWorkflowRun(w http.ResponseWriter, r *http.Request, agentNa
 
 // GetWorkflowRunDefinition handles GET /api/workflow/{agentName}/{workflowName}/run/{runName}/definition.
 func (s *Service) GetWorkflowRunDefinition(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
-	if access, placed := placedAccess(r.Context()); placed {
-		definition, apiErr := s.placedRunDefinition(r.Context(), access, agentName, workflowName, runName)
-		if apiErr != nil {
-			apiutil.WriteError(w, r, apiErr)
-			return
-		}
-		apiutil.WriteJSON(w, http.StatusOK, definition)
-		return
-	}
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	run, err := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName)
-	if err != nil {
-		apiutil.WriteError(w, r, mapKubeHTTPError("get workflow run", err))
-		return
+	access, placed := placedAccess(r.Context())
+	var id string
+	switch {
+	case placed:
+		run, apiErr := s.readPlacedRun(r.Context(), access, agentName, workflowName, runName)
+		if apiErr != nil {
+			apiutil.WriteError(w, r, apiErr)
+			return
+		}
+		id = ptr.Deref(run.view.Revision, "")
+	default:
+		run, err := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName)
+		if err != nil {
+			apiutil.WriteError(w, r, mapKubeHTTPError("get workflow run", err))
+			return
+		}
+		id = run.Spec.Revision
 	}
-	definition, err := workflow.RunDefinition(run)
-	if err != nil {
-		apiutil.WriteError(w, r, workflow.MapGetError(err))
+	definition, apiErr := s.workflowRevision(r.Context(), ns, agentName, workflowName, id)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, definition)
@@ -620,7 +624,7 @@ func (s *Service) CancelWorkflowRun(w http.ResponseWriter, r *http.Request, agen
 // when canceledBy is set.
 func (s *Service) stopPlacedRunRequest(w http.ResponseWriter, r *http.Request, agentName, workflowName, runName string, canceledBy *string) {
 	access, _ := placedAccess(r.Context())
-	run, apiErr := s.readPlacedRun(r.Context(), access, agentName, workflowName, runName, false)
+	run, apiErr := s.readPlacedRun(r.Context(), access, agentName, workflowName, runName)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return

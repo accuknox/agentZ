@@ -85,7 +85,7 @@ func ValidateScheduleInputs(ctx context.Context, tx pgx.Tx, ns, agentName, workf
 
 // ValidateRunInputs validates runtime input values for one workflow.
 func ValidateRunInputs(ctx context.Context, db workflowdb.DBTX, tenantNamespace, agtName, wfName string, raw []byte) ([]gatewayapi.FieldError, error) {
-	row, err := workflowdb.New(db).WorkflowGet(ctx, workflowdb.WorkflowGetParams{
+	schema, err := workflowdb.New(db).WorkflowInputSchema(ctx, workflowdb.WorkflowInputSchemaParams{
 		TenantNamespace: tenantNamespace,
 		AgentName:       agtName,
 		WorkflowName:    wfName,
@@ -97,11 +97,11 @@ func ValidateRunInputs(ctx context.Context, db workflowdb.DBTX, tenantNamespace,
 		return nil, err
 	}
 
-	inputs, arbitrary, err := decodeInputContract(row.InputSchema)
-	if err != nil {
-		return nil, err
+	var contract gatewayapi.Workflow
+	if err := json.Unmarshal(schema, &contract); err != nil {
+		return nil, fmt.Errorf("decode workflow input contract: %w", err)
 	}
-	issues, err := inputworkflow.ValidateValues(raw, inputs, arbitrary, "inputs")
+	issues, err := inputworkflow.ValidateValues(raw, contract.Inputs, contract.ArbitraryJson, "inputs")
 	if err != nil {
 		return nil, err
 	}
@@ -130,13 +130,11 @@ func ScheduleSettings(req gatewayapi.CreateWorkflowScheduleRequest) gatewayapi.U
 	}
 }
 
-// CreateSchedule stores a schedule owned by its agent and returns the stored object.
+// CreateSchedule stores a schedule owned by its workflow and returns the stored object.
 func CreateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, req gatewayapi.CreateWorkflowScheduleRequest, delivery *agentzv1alpha1.WorkflowDelivery) (gatewayapi.WorkflowSchedule, error) {
-	agt := &agentzv1alpha1.Agent{}
-	agtKey := ctrlclient.ObjectKey{Name: agtName, Namespace: ns}
-	err := k8sClient.Get(ctx, agtKey, agt)
+	current, err := inputworkflow.ActiveDefinition(ctx, k8sClient, ns, agtName, wfName)
 	if err != nil {
-		return gatewayapi.WorkflowSchedule{}, fmt.Errorf("get agent %q: %w", agtName, err)
+		return gatewayapi.WorkflowSchedule{}, fmt.Errorf("get workflow %q: %w", wfName, err)
 	}
 
 	schedule := &agentzv1alpha1.WorkflowSchedule{
@@ -148,7 +146,7 @@ func CreateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNam
 			Name:      req.Name,
 			Namespace: ns,
 			OwnerReferences: []metav1.OwnerReference{
-				*metav1.NewControllerRef(agt, agentzv1alpha1.SchemeGroupVersion.WithKind("Agent")),
+				*metav1.NewControllerRef(current, agentzv1alpha1.SchemeGroupVersion.WithKind("Workflow")),
 			},
 		},
 		Spec: inputworkflow.NewScheduleSpec(agtName, wfName, delivery),

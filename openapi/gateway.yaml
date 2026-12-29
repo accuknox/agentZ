@@ -4510,6 +4510,7 @@ components:
         nodes:
           items:
             $ref: '#/components/schemas/WorkflowNode'
+          maxItems: 4096
           minItems: 1
           type: array
         replace:
@@ -25351,7 +25352,7 @@ components:
     WorkflowPublication:
       additionalProperties: false
       description: |
-        How a workflow on a customer cluster was published. New runs use the active revision until the cluster confirms the next one.
+        How a workflow was published to its execution cluster. New runs use the active revision until the cluster confirms the next one.
       properties:
         active_revision:
           description: Absent until the cluster confirms the first revision.

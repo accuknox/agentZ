@@ -195,6 +195,7 @@ func (s *Service) authorizeAuthor(r *http.Request) (requestAuth, error) {
 }
 
 type authorResponse struct {
+	limit  int
 	header http.Header
 	reply  pb.AuthorReply
 }
@@ -207,7 +208,7 @@ func (out *authorResponse) WriteHeader(code int) { out.reply.Status = int32(code
 
 // Write appends to the reply until link.AuthorReplyLimit.
 func (out *authorResponse) Write(data []byte) (int, error) {
-	if len(out.reply.Body)+len(data) > link.AuthorReplyLimit {
+	if len(out.reply.Body)+len(data) > out.limit {
 		out.reply.Status = http.StatusRequestEntityTooLarge
 		out.reply.Body = []byte(`{"code":"response_too_large","message":"Request less data at a time."}`)
 		return 0, io.ErrShortWrite
@@ -246,7 +247,10 @@ func (s *Service) authorHandler() link.AuthorHandler {
 		if err != nil {
 			return nil, err
 		}
-		out := &authorResponse{header: make(http.Header)}
+		out := &authorResponse{
+			header: make(http.Header),
+			limit:  link.AuthorReplyLimit(call.Operation),
+		}
 		router.ServeHTTP(out, req)
 		if _, err := s.db.queries.GatewayAuthorizeWorkerAgent(ctx, principal); err != nil {
 			out.reply.Body = nil

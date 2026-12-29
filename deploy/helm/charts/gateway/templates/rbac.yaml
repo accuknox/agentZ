@@ -10,7 +10,7 @@ rules:
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["agentz.accuknox.com"]
-    resources: ["agents", "skills", "sandboxes", "inferencepools", "inferenceproviders", "mcpconnections", "secrets", "workflowruns", "workflowschedules", "guardrailconnections", "guardrailpolicies", "stepruns"]
+    resources: ["agents", "skills", "sandboxes", "inferencepools", "inferenceproviders", "mcpconnections", "secrets", "workflowruns", "workflows", "workflowschedules", "guardrailconnections", "guardrailpolicies", "stepruns"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["tenants"]

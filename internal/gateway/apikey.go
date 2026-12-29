@@ -170,7 +170,10 @@ func (s *Service) apiKeyScope(ctx context.Context, key gatewaydb.GatewayGetAPIKe
 	if err != nil {
 		return apiKeyScope{}, fmt.Errorf("resolve api key scope: %w", err)
 	}
-	placement := resourceAccess{organizationID: scope.OrganizationID, workspaceID: scope.WorkspaceID}
+	placement := resourceAccess{
+		organizationID: scope.OrganizationID,
+		workspaceID:    scope.WorkspaceID,
+	}
 	workspace, apiErr := s.configurationPlacement(ctx, &placement)
 	if apiErr != nil {
 		return apiKeyScope{}, fmt.Errorf("resolve api key workspace: %w", apiErr)
@@ -284,7 +287,7 @@ func (s *Service) validateAPIKeyTargets(ctx context.Context, scope apiKeyScope, 
 		if target.TargetType != gatewaydb.ApiKeyTargetTypeWorkflow {
 			continue
 		}
-		_, err := workflows.WorkflowGet(ctx, workflowdb.WorkflowGetParams{
+		_, err := workflows.WorkflowInputSchema(ctx, workflowdb.WorkflowInputSchemaParams{
 			TenantNamespace: scope.TenantNamespace,
 			AgentName:       target.AgentName,
 			WorkflowName:    target.WorkflowName,

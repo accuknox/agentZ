@@ -28,8 +28,8 @@ func BelongsTo(ctx context.Context, reader client.Reader, run *agentzv1alpha1.Wo
 			return owner.UID == agent.UID, nil
 		case "WorkflowSchedule":
 			current = &agentzv1alpha1.WorkflowSchedule{}
-		case "WorkflowDefinition":
-			current = &agentzv1alpha1.WorkflowDefinition{}
+		case "Workflow":
+			current = &agentzv1alpha1.Workflow{}
 		default:
 			return false, nil
 		}

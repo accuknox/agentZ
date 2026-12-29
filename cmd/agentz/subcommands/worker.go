@@ -52,6 +52,7 @@ import (
 	"github.com/accuknox/agentz/internal/runtime/runtimepb"
 	"github.com/accuknox/agentz/internal/skill"
 	"github.com/accuknox/agentz/internal/updater"
+	"github.com/accuknox/agentz/internal/workflow"
 	"github.com/accuknox/agentz/internal/workflow/results"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -339,6 +340,7 @@ var workerRunCmd = &cli.Command{
 			),
 			Compute:         metrics,
 			WorkflowResults: workflowResults,
+			WorkflowObjects: workflow.Objects{Files: files, Bucket: store.Bucket},
 			Queues:          queues,
 			Skills:          skills,
 			StepFiles: &workerruntime.StepFiles{

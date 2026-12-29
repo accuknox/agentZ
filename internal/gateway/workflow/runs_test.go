@@ -10,7 +10,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -37,9 +36,7 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 			Spec: agentzv1alpha1.WorkflowRunSpec{
 				AgentName:    "agent",
 				WorkflowName: "triage",
-				Definition: apiextensionsv1.JSON{
-					Raw: []byte(`{"nodes":[{"name":"fetch"},{"name":"branch"},{"name":"report"},{"name":"notify"}]}`),
-				},
+				NodeNames:    []string{"fetch", "branch", "report", "notify"},
 			},
 		}
 		mutate(run)
@@ -73,7 +70,7 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 			run.Labels = map[string]string{
 				agentzv1alpha1.WorkflowRunLabelEvaluation: "evaluation-1",
 			}
-			run.Spec.Definition.Raw = []byte(`{"nodes":[{"name":"fetch"},{"name":"report"}]}`)
+			run.Spec.NodeNames = []string{"fetch", "report"}
 			run.Status.Nodes = []agentzv1alpha1.WorkflowRunNodeStatus{
 				{Name: "fetch", Phase: agentzv1alpha1.WorkflowRunNodePhaseSucceeded},
 			}
@@ -265,9 +262,7 @@ func TestPatchRunNodeStatusSkipped(t *testing.T) {
 		Spec: agentzv1alpha1.WorkflowRunSpec{
 			AgentName:    "agent",
 			WorkflowName: "triage",
-			Definition: apiextensionsv1.JSON{
-				Raw: []byte(`{"nodes":[{"name":"classify"},{"name":"escalate"},{"name":"reply"}]}`),
-			},
+			NodeNames:    []string{"classify", "escalate", "reply"},
 		},
 		Status: agentzv1alpha1.WorkflowRunStatus{Phase: agentzv1alpha1.WorkflowRunPhaseRunning},
 	}
@@ -327,8 +322,9 @@ func TestRetriedDirectRunReturnsFirstRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		&agentzv1alpha1.Agent{
-			ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "tenant"},
+		&agentzv1alpha1.Workflow{
+			ObjectMeta: metav1.ObjectMeta{Name: "agent.triage", Namespace: "tenant", UID: "workflow"},
+			Spec:       agentzv1alpha1.WorkflowSpec{AgentName: "agent", WorkflowName: "triage"},
 		},
 	).Build()
 	start := func(key, inputs string) string {

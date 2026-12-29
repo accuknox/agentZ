@@ -5334,23 +5334,30 @@ ON CONFLICT (tenant_namespace, agent_name, workflow_name) DO UPDATE SET latest_i
 -- name: GatewayListWorkflowPublications :many
 SELECT p.agent_name, p.workflow_name, p.active_id, p.active_etag, p.active_at,
   c.operation_id, c.action, c.outcome, c.actor_id, c.confirmed_at,
-  coalesce(r.definition->>'title', '')::text AS title,
-  coalesce(r.definition->>'summary', '')::text AS summary
+  p.lock_state, p.created_at,
+  coalesce(p.title, r.definition->>'title', '')::text AS title,
+  coalesce(p.summary, r.definition->>'summary', '')::text AS summary
 FROM workflow_publications p
 JOIN configuration_changes c ON c.operation_id = p.latest_id
-LEFT JOIN workflow_revisions r ON r.operation_id = p.latest_id
+LEFT JOIN workflow_revisions r ON r.operation_id = p.latest_id AND p.active_id IS NULL
 WHERE p.tenant_namespace = @tenant_namespace AND p.agent_name = ANY(@agent_names::text[])
-  AND (@workflow_name::text = '' OR p.workflow_name = @workflow_name);
+  AND (@workflow_name::text = '' OR p.workflow_name = @workflow_name)
+ORDER BY coalesce(p.active_at, c.confirmed_at) DESC, p.agent_name, p.workflow_name;
 
 -- name: GatewayGetWorkflowRevision :one
 SELECT definition FROM workflow_revisions
 WHERE operation_id = @operation_id AND tenant_namespace = @tenant_namespace
   AND agent_name = @agent_name AND workflow_name = @workflow_name;
 
--- name: GatewayActivateWorkflowRevision :exec
-UPDATE workflow_publications
-SET active_id = sqlc.arg(operation_id)::uuid, active_etag = @active_etag, active_at = now()
-WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name AND workflow_name = @workflow_name;
+-- name: GatewayActivateWorkflowRevision :one
+UPDATE workflow_publications p
+SET active_id = r.operation_id, active_etag = @active_etag, active_at = now(),
+    title = r.definition->>'title', summary = r.definition->>'summary',
+    input_schema = jsonb_build_object('inputs', r.definition->'inputs', 'arbitrary_json', r.definition->'arbitrary_json')
+FROM workflow_revisions r
+WHERE p.tenant_namespace = @tenant_namespace AND p.agent_name = @agent_name AND p.workflow_name = @workflow_name
+  AND p.latest_id = @operation_id AND r.operation_id = p.latest_id
+RETURNING p.workflow_name;
 
 -- name: GatewayCloseWorkflowRevision :exec
 UPDATE workflow_publications SET active_etag = @closed_etag
@@ -5572,13 +5579,6 @@ SELECT EXISTS (
   SELECT 1 FROM configuration_changes c JOIN workflow_schedules s ON s.id::text = c.resource_id
   WHERE c.kind = 'WorkflowSchedule' AND c.outcome = 'pending' AND s.workspace_id = @workspace_id
     AND s.agent_name = @agent_name AND s.workflow_name = @workflow_name
-);
-
--- name: GatewayWorkflowPublicationPending :one
-SELECT EXISTS (
-  SELECT 1 FROM configuration_changes
-  WHERE organization_id = @organization_id AND installation_id = @installation_id AND workspace_id = @workspace_id
-    AND kind = 'WorkflowDefinition' AND name = @name AND outcome = 'pending'
 );
 
 -- name: GatewayPendingResults :many

@@ -2128,7 +2128,7 @@ export const zWorkflowChange = z.object({
 })
 
 /**
- * How a workflow on a customer cluster was published. New runs use the active revision until the cluster confirms the next one.
+ * How a workflow was published to its execution cluster. New runs use the active revision until the cluster confirms the next one.
  *
  */
 export const zWorkflowPublication = z.object({
@@ -2982,7 +2982,7 @@ export const zCreateWorkflowRequest = z.object({
   summary: z.string().min(1).max(4096),
   inputs: zWorkflowInputs.optional(),
   arbitrary_json: zWorkflowArbitraryJson.optional(),
-  nodes: z.array(zWorkflowNode).min(1),
+  nodes: z.array(zWorkflowNode).min(1).max(4096),
   edges: z.array(zWorkflowEdge),
 })
 

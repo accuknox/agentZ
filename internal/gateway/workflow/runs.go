@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -160,17 +159,6 @@ func CancelRun(ctx context.Context, k8sClient ctrlclient.Client, run *agentzv1al
 	})
 }
 
-// RunDefinition returns the frozen workflow a run executes, identified by its run.
-func RunDefinition(run *agentzv1alpha1.WorkflowRun) (gatewayapi.Workflow, error) {
-	var definition gatewayapi.Workflow
-	if err := json.Unmarshal(run.Spec.Definition.Raw, &definition); err != nil {
-		return gatewayapi.Workflow{}, fmt.Errorf("decode frozen workflow: %w", err)
-	}
-	definition.AgentName = run.Spec.AgentName
-	definition.WorkflowName = run.Spec.WorkflowName
-	return definition, nil
-}
-
 // PatchRunNodeStatus updates one workflow run node phase.
 func PatchRunNodeStatus(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName, runName, nodeName string, req gatewayapi.PatchWorkflowRunNodeStatusRequest, msg string) error {
 	key := types.NamespacedName{Namespace: ns, Name: runName}
@@ -199,14 +187,7 @@ func PatchRunNodeStatus(ctx context.Context, k8sClient ctrlclient.Client, ns, ag
 			return node.Name == nodeName
 		})
 		if target < 0 {
-			definition, err := RunDefinition(current)
-			if err != nil {
-				return err
-			}
-			defined := slices.ContainsFunc(definition.Nodes, func(node gatewayapi.WorkflowNode) bool {
-				return node.Name == nodeName
-			})
-			if !defined {
+			if !slices.Contains(current.Spec.NodeNames, nodeName) {
 				return ErrWorkflowRunNodeNotFound
 			}
 			target = len(current.Status.Nodes)
@@ -297,13 +278,11 @@ func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns, ag
 // A non-empty key names the run, so retrying with the same key, inputs and
 // timeout returns the run the first attempt created.
 func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID, key string, delivery *agentzv1alpha1.WorkflowDelivery) (gatewayapi.WorkflowRunSummary, error) {
-	agent := &agentzv1alpha1.Agent{}
-	agentKey := ctrlclient.ObjectKey{Name: agtName, Namespace: ns}
-	if err := k8sClient.Get(ctx, agentKey, agent); err != nil {
-		return gatewayapi.WorkflowRunSummary{}, fmt.Errorf("get agent %q: %w", agtName, err)
+	current, err := inputworkflow.ActiveDefinition(ctx, k8sClient, ns, agtName, wfName)
+	if err != nil {
+		return gatewayapi.WorkflowRunSummary{}, err
 	}
-
-	owner := metav1.NewControllerRef(agent, agentzv1alpha1.SchemeGroupVersion.WithKind("Agent"))
+	owner := metav1.NewControllerRef(current, agentzv1alpha1.SchemeGroupVersion.WithKind("Workflow"))
 	run := DirectRun(ns, agtName, wfName, *owner, inputs, timeoutSeconds, apiKeyID, key, delivery)
 	summary, err := createRun(ctx, k8sClient, run)
 	if key == "" || !apierrors.IsAlreadyExists(err) {
@@ -754,17 +733,10 @@ func workflowRunTriggerType(run *agentzv1alpha1.WorkflowRun) gatewayapi.Workflow
 	return gatewayapi.WorkflowRunTriggerTypeManual
 }
 
-// frozenStages decodes only the stages of a run's frozen workflow.
-type frozenStages struct {
-	Nodes []struct{} `json:"nodes"`
-}
-
 // stageCounts counts the run's progress through the stages of its frozen
 // workflow.
 func stageCounts(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunStageCounts {
-	var frozen frozenStages
-	_ = json.Unmarshal(run.Spec.Definition.Raw, &frozen)
-	counts := gatewayapi.WorkflowRunStageCounts{Total: int32(len(frozen.Nodes))}
+	counts := gatewayapi.WorkflowRunStageCounts{Total: int32(len(run.Spec.NodeNames))}
 	for _, node := range run.Status.Nodes {
 		switch node.Phase {
 		case agentzv1alpha1.WorkflowRunNodePhaseRunning:

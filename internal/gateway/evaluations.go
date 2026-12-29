@@ -48,7 +48,7 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	definition, apiErr := s.placedWorkflow(r.Context(), access, agentName, workflowName)
+	definition, apiErr := s.publishedWorkflow(r.Context(), access.namespace, agentName, workflowName)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -576,22 +576,17 @@ func (s *evaluationWork) advanceEvaluationRuns(ctx context.Context, result *gate
 		}
 		queued := execution.State == gatewayapi.EvaluationExecutionStateQueued
 		if queued && !slices.Contains(s.job.Issued, name) {
-			if req.WorkflowJson, err = json.Marshal(result.Workflow); err != nil {
-				return err
-			}
 			if req.InputsJson, err = json.Marshal(result.Request.Inputs); err != nil {
 				return err
 			}
-			if pub := result.Workflow.Publication; pub != nil && pub.ActiveRevision != nil {
-				req.Revision = pub.ActiveRevision.String()
-			}
+			req.Revision = result.Workflow.Publication.ActiveRevision.String()
 			if err := s.reserve(ctx, name); err != nil {
 				return err
 			}
 		}
 		next, uid, err := s.candidate(ctx, req)
 		if err != nil {
-			if len(req.WorkflowJson) > 0 && link.Undelivered(err) {
+			if req.Revision != "" && link.Undelivered(err) {
 				return s.unissued(ctx, name, err)
 			}
 			return err
@@ -642,7 +637,7 @@ func (s *evaluationWork) recordCandidates(ctx context.Context, executions []gate
 	}
 	for uid, name := range running {
 		readAt := time.Now()
-		item, err := s.livePlacedRun(ctx, s.access, s.job.AgentName, s.job.WorkflowName, name, false)
+		item, err := s.livePlacedRun(ctx, s.access, s.job.AgentName, s.job.WorkflowName, name)
 		if err == nil && item.Uid != uid {
 			err = errors.New("the name belongs to another run")
 		}

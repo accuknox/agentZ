@@ -17,6 +17,7 @@ import (
 
 	"github.com/accuknox/agentz/internal/agentexec"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/workflow"
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -31,27 +32,31 @@ func TestWorkerWorkflowsOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	revision := uuid.New()
-	raw, err := json.Marshal(gatewayapi.Workflow{
+	graph := gatewayapi.Workflow{
+		AgentName:    "helper",
 		WorkflowName: "digest",
 		Title:        "Digest",
 		Nodes:        []gatewayapi.WorkflowNode{{Name: "collect"}},
 		Edges:        []gatewayapi.WorkflowEdge{},
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-	published := &api.WorkflowDefinition{
+	g.svc.worker.readRevision = func(_ context.Context, key workflow.Revision) (*gatewayapi.Workflow, error) {
+		if key.ID != revision.String() || key.Namespace != ns || key.UID != "definition-uid" {
+			t.Fatalf("unexpected revision: %+v", key)
+		}
+		return &graph, nil
+	}
+	published := &api.Workflow{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace:       ns,
 			Name:            "helper.digest",
 			UID:             "definition-uid",
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(agent, api.SchemeGroupVersion.WithKind("Agent"))},
 		},
-		Spec: api.WorkflowDefinitionSpec{
+		Spec: api.WorkflowSpec{
 			AgentName:    "helper",
 			WorkflowName: "digest",
 			Revision:     revision.String(),
-			Definition:   apiextensionsv1.JSON{Raw: raw},
+			Title:        graph.Title,
 		},
 	}
 	staged := published.DeepCopy()
@@ -197,7 +202,7 @@ func TestWorkerWorkflowsOffline(t *testing.T) {
 				Name:      "nightly",
 				UID:       "nightly-uid",
 				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(
-					published, api.SchemeGroupVersion.WithKind("WorkflowDefinition"),
+					published, api.SchemeGroupVersion.WithKind("Workflow"),
 				)},
 			},
 			Spec: api.WorkflowScheduleSpec{

@@ -24,7 +24,6 @@ import (
 	"github.com/accuknox/agentz/internal/agentexec"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/gateway/workflow"
 	"github.com/accuknox/agentz/internal/steps"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -265,13 +264,7 @@ func (s *Service) compileSteps(ctx context.Context, target stepTarget, parts []*
 			message := fmt.Sprintf("workflow run is %s. Steps can only be submitted while it is Running", parent.Status.Phase)
 			return nil, apiutil.Conflict(message, nil)
 		}
-		definition, err := workflow.RunDefinition(parent)
-		if err != nil {
-			return nil, mapKubeHTTPError("get workflow definition", err)
-		}
-		for _, node := range definition.Nodes {
-			nodes = append(nodes, node.Name)
-		}
+		nodes = parent.Spec.NodeNames
 	}
 	key := client.ObjectKey{Namespace: run.Namespace, Name: run.Spec.AgentName}
 	template := &wfv1.WorkflowTemplate{}

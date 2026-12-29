@@ -27,6 +27,7 @@ import (
 	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/runtime/runtimepb"
 	"github.com/accuknox/agentz/internal/skill"
+	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -34,6 +35,7 @@ import (
 type Config struct {
 	Delegations     runtimepb.DelegationsServer
 	WorkflowResults *WorkflowResults
+	WorkflowObjects workflow.Objects
 	// Observations reaches the observer, which owns captured Lens detail.
 	Observations runtimepb.ObservationsClient
 	Queues       visibility.VisibilityV1beta2Interface
@@ -114,8 +116,13 @@ func Register(ctx context.Context, target grpc.ServiceRegistrar, cfg Config) fun
 	}
 	runtimepb.RegisterStepExecutionServer(server, &stepExecution{cfg: cfg})
 	runtimepb.RegisterConversationsServer(server, &conversations{reader: cfg.APIReader, local: local})
-	runs := &workflows{scopedTarget: worker, client: cfg.Client, local: local}
-	runtimepb.RegisterWorkflowsServer(server, runs)
+	runs := &workflows{
+		scopedTarget: worker,
+		client:       cfg.Client,
+		local:        local,
+		objects:      &cfg.WorkflowObjects,
+	}
+	runtimepb.RegisterWorkflowsServer(server, workflowServer{runs})
 	runtimepb.RegisterEvaluationsServer(server, &LocalEvaluations{runs: runs})
 	if cfg.Skills != nil {
 		runtimepb.RegisterSkillsServer(server, skillServer{&LocalSkills{scopedTarget: worker, lists: cfg.APIReader, store: cfg.Skills}})

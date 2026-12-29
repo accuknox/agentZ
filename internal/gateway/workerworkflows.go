@@ -5,11 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"net/http"
 
 	"github.com/google/uuid"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -28,22 +28,6 @@ import (
 // keeps running them while the control plane is away.
 type workerWorkflows struct{ *Service }
 
-func decodePublished(definition *api.WorkflowDefinition) (gatewayapi.Workflow, error) {
-	published, err := inputworkflow.DecodeDefinition(definition)
-	if err != nil {
-		return gatewayapi.Workflow{}, err
-	}
-	view := *published.Workflow
-	view.CreatedAt = definition.CreationTimestamp.Time
-	view.UpdatedAt = definition.CreationTimestamp.Time
-	revision, err := uuid.Parse(published.Revision)
-	if err != nil {
-		return view, fmt.Errorf("parse revision of workflow %s: %w", definition.Name, err)
-	}
-	view.Publication = &gatewayapi.WorkflowPublication{ActiveRevision: &revision}
-	return view, nil
-}
-
 // GetWorkflow returns the revision new runs on this cluster use.
 func (s workerWorkflows) GetWorkflow(w http.ResponseWriter, r *http.Request, agent, name string) {
 	auth, _ := requestAuthState(r.Context())
@@ -52,18 +36,30 @@ func (s workerWorkflows) GetWorkflow(w http.ResponseWriter, r *http.Request, age
 		apiutil.WriteError(w, r, mapKubeHTTPError("workflow", err))
 		return
 	}
-	view, err := decodePublished(definition)
+	if !metav1.IsControlledBy(definition, auth.workerAgent) {
+		apiutil.WriteError(w, r, apiutil.NotFound("workflow not found", nil))
+		return
+	}
+	view, err := s.worker.readRevision(r.Context(), inputworkflow.CurrentRevision(definition))
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
+	revision, err := uuid.Parse(definition.Spec.Revision)
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		return
+	}
+	view.CreatedAt = definition.CreationTimestamp.Time
+	view.UpdatedAt = view.CreatedAt
+	view.Publication = &gatewayapi.WorkflowPublication{ActiveRevision: &revision}
 	apiutil.WriteJSON(w, http.StatusOK, view)
 }
 
 // ListWorkflowSummaries lists the workflows published to this cluster.
 func (s workerWorkflows) ListWorkflowSummaries(w http.ResponseWriter, r *http.Request, agent string) {
 	auth, _ := requestAuthState(r.Context())
-	var list api.WorkflowDefinitionList
+	var list api.WorkflowList
 	err := s.kube.live.List(r.Context(), &list, client.InNamespace(auth.tenantNamespace))
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -72,20 +68,20 @@ func (s workerWorkflows) ListWorkflowSummaries(w http.ResponseWriter, r *http.Re
 	summaries := []gatewayapi.WorkflowSummary{}
 	for i := range list.Items {
 		item := &list.Items[i]
-		if item.Spec.AgentName != agent || !configuration.Live(item) {
+		if item.Spec.AgentName != agent || !configuration.Live(item) || !metav1.IsControlledBy(item, auth.workerAgent) {
 			continue
 		}
-		view, err := decodePublished(item)
+		revision, err := uuid.Parse(item.Spec.Revision)
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		summaries = append(summaries, gatewayapi.WorkflowSummary{
-			WorkflowName: view.WorkflowName,
-			Title:        view.Title,
-			Summary:      view.Summary,
-			UpdatedAt:    view.UpdatedAt,
-			Publication:  view.Publication,
+			WorkflowName: item.Spec.WorkflowName,
+			Title:        item.Spec.Title,
+			Summary:      item.Spec.Summary,
+			UpdatedAt:    item.CreationTimestamp.Time,
+			Publication:  &gatewayapi.WorkflowPublication{ActiveRevision: &revision},
 		})
 	}
 	apiutil.WriteJSON(w, http.StatusOK, summaries)
@@ -285,7 +281,7 @@ func (s workerWorkflows) GetWorkflowRunDefinition(w http.ResponseWriter, r *http
 	if !ok {
 		return
 	}
-	definition, err := workflowstore.RunDefinition(run)
+	definition, err := s.worker.readRevision(r.Context(), inputworkflow.RunRevision(run))
 	if err != nil {
 		apiutil.WriteError(w, r, workflowstore.MapGetError(err))
 		return

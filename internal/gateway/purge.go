@@ -146,20 +146,10 @@ func purgeAgentBatch(ctx context.Context, tx pgx.Tx, agent gatewaydb.Agent, curs
 	if err != nil || more {
 		return false, err
 	}
-	wf := workflowdb.New(tx)
-	more, err = wf.WorkflowPurgeAgentData(ctx, workflowdb.WorkflowPurgeAgentDataParams(batch))
+	more, err = workflowdb.New(tx).WorkflowPurgeAgentData(ctx, workflowdb.WorkflowPurgeAgentDataParams(batch))
 	if err != nil || more {
 		return false, err
 	}
-	n, err := wf.WorkflowPurgeAgentNodes(ctx, workflowdb.WorkflowPurgeAgentNodesParams(batch))
-	if err != nil || n > 0 {
-		return false, err
-	}
-	n, err = wf.WorkflowPurgeAgentDefinitions(ctx, workflowdb.WorkflowPurgeAgentDefinitionsParams(batch))
-	if err != nil || n > 0 {
-		return false, err
-	}
-
 	more, err = dashboarddb.New(tx).DashboardPurgeAgentRecords(ctx, dashboarddb.DashboardPurgeAgentRecordsParams{
 		TenantNamespace: agent.TenantNamespace,
 		WorkspaceID:     scope.WorkspaceID,
@@ -175,7 +165,7 @@ func purgeAgentBatch(ctx context.Context, tx pgx.Tx, agent gatewaydb.Agent, curs
 		AgentName:   agent.AgentName,
 		BatchSize:   purgeBatchSize,
 	}
-	n, err = q.GatewayPurgeStepDeliveries(ctx, gatewaydb.GatewayPurgeStepDeliveriesParams(chats))
+	n, err := q.GatewayPurgeStepDeliveries(ctx, gatewaydb.GatewayPurgeStepDeliveriesParams(chats))
 	if err != nil || n > 0 {
 		return false, err
 	}

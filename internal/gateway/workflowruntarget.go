@@ -433,9 +433,8 @@ func (s *Service) placedWebhookTriggers(ctx context.Context, a resourceAccess, a
 
 // placedRun is a run as its cluster describes it now, or last did.
 type placedRun struct {
-	row        gatewaydb.WorkflowRun
-	view       gatewayapi.WorkflowRunDetail
-	definition []byte
+	row  gatewaydb.WorkflowRun
+	view gatewayapi.WorkflowRunDetail
 	// pruned runs left only their record and delivery receipt.
 	pruned bool
 }
@@ -444,12 +443,11 @@ func runNotFound(name string) *apiutil.APIError {
 	return apiutil.NotFound("get workflow run not found", fmt.Errorf("workflow run %q not found", name))
 }
 
-func (s *Service) readPlacedRun(ctx context.Context, a resourceAccess, agent, workflowName, name string, withDefinition bool) (placedRun, *apiutil.APIError) {
+func (s *Service) readPlacedRun(ctx context.Context, a resourceAccess, agent, workflowName, name string) (placedRun, *apiutil.APIError) {
 	var run placedRun
-	item, err := s.livePlacedRun(ctx, a, agent, workflowName, name, withDefinition)
+	item, err := s.livePlacedRun(ctx, a, agent, workflowName, name)
 	missing := status.Code(err) == codes.NotFound && !link.Undelivered(err)
 	if err == nil {
-		run.definition = item.DefinitionJson
 		if err := s.observeRuns(ctx, a, time.Now(), item); err != nil {
 			return run, apiutil.RequestFailed(err)
 		}
@@ -495,7 +493,7 @@ func (s *Service) readPlacedRun(ctx context.Context, a resourceAccess, agent, wo
 	return run, nil
 }
 
-func (s *Service) livePlacedRun(ctx context.Context, a resourceAccess, agent, workflowName, name string, withDefinition bool) (*pb.WorkflowRunRecord, error) {
+func (s *Service) livePlacedRun(ctx context.Context, a resourceAccess, agent, workflowName, name string) (*pb.WorkflowRunRecord, error) {
 	ref, apiErr := s.agentRef(ctx, a, agent)
 	if apiErr != nil {
 		return nil, apiErr
@@ -510,36 +508,27 @@ func (s *Service) livePlacedRun(ctx context.Context, a resourceAccess, agent, wo
 		Agent:        ref,
 		WorkflowName: workflowName,
 		Name:         name,
-		Definition:   withDefinition,
 	})
 }
 
-func (s *Service) placedRunDefinition(ctx context.Context, a resourceAccess, agent, workflowName, name string) (gatewayapi.Workflow, *apiutil.APIError) {
+func (s *Service) workflowRevision(ctx context.Context, ns, agent, name, id string) (gatewayapi.Workflow, *apiutil.APIError) {
 	var definition gatewayapi.Workflow
-	run, apiErr := s.readPlacedRun(ctx, a, agent, workflowName, name, true)
-	if apiErr != nil {
-		return definition, apiErr
+	revision, err := uuid.Parse(id)
+	if err != nil {
+		return definition, apiutil.RequestFailed(err)
 	}
-	raw := run.definition
-	if raw == nil {
-		revision, err := uuid.Parse(ptr.Deref(run.view.Revision, ""))
-		if err != nil {
-			return definition, apiutil.RequestFailed(fmt.Errorf("run %s has no revision: %w", name, err))
-		}
-		raw, err = s.db.queries.GatewayGetWorkflowRevision(ctx, gatewaydb.GatewayGetWorkflowRevisionParams{
-			OperationID:     revision,
-			TenantNamespace: a.namespace,
-			AgentName:       agent,
-			WorkflowName:    workflowName,
-		})
-		if err != nil {
-			return definition, mapGatewayStoreError("read workflow revision", err)
-		}
+	raw, err := s.db.queries.GatewayGetWorkflowRevision(ctx, gatewaydb.GatewayGetWorkflowRevisionParams{
+		OperationID:     revision,
+		TenantNamespace: ns,
+		AgentName:       agent,
+		WorkflowName:    name,
+	})
+	if err != nil {
+		return definition, mapGatewayStoreError("read workflow revision", err)
 	}
 	if err := json.Unmarshal(raw, &definition); err != nil {
-		return definition, apiutil.RequestFailed(fmt.Errorf("decode run definition: %w", err))
+		return definition, apiutil.RequestFailed(err)
 	}
-	definition.AgentName, definition.WorkflowName = agent, workflowName
 	return definition, nil
 }
 
@@ -551,13 +540,12 @@ func (s *Service) startPlacedRun(ctx context.Context, a resourceAccess, agent st
 	if apiErr != nil {
 		return zero, apiErr
 	}
-	publications, err := workflowPublications(ctx, s.db.queries, a, []string{agent}, req.WorkflowName)
+	publication, err := s.workflowPublication(ctx, a.namespace, agent, req.WorkflowName)
 	if err != nil {
 		return zero, apiutil.RequestFailed(err)
 	}
-	publication, ok := publications[workflowstore.Key{AgentName: agent, WorkflowName: req.WorkflowName}]
 	switch {
-	case !ok:
+	case publication == nil:
 		return zero, apiutil.NotFound("workflow not found", workflowstore.ErrWorkflowNotFound)
 	case publication.Action == "delete" && publication.Outcome == "pending":
 		return zero, apiutil.Conflict("This workflow is being deleted", errors.New("workflow deletion pending"))
@@ -793,7 +781,7 @@ func (s *Service) watchPlacedRun(a resourceAccess, agent, workflowName, name str
 		return true
 	}
 	update := func(ctx context.Context, out sseWriter) (time.Duration, error) {
-		run, apiErr := s.readPlacedRun(ctx, a, agent, workflowName, name, false)
+		run, apiErr := s.readPlacedRun(ctx, a, agent, workflowName, name)
 		if apiErr != nil && apiErr.Status == http.StatusNotFound {
 			return 0, io.EOF
 		}

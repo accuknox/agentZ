@@ -24,7 +24,6 @@ import (
 	"github.com/google/uuid"
 	nethttpmiddleware "github.com/oapi-codegen/nethttp-middleware"
 	corev1 "k8s.io/api/core/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -90,9 +89,7 @@ func stepsGatewayIn(t *testing.T, namespaceName string, caller requestAuth, obje
 		Spec: agentzv1alpha1.WorkflowRunSpec{
 			AgentName:    "helper",
 			WorkflowName: "triage",
-			Definition: apiextensionsv1.JSON{
-				Raw: []byte(`{"nodes":[{"name":"collect"},{"name":"report"}],"edges":[]}`),
-			},
+			NodeNames:    []string{"collect", "report"},
 		},
 		Status: agentzv1alpha1.WorkflowRunStatus{
 			Phase:     agentzv1alpha1.WorkflowRunPhaseRunning,

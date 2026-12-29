@@ -31,6 +31,7 @@ import (
 	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	"github.com/accuknox/agentz/internal/skill"
 	"github.com/accuknox/agentz/internal/steps"
+	"github.com/accuknox/agentz/internal/workflow"
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -47,10 +48,11 @@ type WorkerConfig struct {
 }
 
 type workerTools struct {
-	authoring   *link.Authoring
-	runs        client.Reader
-	manager     string
-	submissions sync.Map
+	readRevision workflow.ReadRevision
+	authoring    *link.Authoring
+	runs         client.Reader
+	manager      string
+	submissions  sync.Map
 }
 
 // NewWorkerHandler serves the in-cluster API without control-plane credentials.
@@ -63,9 +65,10 @@ func NewWorkerHandler(ctx context.Context, cfg WorkerConfig) (http.Handler, erro
 		ctx:     ctx,
 		openAPI: spec,
 		worker: &workerTools{
-			authoring: cfg.Authoring,
-			runs:      cfg.StepRuns,
-			manager:   "system:serviceaccount:" + cfg.Namespace + ":" + cfg.Manager,
+			authoring:    cfg.Authoring,
+			readRevision: workflow.Objects{Files: cfg.Files, Bucket: cfg.SkillStore.Bucket}.Get,
+			runs:         cfg.StepRuns,
+			manager:      "system:serviceaccount:" + cfg.Namespace + ":" + cfg.Manager,
 		},
 		cfg: Config{InternalK8sTokenAudience: cfg.Audience, SkillStore: cfg.SkillStore},
 		kube: kubeClients{
@@ -131,7 +134,18 @@ func (s *Service) workerRoutes() http.Handler {
 	r.Delete("/api/agent/{agentName}/fs/entry", s.managerOnly(func(w http.ResponseWriter, r *http.Request, agt *api.Agent) {
 		s.runFiles(w, r, files, agt, pb.AgentFileOperation_AGENT_FILE_OPERATION_DELETE)
 	}))
-	return http.MaxBytesHandler(r, 2<<20)
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		limit := int64(2 << 20)
+		agent, workflowPath := strings.CutPrefix(req.URL.Path, "/api/workflow/")
+		switch {
+		case req.Method == http.MethodPost && workflowPath && !strings.Contains(agent, "/"):
+			limit = link.WorkflowBodyLimit
+		case strings.HasPrefix(req.URL.Path, opencodePrefix+"/"):
+			limit = opencodeProxyBodyLimitBytes
+		}
+		req.Body = http.MaxBytesReader(w, req.Body, limit)
+		r.ServeHTTP(w, req)
+	})
 }
 
 func (s *Service) workerAuth(next http.Handler) http.Handler {

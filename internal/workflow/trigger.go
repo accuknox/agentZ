@@ -304,6 +304,9 @@ func ScheduledRun(schedule *agentzv1alpha1.WorkflowSchedule, name string) *agent
 		},
 	}
 
+	if owner := metav1.GetControllerOf(schedule); owner != nil {
+		run.Spec.WorkflowUID = string(owner.UID)
+	}
 	if key := schedule.Status.ObservationKey; key != "" {
 		run.Annotations[agentzv1alpha1.WorkflowRunAnnotationBaselineKey] = key
 	}

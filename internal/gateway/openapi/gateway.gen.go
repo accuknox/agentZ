@@ -15981,7 +15981,7 @@ type Workflow struct {
 	Lock          WorkflowLock           `json:"lock"`
 	Nodes         []WorkflowNode         `json:"nodes"`
 
-	// Publication How a workflow on a customer cluster was published. New runs use the active revision until the cluster confirms the next one.
+	// Publication How a workflow was published to its execution cluster. New runs use the active revision until the cluster confirms the next one.
 	Publication *WorkflowPublication `json:"publication,omitempty"`
 	Summary     string               `json:"summary"`
 	Title       string               `json:"title"`
@@ -16156,7 +16156,7 @@ type WorkflowNode struct {
 // WorkflowNodeName Stable workflow node identifier.
 type WorkflowNodeName = string
 
-// WorkflowPublication How a workflow on a customer cluster was published. New runs use the active revision until the cluster confirms the next one.
+// WorkflowPublication How a workflow was published to its execution cluster. New runs use the active revision until the cluster confirms the next one.
 type WorkflowPublication struct {
 	// ActiveRevision Absent until the cluster confirms the first revision.
 	ActiveRevision *openapi_types.UUID `json:"active_revision,omitempty"`
@@ -16381,7 +16381,7 @@ type WorkflowSchedulePendingChangeAction string
 type WorkflowSummary struct {
 	Lock WorkflowLock `json:"lock"`
 
-	// Publication How a workflow on a customer cluster was published. New runs use the active revision until the cluster confirms the next one.
+	// Publication How a workflow was published to its execution cluster. New runs use the active revision until the cluster confirms the next one.
 	Publication *WorkflowPublication `json:"publication,omitempty"`
 	Summary     string               `json:"summary"`
 	Title       string               `json:"title"`

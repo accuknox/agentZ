@@ -30,9 +30,9 @@ func newScheduleFixture(t *testing.T) *scheduleFixture {
 	t.Helper()
 	ns := api.ScopeNamespace(api.ResourceScopeWorkspace, "one")
 	agent := scopedAgent(ns)
-	definition := &api.WorkflowDefinition{
+	definition := &api.Workflow{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            api.WorkflowDefinitionName("helper", "digest"),
+			Name:            api.WorkflowName("helper", "digest"),
 			Namespace:       ns,
 			UID:             "definition-uid",
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(agent, api.SchemeGroupVersion.WithKind("Agent"))},
@@ -128,6 +128,7 @@ func (f *scheduleFixture) restriction(record *pb.ScheduleRecord, action pb.Sched
 	}
 }
 
+// TestScheduleIsInertUntilSaved checks that only confirmed schedules are visible.
 func TestScheduleIsInertUntilSaved(t *testing.T) {
 	f := newScheduleFixture(t)
 	record := f.stage("nightly", "create")
@@ -145,7 +146,7 @@ func TestScheduleIsInertUntilSaved(t *testing.T) {
 	}
 	obj := f.get("nightly")
 	owner := metav1.GetControllerOf(obj)
-	defined := owner != nil && owner.Kind == "WorkflowDefinition" && owner.UID == "definition-uid"
+	defined := owner != nil && owner.Kind == "Workflow" && owner.UID == "definition-uid"
 	if configuration.Staged(obj) || !defined {
 		t.Fatalf("saved schedule = %+v", obj.ObjectMeta)
 	}
@@ -154,6 +155,7 @@ func TestScheduleIsInertUntilSaved(t *testing.T) {
 	}
 }
 
+// TestScheduleNeedsPublishedWorkflow keeps staged workflows out of schedules.
 func TestScheduleNeedsPublishedWorkflow(t *testing.T) {
 	f := newScheduleFixture(t)
 	write := f.write(gatewayapi.UpdateWorkflowScheduleRequest{Schedule: new("0 9 * * *")},
@@ -170,7 +172,7 @@ func TestScheduleNeedsPublishedWorkflow(t *testing.T) {
 	}
 }
 
-// An interrupted edit that never arrived must lose to a pause that did.
+// TestPauseSupersedesAnEditInFlight keeps a delayed edit from reversing a newer pause.
 func TestPauseSupersedesAnEditInFlight(t *testing.T) {
 	f := newScheduleFixture(t)
 	record := f.create("nightly")
@@ -197,6 +199,7 @@ func TestPauseSupersedesAnEditInFlight(t *testing.T) {
 	}
 }
 
+// TestRepeatedPauseKeepsALaterResume preserves a later resume when a pause is retried.
 func TestRepeatedPauseKeepsALaterResume(t *testing.T) {
 	f := newScheduleFixture(t)
 	record := f.create("nightly")
@@ -225,7 +228,7 @@ func TestRepeatedPauseKeepsALaterResume(t *testing.T) {
 	}
 }
 
-// A pause counts as applied only once the schedule controller has seen it.
+// TestPauseWaitsForTheController requires the controller to observe the suspension.
 func TestPauseWaitsForTheController(t *testing.T) {
 	f := newScheduleFixture(t)
 	record := f.create("nightly")
@@ -250,6 +253,7 @@ func TestPauseWaitsForTheController(t *testing.T) {
 	}
 }
 
+// TestDeletionSparesOtherSchedules limits a repeated deletion to its intended schedule.
 func TestDeletionSparesOtherSchedules(t *testing.T) {
 	f := newScheduleFixture(t)
 	record := f.create("nightly")
@@ -284,6 +288,7 @@ func TestDeletionSparesOtherSchedules(t *testing.T) {
 	}
 }
 
+// TestScheduleScopeIsEnforced rejects schedule changes outside the bound workspace.
 func TestScheduleScopeIsEnforced(t *testing.T) {
 	f := newScheduleFixture(t)
 	record := f.create("nightly")

@@ -522,6 +522,7 @@ func TestRestartsKeepTheRemainingTimeout(t *testing.T) {
 					s.enter()
 					time.Sleep(down)
 					h.r = &Reconciler{
+						ReadRevision:  h.r.ReadRevision,
 						Client:        h.cluster,
 						APIReader:     h.cluster,
 						GatewayClient: h.agent,
@@ -565,6 +566,7 @@ type unreachableGateway struct {
 	gatewayapi.ClientWithResponsesInterface
 }
 
+// DeliverWorkflowSessionWithResponse simulates an unreachable gateway during delivery.
 func (*unreachableGateway) DeliverWorkflowSessionWithResponse(context.Context, string, string, string, ...gatewayapi.RequestEditorFn) (*gatewayapi.DeliverWorkflowSessionResp, error) {
 	return nil, errors.New("connection refused")
 }

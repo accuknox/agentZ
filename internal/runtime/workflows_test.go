@@ -49,13 +49,13 @@ func (f *workflowFixture) stage() *pb.WorkflowWrite {
 	write := &pb.WorkflowWrite{
 		Change: &pb.ConfigurationChange{
 			Scope:       agentScope("one"),
-			Name:        api.WorkflowDefinitionName("helper", "digest"),
+			Name:        api.WorkflowName("helper", "digest"),
 			ResourceId:  "resource",
 			OperationId: "operation",
 			Digest:      "digest",
 		},
 		Agent:          scopedRef(),
-		DefinitionJson: []byte(`{"workflow_name":"digest"}`),
+		DefinitionJson: []byte(`{"agent_name":"helper","workflow_name":"digest"}`),
 	}
 	record, err := f.Stage(f.t.Context(), write)
 	if err != nil {
@@ -65,9 +65,9 @@ func (f *workflowFixture) stage() *pb.WorkflowWrite {
 	return write
 }
 
-func (f *workflowFixture) definitions() []api.WorkflowDefinition {
+func (f *workflowFixture) definitions() []api.Workflow {
 	f.t.Helper()
-	var list api.WorkflowDefinitionList
+	var list api.WorkflowList
 	if err := f.client.List(f.t.Context(), &list, client.InNamespace(f.ns)); err != nil {
 		f.t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestWorkflowStageRemovalIsScoped(t *testing.T) {
 		"another workspace": {Scope: agentScope("two"), ResourceId: "resource"},
 	}
 	for name, change := range cases {
-		change.Name = api.WorkflowDefinitionName("helper", "digest")
+		change.Name = api.WorkflowName("helper", "digest")
 		if _, err := f.Delete(t.Context(), change); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

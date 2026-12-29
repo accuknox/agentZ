@@ -396,7 +396,7 @@ export type WorkflowSummary = {
 }
 
 /**
- * How a workflow on a customer cluster was published. New runs use the active revision until the cluster confirms the next one.
+ * How a workflow was published to its execution cluster. New runs use the active revision until the cluster confirms the next one.
  *
  */
 export type WorkflowPublication = {

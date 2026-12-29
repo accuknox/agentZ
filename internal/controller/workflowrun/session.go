@@ -354,7 +354,11 @@ func (r *Reconciler) createRunDirectory(ctx context.Context, run *agentzv1alpha1
 // promptRun sends the run instructions. OpenCode keeps the first admission of
 // a message id, so a prompt whose response was lost can be sent again.
 func (r *Reconciler) promptRun(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
-	prompt, err := buildPromptRequest(run)
+	definition, err := r.ReadRevision(ctx, workflow.RunRevision(run))
+	if err != nil {
+		return fmt.Errorf("load pinned workflow: %w", err)
+	}
+	prompt, err := buildPromptRequest(run, definition)
 	if err != nil {
 		return err
 	}
@@ -393,20 +397,24 @@ func rejection(request string, status int, body []byte) error {
 	return err
 }
 
-func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionPromptJSONRequestBody, error) {
+func buildPromptRequest(run *agentzv1alpha1.WorkflowRun, definition *gatewayapi.Workflow) (gatewayapi.SessionPromptJSONRequestBody, error) {
+	raw, err := json.Marshal(definition)
+	if err != nil {
+		return gatewayapi.SessionPromptJSONRequestBody{}, err
+	}
 	inputs := "null"
 	if len(run.Spec.Inputs.Raw) > 0 {
 		inputs = string(run.Spec.Inputs.Raw)
 	}
 
 	var prompt strings.Builder
-	err := promptTemplate.Execute(&prompt, promptTemplateData{
+	err = promptTemplate.Execute(&prompt, promptTemplateData{
 		AgentName:    run.Spec.AgentName,
 		WorkflowName: run.Spec.WorkflowName,
 		RunName:      run.Name,
 		Directory:    path.Join(agentHome, runDirectory(run)),
 		InputsJSON:   inputs,
-		Definition:   string(run.Spec.Definition.Raw),
+		Definition:   string(raw),
 		Scheduled:    run.Spec.ScheduleRef != nil,
 		Baseline:     run.Spec.Baseline,
 	})

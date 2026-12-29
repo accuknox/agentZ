@@ -41,7 +41,7 @@ type WorkflowsClient interface {
 	// Stage reserves the name of a new workflow. No run can use it yet.
 	Stage(ctx context.Context, in *WorkflowWrite, opts ...grpc.CallOption) (*WorkflowRecord, error)
 	// Publish makes a complete revision active, or changes nothing.
-	Publish(ctx context.Context, in *WorkflowWrite, opts ...grpc.CallOption) (*WorkflowRecord, error)
+	Publish(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[WorkflowWrite, WorkflowRecord], error)
 	// Resolve reports whether a publication took effect. One that did not never
 	// will.
 	Resolve(ctx context.Context, in *ConfigurationChange, opts ...grpc.CallOption) (*WorkflowRecord, error)
@@ -75,15 +75,18 @@ func (c *workflowsClient) Stage(ctx context.Context, in *WorkflowWrite, opts ...
 	return out, nil
 }
 
-func (c *workflowsClient) Publish(ctx context.Context, in *WorkflowWrite, opts ...grpc.CallOption) (*WorkflowRecord, error) {
+func (c *workflowsClient) Publish(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[WorkflowWrite, WorkflowRecord], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(WorkflowRecord)
-	err := c.cc.Invoke(ctx, Workflows_Publish_FullMethodName, in, out, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &Workflows_ServiceDesc.Streams[0], Workflows_Publish_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	x := &grpc.GenericClientStream[WorkflowWrite, WorkflowRecord]{ClientStream: stream}
+	return x, nil
 }
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Workflows_PublishClient = grpc.ClientStreamingClient[WorkflowWrite, WorkflowRecord]
 
 func (c *workflowsClient) Resolve(ctx context.Context, in *ConfigurationChange, opts ...grpc.CallOption) (*WorkflowRecord, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
@@ -117,7 +120,7 @@ func (c *workflowsClient) StartRun(ctx context.Context, in *StartRunRequest, opt
 
 func (c *workflowsClient) ListRuns(ctx context.Context, in *ListRunsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WorkflowRunPage], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &Workflows_ServiceDesc.Streams[0], Workflows_ListRuns_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &Workflows_ServiceDesc.Streams[1], Workflows_ListRuns_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +177,7 @@ type WorkflowsServer interface {
 	// Stage reserves the name of a new workflow. No run can use it yet.
 	Stage(context.Context, *WorkflowWrite) (*WorkflowRecord, error)
 	// Publish makes a complete revision active, or changes nothing.
-	Publish(context.Context, *WorkflowWrite) (*WorkflowRecord, error)
+	Publish(grpc.ClientStreamingServer[WorkflowWrite, WorkflowRecord]) error
 	// Resolve reports whether a publication took effect. One that did not never
 	// will.
 	Resolve(context.Context, *ConfigurationChange) (*WorkflowRecord, error)
@@ -201,8 +204,8 @@ type UnimplementedWorkflowsServer struct{}
 func (UnimplementedWorkflowsServer) Stage(context.Context, *WorkflowWrite) (*WorkflowRecord, error) {
 	return nil, status.Error(codes.Unimplemented, "method Stage not implemented")
 }
-func (UnimplementedWorkflowsServer) Publish(context.Context, *WorkflowWrite) (*WorkflowRecord, error) {
-	return nil, status.Error(codes.Unimplemented, "method Publish not implemented")
+func (UnimplementedWorkflowsServer) Publish(grpc.ClientStreamingServer[WorkflowWrite, WorkflowRecord]) error {
+	return status.Error(codes.Unimplemented, "method Publish not implemented")
 }
 func (UnimplementedWorkflowsServer) Resolve(context.Context, *ConfigurationChange) (*WorkflowRecord, error) {
 	return nil, status.Error(codes.Unimplemented, "method Resolve not implemented")
@@ -264,23 +267,12 @@ func _Workflows_Stage_Handler(srv interface{}, ctx context.Context, dec func(int
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Workflows_Publish_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(WorkflowWrite)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(WorkflowsServer).Publish(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Workflows_Publish_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(WorkflowsServer).Publish(ctx, req.(*WorkflowWrite))
-	}
-	return interceptor(ctx, in, info, handler)
+func _Workflows_Publish_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(WorkflowsServer).Publish(&grpc.GenericServerStream[WorkflowWrite, WorkflowRecord]{ServerStream: stream})
 }
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Workflows_PublishServer = grpc.ClientStreamingServer[WorkflowWrite, WorkflowRecord]
 
 func _Workflows_Resolve_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ConfigurationChange)
@@ -413,10 +405,6 @@ var Workflows_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Workflows_Stage_Handler,
 		},
 		{
-			MethodName: "Publish",
-			Handler:    _Workflows_Publish_Handler,
-		},
-		{
 			MethodName: "Resolve",
 			Handler:    _Workflows_Resolve_Handler,
 		},
@@ -442,6 +430,11 @@ var Workflows_ServiceDesc = grpc.ServiceDesc{
 		},
 	},
 	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "Publish",
+			Handler:       _Workflows_Publish_Handler,
+			ClientStreams: true,
+		},
 		{
 			StreamName:    "ListRuns",
 			Handler:       _Workflows_ListRuns_Handler,

@@ -17,7 +17,9 @@ service Workflows {
   // Stage reserves the name of a new workflow. No run can use it yet.
   rpc Stage(WorkflowWrite) returns (WorkflowRecord);
   // Publish makes a complete revision active, or changes nothing.
-  rpc Publish(WorkflowWrite) returns (WorkflowRecord);
+  rpc Publish(stream WorkflowWrite) returns (WorkflowRecord) {
+    option (bulk) = true;
+  }
   // Resolve reports whether a publication took effect. One that did not never
   // will.
   rpc Resolve(ConfigurationChange) returns (WorkflowRecord);
@@ -40,7 +42,7 @@ service Workflows {
 message WorkflowWrite {
   ConfigurationChange change = 1;
   AgentRef agent = 2;
-  // The public API's Workflow.
+  // Publish carries the identity once, followed by chunks of the public API's Workflow.
   bytes definition_json = 3;
 }
 
@@ -113,7 +115,6 @@ message GetRunRequest {
   AgentRef agent = 1;
   string workflow_name = 2;
   string name = 3;
-  bool definition = 4;
 }
 
 message CancelRunRequest {
@@ -132,7 +133,5 @@ message WorkflowRunRecord {
   // agentz/v1alpha1.WorkflowDelivery.
   bytes delivery_json = 5;
   string schedule_uid = 6;
-  // The frozen public API Workflow, when requested.
-  bytes definition_json = 7;
   bool deleting = 8;
 }

@@ -13501,6 +13501,7 @@ components:
         nodes:
           type: array
           minItems: 1
+          maxItems: 4096
           items:
             $ref: '#/components/schemas/WorkflowNode'
         edges:
@@ -13563,7 +13564,7 @@ components:
       type: object
       additionalProperties: false
       description: >
-        How a workflow on a customer cluster was published. New runs use the
+        How a workflow was published to its execution cluster. New runs use the
         active revision until the cluster confirms the next one.
       properties:
         active_revision:

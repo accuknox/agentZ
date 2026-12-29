@@ -220,7 +220,10 @@ func lateOneOffReason(schedule *agentzv1alpha1.WorkflowSchedule) string {
 	// A schedule created in time but first seen late was missed, not changed late.
 	createdInTime := schedule.Generation == 1 && schedule.CreationTimestamp.Time.Before(at)
 	if schedule.Status.ObservedGeneration != schedule.Generation && !createdInTime {
-		return fmt.Sprintf("Skipped the run due %s because that time had passed when the schedule was last changed. Give it a new time to run it.", formatTick(at, location))
+		return fmt.Sprintf(
+			"Skipped the run due %s because that time had passed when the schedule was last changed. Give it a new time to run it.",
+			formatTick(at, location),
+		)
 	}
 	return ticks{first: at, last: at, count: 1}.reason("", location)
 }
@@ -336,7 +339,7 @@ func (r *Reconciler) refreshStatus(ctx context.Context, schedule *agentzv1alpha1
 		if observed != nil && (status.ObservedAt == nil || status.ObservedAt.Before(observed.Status.CompletedAt)) {
 			status.Observation = observed.Status.Observation
 			status.ObservedAt = observed.Status.CompletedAt
-			status.ObservationKey = workflow.WorkKey(observed.Spec.Definition.Raw, observed.Spec.Inputs.Raw)
+			status.ObservationKey = observed.Spec.WorkKey
 		}
 		ready := ctrlutil.Condition(
 			schedule.Generation,

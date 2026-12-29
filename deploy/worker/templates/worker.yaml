@@ -38,7 +38,7 @@ rules:
       - mcpconnections
       - sandboxes
       - skills
-      - workflowdefinitions
+      - workflows
       - workflowschedules
       - workspaces
     verbs: ["get", "list", "create", "update", "delete"]
@@ -51,7 +51,7 @@ rules:
     verbs: ["patch"]
   # Lets a workflow hold back its own deletion until its runs are gone.
   - apiGroups: ["agentz.accuknox.com"]
-    resources: ["agents/finalizers", "workflowdefinitions/finalizers", "workflowschedules/finalizers"]
+    resources: ["agents/finalizers", "workflows/finalizers", "workflowschedules/finalizers"]
     verbs: ["update"]
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["installations", "tenants", "agents"]

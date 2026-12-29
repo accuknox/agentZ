@@ -195,14 +195,19 @@ type WorkflowRunSpec struct {
 	// +optional
 	Model *WorkflowRunModel `json:"model,omitempty"`
 
-	// Definition freezes the workflow graph the run executes, captured at creation.
-	// +required
-	Definition apiextensionsv1.JSON `json:"definition"`
+	// Revision pins the immutable publication admitted for this run.
+	// +kubebuilder:validation:Format=uuid
+	Revision string `json:"revision"`
 
-	// Revision names the published revision Definition was frozen from. It is
-	// empty for workflows the control plane runs itself.
-	// +optional
-	Revision string `json:"revision,omitempty"`
+	// WorkflowUID distinguishes workflows recreated under the same name.
+	WorkflowUID string `json:"workflowUID"`
+
+	// NodeNames lets progress reports and step submissions validate node IDs locally.
+	// +kubebuilder:validation:MaxItems=4096
+	NodeNames []string `json:"nodeNames"`
+
+	// WorkKey identifies the graph and inputs used for schedule comparisons.
+	WorkKey string `json:"workKey,omitempty"`
 
 	// AgentName identifies the target AgentZ Agent.
 	// +kubebuilder:validation:MinLength=1

@@ -21,7 +21,8 @@ service Evaluations {
 message EvaluationCheck {
   AgentRef agent = 1;
   // A rejudgment needs only the judge, even after a workflow edit.
-  bytes workflow_json = 2;
+  string workflow_name = 2;
+  string revision = 5;
   repeated bytes models_json = 3;
   bytes judge_json = 4;
 }
@@ -33,8 +34,7 @@ message EvaluationCandidate {
   string name = 4;
   string uid = 5;
   bytes model_json = 6;
-  // Only the initial admission carries the frozen definition and inputs.
-  bytes workflow_json = 7;
+  // Only the initial admission carries the revision and inputs.
   bytes inputs_json = 8;
   int32 timeout_seconds = 9;
   string revision = 10;

@@ -28,12 +28,13 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+// TestCollectScheduleAfterWorkflowDeletion allows cleanup after the owner disappears.
 func TestCollectScheduleAfterWorkflowDeletion(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	v := NewValidator(workflow.LocalDefinitions{
+	v := NewValidator(workflow.Definitions{
 		Reader: fake.NewClientBuilder().WithScheme(scheme).Build(),
 	})
 	now := metav1.Now()

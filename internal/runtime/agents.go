@@ -470,15 +470,13 @@ func (s *agents) Delete(ctx context.Context, ref *pb.AgentRef) (*pb.AgentDeletio
 			return &pb.AgentDeletion{}, nil
 		}
 	}
-	if s.hosted == nil {
-		var definitions api.WorkflowDefinitionList
-		if err := s.Target.List(ctx, &definitions, client.InNamespace(ns)); err != nil {
-			return nil, err
-		}
-		for i := range definitions.Items {
-			if owned(&definitions.Items[i], definitions.Items[i].Spec.AgentName == ref.Name) {
-				return &pb.AgentDeletion{}, nil
-			}
+	var workflows api.WorkflowList
+	if err := s.Target.List(ctx, &workflows, client.InNamespace(ns)); err != nil {
+		return nil, err
+	}
+	for i := range workflows.Items {
+		if owned(&workflows.Items[i], workflows.Items[i].Spec.AgentName == ref.Name) {
+			return &pb.AgentDeletion{}, nil
 		}
 	}
 	var runs api.WorkflowRunList

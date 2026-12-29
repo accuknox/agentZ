@@ -13,16 +13,31 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/accuknox/agentz/internal/link/linkpb"
+	"github.com/accuknox/agentz/internal/workflow"
 )
 
 const (
-	authorContract     = 1
-	authorTimeout      = 45 * time.Second
-	authorSlots        = 4
-	authorRequestLimit = 2 << 20
-	// AuthorReplyLimit bounds the assembled tool response.
-	AuthorReplyLimit = 4 << 20
+	authorContract = 1
+	authorTimeout  = 45 * time.Second
+	authorSlots    = 4
+	// WorkflowBodyLimit leaves room for publication metadata around a full graph.
+	WorkflowBodyLimit = workflow.MaxDefinitionBytes + 1<<20
 )
+
+func authorRequestLimit(op linkpb.Operation) int {
+	if op == linkpb.Operation_CREATE_WORKFLOW {
+		return WorkflowBodyLimit
+	}
+	return 2 << 20
+}
+
+// AuthorReplyLimit bounds the assembled tool response.
+func AuthorReplyLimit(op linkpb.Operation) int {
+	if op == linkpb.Operation_CREATE_WORKFLOW {
+		return WorkflowBodyLimit
+	}
+	return 4 << 20
+}
 
 // AuthorHandler executes a reviewed tool operation for the installation and
 // enrollment authenticated by the gateway.
@@ -52,7 +67,7 @@ func (a *Authoring) Call(ctx context.Context, call *linkpb.AuthorCall, body []by
 		return nil, errDisconnected
 	}
 	call.Contract = authorContract
-	if proto.Size(call) > maxHeaders || len(body) > authorRequestLimit {
+	if proto.Size(call) > maxHeaders || len(body) > authorRequestLimit(call.Operation) {
 		return nil, status.Error(codes.InvalidArgument, "Tool input is too large")
 	}
 	ctx, cancel := context.WithTimeout(ctx, authorTimeout)
@@ -123,7 +138,7 @@ func (s *workerSession) author(attempt authorAttempt) *linkpb.AuthorReply {
 			}
 			return nil
 		}
-		if len(response.Body)+len(frame.Body) > AuthorReplyLimit {
+		if len(response.Body)+len(frame.Body) > AuthorReplyLimit(attempt.call.Operation) {
 			return nil
 		}
 		response.Body = append(response.Body, frame.Body...)
@@ -171,7 +186,7 @@ func (g *Gateway) Author(stream grpc.BidiStreamingServer[linkpb.AuthorRequest, l
 		size := len(frame.Body)
 		// Only the last chunk can be shorter than a full message.
 		chunk := size > 0 && size <= MaxMessage && (frame.Last || size == MaxMessage)
-		if frame.Call != nil || !chunk || len(body)+size > authorRequestLimit {
+		if frame.Call != nil || !chunk || len(body)+size > authorRequestLimit(call.Operation) {
 			return status.Error(codes.InvalidArgument, "Invalid tool input")
 		}
 		body = append(body, frame.Body...)
@@ -181,7 +196,7 @@ func (g *Gateway) Author(stream grpc.BidiStreamingServer[linkpb.AuthorRequest, l
 	if err != nil {
 		return err
 	}
-	if len(reply.Body) > AuthorReplyLimit {
+	if len(reply.Body) > AuthorReplyLimit(call.Operation) {
 		return status.Error(codes.ResourceExhausted, "Tool response is too large")
 	}
 	for len(reply.Body) > MaxMessage {

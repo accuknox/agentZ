@@ -85,7 +85,7 @@ const stepRefresh = 2 * time.Second
 func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
 	s.serveStream(w, r, func(r *http.Request, wake chan<- struct{}) (*stream, *apiutil.APIError) {
 		if access, placed := placedAccess(r.Context()); placed {
-			_, apiErr := s.readPlacedRun(r.Context(), access, agentName, workflowName, runName, false)
+			_, apiErr := s.readPlacedRun(r.Context(), access, agentName, workflowName, runName)
 			if apiErr != nil {
 				return nil, apiErr
 			}

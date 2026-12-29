@@ -68,9 +68,6 @@ spec:
                   Baseline is the schedule's observation when this run was created, which
                   the run compares against.
                 type: string
-              definition:
-                description: Definition freezes the workflow graph the run executes, captured at creation.
-                x-kubernetes-preserve-unknown-fields: true
               delivery:
                 description: Delivery keeps this run bound to its original conversation.
                 properties:
@@ -116,10 +113,15 @@ spec:
                 - modelID
                 - providerID
                 type: object
+              nodeNames:
+                description: NodeNames lets progress reports and step submissions validate node IDs locally.
+                items:
+                  type: string
+                maxItems: 4096
+                type: array
               revision:
-                description: |-
-                  Revision names the published revision Definition was frozen from. It is
-                  empty for workflows the control plane runs itself.
+                description: Revision pins the immutable publication admitted for this run.
+                format: uuid
                 type: string
               scheduleRef:
                 description: ScheduleRef points back to the owning WorkflowSchedule when created by cron.
@@ -144,16 +146,24 @@ spec:
                 maximum: 604800
                 minimum: 0
                 type: integer
+              workKey:
+                description: WorkKey identifies the graph and inputs used for schedule comparisons.
+                type: string
               workflowName:
                 description: WorkflowName identifies the saved workflow definition for the Agent.
                 maxLength: 32
                 minLength: 1
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
+              workflowUID:
+                description: WorkflowUID distinguishes workflows recreated under the same name.
+                type: string
             required:
             - agentName
-            - definition
+            - nodeNames
+            - revision
             - workflowName
+            - workflowUID
             type: object
           status:
             description: status defines the observed state of WorkflowRun.

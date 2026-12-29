@@ -346,7 +346,7 @@ func (s *workspaces) stopWorkspace(ctx context.Context, ws *api.Workspace, scope
 	if len(schedules.Items) != 0 || len(steps.Items) != 0 || steps.Continue != "" {
 		return false, nil
 	}
-	var definitions api.WorkflowDefinitionList
+	var definitions api.WorkflowList
 	if err := s.reader.List(ctx, &definitions, in, client.Limit(64)); err != nil {
 		return false, err
 	}
@@ -354,7 +354,7 @@ func (s *workspaces) stopWorkspace(ctx context.Context, ws *api.Workspace, scope
 		definition := &definitions.Items[i]
 		a := live[definition.Spec.AgentName]
 		owned := a != nil && metav1.IsControlledBy(definition, a)
-		if !owned || !scope.matches("WorkflowDefinition", definition) {
+		if !owned || !scope.matches("Workflow", definition) {
 			return false, removalConflict
 		}
 		if err := removeChild(ctx, s.client, definition); err != nil {

@@ -51,7 +51,8 @@ type Config struct {
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents;skills;sandboxes;inferencepools;inferenceproviders;guardrailconnections;guardrailpolicies;mcpconnections,verbs=create;delete;get;list;update;watch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=secrets;stepruns;workflowruns,verbs=create;delete;get;list;watch
-// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowschedules,verbs=create;delete;get;list;update
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents/finalizers;workflows/finalizers;workflowschedules/finalizers,verbs=update
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflows;workflowschedules,verbs=create;delete;get;list;update
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=stepruns/status,verbs=patch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowruns/status,verbs=get;patch;update
 // +kubebuilder:rbac:groups=argoproj.io,resources=workflows,verbs=create;get;list;patch
@@ -191,7 +192,12 @@ func rules() []rbacv1.PolicyRule {
 		},
 		{
 			APIGroups: []string{group},
-			Resources: []string{"workflowschedules"},
+			Resources: []string{"agents/finalizers", "workflows/finalizers", "workflowschedules/finalizers"},
+			Verbs:     []string{"update"},
+		},
+		{
+			APIGroups: []string{group},
+			Resources: []string{"workflows", "workflowschedules"},
 			Verbs:     []string{"create", "delete", "get", "list", "update"},
 		},
 		{

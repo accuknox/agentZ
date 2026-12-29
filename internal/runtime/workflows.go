@@ -1,15 +1,18 @@
 package runtime
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -34,14 +37,15 @@ import (
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// workflows publishes and runs workflows on a customer cluster.
+// workflows publishes revisions and admits runs on the agent’s cluster.
 type workflows struct {
 	pb.UnimplementedWorkflowsServer
 	scopedTarget
 	// client reads runs from a cache, so listing them costs the API server
 	// nothing.
-	client client.Client
-	local  agentexec.Local
+	client  client.Client
+	local   agentexec.Local
+	objects *workflow.Objects
 }
 
 func invalidWorkflow(message string, fields []gatewayapi.FieldError) error {
@@ -79,6 +83,9 @@ func workflowError(err error) error {
 	case apierrors.IsNotFound(err):
 		return status.Error(codes.NotFound, "The workflow or run no longer exists")
 	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
+		if fields := inputErrors(err); len(fields) > 0 {
+			return invalidWorkflow("The inputs do not match the workflow", fields)
+		}
 		return status.Error(codes.InvalidArgument, "The cluster did not accept the workflow: "+err.Error())
 	case apierrors.IsConflict(err):
 		return status.Error(codes.Aborted, "The workflow changed during the request")
@@ -86,7 +93,26 @@ func workflowError(err error) error {
 	return err
 }
 
-func workflowRecord(definition *api.WorkflowDefinition) *pb.WorkflowRecord {
+// Admission validates against the exact revision it pins, including on a concurrent publish.
+func inputErrors(err error) []gatewayapi.FieldError {
+	var invalid *apierrors.StatusError
+	if !errors.As(err, &invalid) || invalid.ErrStatus.Details == nil {
+		return nil
+	}
+	var fields []gatewayapi.FieldError
+	for _, cause := range invalid.ErrStatus.Details.Causes {
+		if !strings.HasPrefix(cause.Field, "spec.inputs") {
+			continue
+		}
+		fields = append(fields, gatewayapi.FieldError{
+			Field:   strings.TrimPrefix(cause.Field, "spec."),
+			Message: cause.Message,
+		})
+	}
+	return fields
+}
+
+func workflowRecord(definition *api.Workflow) *pb.WorkflowRecord {
 	return &pb.WorkflowRecord{
 		Name:       definition.Name,
 		ResourceId: definition.Annotations[configuration.ResourceID],
@@ -98,33 +124,62 @@ func workflowRecord(definition *api.WorkflowDefinition) *pb.WorkflowRecord {
 	}
 }
 
-// revision decodes the workflow a write carries and checks that its agent can
-// run it on this cluster.
-func (s *workflows) revision(ctx context.Context, req *pb.WorkflowWrite) (*api.Agent, *api.WorkflowDefinitionSpec, error) {
-	change := req.GetChange()
-	agt, err := s.boundAgent(ctx, req.GetAgent())
+// HostedWorkflows applies publications locally after PostgreSQL has stored the revision.
+func HostedWorkflows(target configuration.Target, ns string, local agentexec.Local) *workflows {
+	return &workflows{
+		scopedTarget: hostedTarget(target, ns, metav1.OwnerReference{}),
+		local:        local,
+	}
+}
+
+// workflowServer handles the streamed publication for a worker.
+type workflowServer struct{ *workflows }
+
+// Publish reassembles one bounded definition before committing it.
+func (s workflowServer) Publish(stream grpc.ClientStreamingServer[pb.WorkflowWrite, pb.WorkflowRecord]) error {
+	req, err := stream.Recv()
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	var definition gatewayapi.Workflow
-	if err := json.Unmarshal(req.DefinitionJson, &definition); err != nil {
-		return nil, nil, status.Error(codes.InvalidArgument, "Invalid workflow definition")
+	if req.Agent == nil || req.Change == nil || len(req.DefinitionJson) != 0 {
+		return status.Error(codes.InvalidArgument, "expected workflow identity")
 	}
-	if change.GetName() != api.WorkflowDefinitionName(agt.Name, definition.WorkflowName) {
-		return nil, nil, status.Error(codes.InvalidArgument, "The change names another workflow")
+	reader := &chunkReader{next: func() ([]byte, error) {
+		msg, err := stream.Recv()
+		return msg.GetDefinitionJson(), err
+	}}
+	req.DefinitionJson, err = io.ReadAll(io.LimitReader(reader, workflow.MaxDefinitionBytes+1))
+	if err != nil {
+		return err
 	}
-	if _, err := s.sandbox(ctx, agt); err != nil {
-		return nil, nil, err
+	if len(req.DefinitionJson) > workflow.MaxDefinitionBytes {
+		return status.Error(codes.ResourceExhausted, "workflow exceeds revision size limit")
 	}
-	if err := s.checkSkills(ctx, agt, &definition); err != nil {
-		return nil, nil, err
+	item, err := s.workflows.Publish(stream.Context(), req)
+	if err != nil {
+		return err
 	}
-	return agt, &api.WorkflowDefinitionSpec{
-		AgentName:    agt.Name,
-		WorkflowName: definition.WorkflowName,
-		Revision:     change.OperationId,
-		Definition:   apiextensionsv1.JSON{Raw: req.DefinitionJson},
-	}, nil
+	return stream.SendAndClose(item)
+}
+
+// PublishRemoteWorkflow sends one publication in bounded link messages.
+func PublishRemoteWorkflow(ctx context.Context, remote pb.WorkflowsClient, req *pb.WorkflowWrite) (*pb.WorkflowRecord, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := remote.Publish(ctx)
+	if err != nil {
+		return nil, err
+	}
+	err = stream.Send(&pb.WorkflowWrite{Agent: req.Agent, Change: req.Change})
+	if err == nil {
+		err = sendChunks(bytes.NewReader(req.DefinitionJson), func(data []byte) error {
+			return stream.Send(&pb.WorkflowWrite{DefinitionJson: data})
+		})
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return stream.CloseAndRecv()
 }
 
 func (s *workflows) checkSkills(ctx context.Context, agt *api.Agent, definition *gatewayapi.Workflow) error {
@@ -210,11 +265,7 @@ func (s *workflows) agentSkills(ctx context.Context, agt *api.Agent) (map[string
 }
 
 // checkSchedules refuses a definition that saved schedules could no longer run.
-func (s *workflows) checkSchedules(ctx context.Context, ns string, spec *api.WorkflowDefinitionSpec) error {
-	var definition gatewayapi.Workflow
-	if err := json.Unmarshal(spec.Definition.Raw, &definition); err != nil {
-		return err
-	}
+func (s *workflows) checkSchedules(ctx context.Context, ns string, definition *gatewayapi.Workflow) error {
 	var schedules api.WorkflowScheduleList
 	if err := s.List(ctx, &schedules, client.InNamespace(ns)); err != nil {
 		return err
@@ -222,7 +273,7 @@ func (s *workflows) checkSchedules(ctx context.Context, ns string, spec *api.Wor
 	var fields []gatewayapi.FieldError
 	for i := range schedules.Items {
 		schedule := &schedules.Items[i]
-		other := schedule.Spec.AgentName != spec.AgentName || schedule.Spec.WorkflowName != spec.WorkflowName
+		other := schedule.Spec.AgentName != definition.AgentName || schedule.Spec.WorkflowName != definition.WorkflowName
 		if other || !schedule.DeletionTimestamp.IsZero() {
 			continue
 		}
@@ -249,19 +300,30 @@ func (s *workflows) checkSchedules(ctx context.Context, ns string, spec *api.Wor
 // Stage reserves the name with a definition no run can use.
 func (s *workflows) Stage(ctx context.Context, req *pb.WorkflowWrite) (*pb.WorkflowRecord, error) {
 	change := req.GetChange()
-	agt, spec, err := s.revision(ctx, req)
+	agt, err := s.boundAgent(ctx, req.GetAgent())
 	if err != nil {
 		return nil, err
 	}
-	definition := &api.WorkflowDefinition{
+	name, ok := strings.CutPrefix(change.GetName(), agt.Name+".")
+	if !ok || name == "" {
+		return nil, status.Error(codes.InvalidArgument, "invalid workflow name")
+	}
+	definition := &api.Workflow{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace:       agt.Namespace,
 			Name:            change.Name,
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(agt, api.SchemeGroupVersion.WithKind("Agent"))},
 		},
-		Spec: *spec,
+		Spec: api.WorkflowSpec{
+			AgentName:    agt.Name,
+			WorkflowName: name,
+			Revision:     change.OperationId,
+		},
 	}
-	existing := &api.WorkflowDefinition{}
+	if s.objects != nil {
+		definition.Finalizers = []string{workflow.RevisionFinalizer}
+	}
+	existing := &api.Workflow{}
 	err = s.Get(ctx, client.ObjectKeyFromObject(definition), existing)
 	if client.IgnoreNotFound(err) != nil {
 		return nil, err
@@ -287,14 +349,41 @@ func (s *workflows) Publish(ctx context.Context, req *pb.WorkflowWrite) (*pb.Wor
 }
 
 func (s *workflows) publish(ctx context.Context, req *pb.WorkflowWrite) (*pb.WorkflowRecord, error) {
-	agt, spec, err := s.revision(ctx, req)
+	agt, err := s.boundAgent(ctx, req.GetAgent())
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkSchedules(ctx, agt.Namespace, spec); err != nil {
+	var graph gatewayapi.Workflow
+	if err := json.Unmarshal(req.DefinitionJson, &graph); err != nil {
+		return nil, status.Error(codes.InvalidArgument, "invalid workflow definition")
+	}
+	if graph.AgentName != agt.Name || req.GetChange().GetName() != api.WorkflowName(agt.Name, graph.WorkflowName) {
+		return nil, status.Error(codes.InvalidArgument, "the change names another workflow")
+	}
+	if _, err := s.sandbox(ctx, agt); err != nil {
 		return nil, err
 	}
-	return s.decide(ctx, req.Change, spec)
+	if err := s.checkSkills(ctx, agt, &graph); err != nil {
+		return nil, err
+	}
+	if err := s.checkSchedules(ctx, agt.Namespace, &graph); err != nil {
+		return nil, err
+	}
+	return s.decide(ctx, req.Change, func(w *api.Workflow) error {
+		if !metav1.IsControlledBy(w, agt) {
+			return status.Error(codes.Aborted, "workflow owner changed")
+		}
+		w.Spec.Revision = req.Change.OperationId
+		if s.objects != nil {
+			err := s.objects.Put(ctx, workflow.CurrentRevision(w), req.DefinitionJson)
+			if err != nil {
+				return fmt.Errorf("store workflow revision: %w", err)
+			}
+		}
+		w.Spec.Title = graph.Title
+		w.Spec.Summary = graph.Summary
+		return nil
+	})
 }
 
 // Resolve settles a publication whose reply was lost. The record's decision
@@ -328,31 +417,28 @@ func (s *workflows) discardStage(ctx context.Context, change *pb.ConfigurationCh
 	if err != nil {
 		return err
 	}
-	definition := &api.WorkflowDefinition{
+	definition := &api.Workflow{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: change.GetName()},
 	}
 	return configuration.DiscardStage(ctx, s.Target, definition, change)
 }
 
-// decide publishes spec, or closes the change when spec is nil.
-func (s *workflows) decide(ctx context.Context, change *pb.ConfigurationChange, spec *api.WorkflowDefinitionSpec) (*pb.WorkflowRecord, error) {
+// decide switches the active revision or closes a change whose reply was lost.
+func (s *workflows) decide(ctx context.Context, change *pb.ConfigurationChange, publish func(*api.Workflow) error) (*pb.WorkflowRecord, error) {
 	meta, err := s.scope(ctx, change.GetScope())
 	if err != nil {
 		return nil, err
 	}
-	definition := &api.WorkflowDefinition{
+	definition := &api.Workflow{
 		ObjectMeta: metav1.ObjectMeta{Namespace: meta.Namespace, Name: change.Name},
 	}
 	var apply func() error
-	if spec != nil {
-		apply = func() error {
-			definition.Spec = *spec
-			return nil
-		}
+	if publish != nil {
+		apply = func() error { return publish(definition) }
 	}
 	err = configuration.Decide(ctx, s.Target, definition, change, apply)
 	closed := definition.Annotations[configuration.Decision] == "-"+change.OperationId+"."+change.Digest
-	closed = closed && spec == nil && definition.Generation == change.Generation && status.Code(err) == codes.Aborted
+	closed = closed && publish == nil && definition.Generation == change.Generation && status.Code(err) == codes.Aborted
 	if err != nil && !closed {
 		return nil, workflowError(err)
 	}
@@ -375,7 +461,7 @@ func (s *workflows) Delete(ctx context.Context, change *pb.ConfigurationChange) 
 	if change.Name == "" || change.Uid == "" {
 		return nil, status.Error(codes.InvalidArgument, "workflow identity is required")
 	}
-	definition := &api.WorkflowDefinition{
+	definition := &api.Workflow{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: change.Name},
 	}
 	complete, err := s.remove(ctx, definition, change.Uid)
@@ -427,7 +513,7 @@ func (s *workflows) StartRun(ctx context.Context, req *pb.StartRunRequest) (*pb.
 	if err != nil {
 		return nil, err
 	}
-	run, err := LocalWorkflows{s.Target}.Start(ctx, agt, req)
+	run, err := LocalWorkflows{Target: s.Target}.Start(ctx, agt, req)
 	if err != nil {
 		return nil, err
 	}
@@ -436,7 +522,9 @@ func (s *workflows) StartRun(ctx context.Context, req *pb.StartRunRequest) (*pb.
 
 // LocalWorkflows starts runs in the cluster it runs in, with or without the
 // control plane.
-type LocalWorkflows struct{ configuration.Target }
+type LocalWorkflows struct {
+	configuration.Target
+}
 
 // Start admits a run of the revision that is active when it is created. The
 // caller has authorized agt. Repeating a request key returns the first run.
@@ -506,23 +594,11 @@ func (s LocalWorkflows) admit(ctx context.Context, agt *api.Agent, run *api.Work
 	if err != nil {
 		return workflowError(err)
 	}
-	published, err := workflow.DecodeDefinition(definition)
-	if err != nil {
-		return err
-	}
-	issues, err := workflow.ValidateValues(run.Spec.Inputs.Raw, published.Inputs, published.ArbitraryJson, "inputs")
-	if err != nil {
-		return err
-	}
-	if len(issues) > 0 {
-		fields := make([]gatewayapi.FieldError, 0, len(issues))
-		for _, issue := range issues {
-			fields = append(fields, gatewayapi.FieldError{Field: issue.Field, Message: issue.Message})
-		}
-		return invalidWorkflow("The inputs do not match the workflow", fields)
+	if !metav1.IsControlledBy(definition, agt) {
+		return status.Error(codes.NotFound, "workflow owner changed")
 	}
 	if run.Spec.ScheduleRef == nil {
-		owner := metav1.NewControllerRef(definition, api.SchemeGroupVersion.WithKind("WorkflowDefinition"))
+		owner := metav1.NewControllerRef(definition, api.SchemeGroupVersion.WithKind("Workflow"))
 		run.OwnerReferences = []metav1.OwnerReference{*owner}
 	}
 	return nil
@@ -620,7 +696,7 @@ func (s *workflows) ListRuns(req *pb.ListRunsRequest, stream grpc.ServerStreamin
 	return stream.Send(page)
 }
 
-// GetRun reads one run, with its frozen definition when asked.
+// GetRun reads one run, including its pinned revision ID.
 func (s *workflows) GetRun(ctx context.Context, req *pb.GetRunRequest) (*pb.WorkflowRunRecord, error) {
 	agt, err := s.boundAgent(ctx, req.GetAgent())
 	if err != nil {
@@ -634,14 +710,7 @@ func (s *workflows) GetRun(ctx context.Context, req *pb.GetRunRequest) (*pb.Work
 	if run.Spec.AgentName != agt.Name || run.Spec.WorkflowName != req.WorkflowName {
 		return nil, status.Error(codes.NotFound, "The run no longer exists")
 	}
-	record, err := WorkflowRunRecord(run)
-	if err != nil {
-		return nil, err
-	}
-	if req.Definition {
-		record.DefinitionJson = run.Spec.Definition.Raw
-	}
-	return record, nil
+	return WorkflowRunRecord(run)
 }
 
 // boundRun reads the run ref names, or reports that it is gone.

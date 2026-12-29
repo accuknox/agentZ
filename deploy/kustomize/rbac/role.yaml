@@ -114,6 +114,8 @@ rules:
   - secrets/finalizers
   - skills/finalizers
   - workflowruns/finalizers
+  - workflows/finalizers
+  - workflowschedules/finalizers
   verbs:
   - update
 - apiGroups:
@@ -146,6 +148,7 @@ rules:
   - sandboxes
   - skills
   - workflowruns
+  - workflows
   verbs:
   - create
   - delete
@@ -177,7 +180,6 @@ rules:
   - agentz.accuknox.com
   resources:
   - installations
-  - workflowdefinitions
   - workspaces
   verbs:
   - get

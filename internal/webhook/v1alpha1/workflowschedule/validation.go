@@ -19,6 +19,8 @@ package workflowschedule
 import (
 	"context"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -78,10 +80,15 @@ func (v *Validator) validateSchedule(ctx context.Context, schedule *agentzv1alph
 		return apierrors.NewInvalid(gk, schedule.Name, fields)
 	}
 	inputsPath := specPath.Child("inputs")
-	definition, err := v.definitions.Load(
-		ctx, schedule.Namespace, gk, schedule.Name,
-		schedule.Spec.AgentName, schedule.Spec.WorkflowName, inputsPath,
-	)
+	key := workflow.Revision{
+		Namespace: schedule.Namespace,
+		Agent:     schedule.Spec.AgentName,
+		Workflow:  schedule.Spec.WorkflowName,
+	}
+	if owner := metav1.GetControllerOf(schedule); owner != nil && owner.Kind == "Workflow" {
+		key.UID = string(owner.UID)
+	}
+	definition, err := v.definitions.Load(ctx, key, gk, schedule.Name, inputsPath)
 	if err != nil {
 		return err
 	}

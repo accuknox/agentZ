@@ -27,7 +27,7 @@ type Querier interface {
 	// The receipt and the removal of the ciphertext are one change.
 	GatewayAcceptCredential(ctx context.Context, arg GatewayAcceptCredentialParams) (int64, error)
 	GatewayActivateCredential(ctx context.Context, arg GatewayActivateCredentialParams) (int64, error)
-	GatewayActivateWorkflowRevision(ctx context.Context, arg GatewayActivateWorkflowRevisionParams) error
+	GatewayActivateWorkflowRevision(ctx context.Context, arg GatewayActivateWorkflowRevisionParams) (string, error)
 	GatewayAddAgentShareGrant(ctx context.Context, arg GatewayAddAgentShareGrantParams) (int64, error)
 	// A newer unapproved key takes the place of an earlier one.
 	GatewayAddRecipientKey(ctx context.Context, arg GatewayAddRecipientKeyParams) (uuid.UUID, error)
@@ -507,7 +507,6 @@ type Querier interface {
 	GatewayWorkflowDestinations(ctx context.Context, arg GatewayWorkflowDestinationsParams) ([]GatewayWorkflowDestinationsRow, error)
 	// A run started locally may not have been reported yet.
 	GatewayWorkflowFileBlocked(ctx context.Context, arg GatewayWorkflowFileBlockedParams) (bool, error)
-	GatewayWorkflowPublicationPending(ctx context.Context, arg GatewayWorkflowPublicationPendingParams) (bool, error)
 	GatewayWorkflowScheduleChangePending(ctx context.Context, arg GatewayWorkflowScheduleChangePendingParams) (bool, error)
 	GatewayWorkspaceRemoval(ctx context.Context, arg GatewayWorkspaceRemovalParams) (WorkspaceRemoval, error)
 	ObserveConfigurations(ctx context.Context, arg ObserveConfigurationsParams) error

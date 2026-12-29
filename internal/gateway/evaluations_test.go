@@ -237,7 +237,21 @@ func TestEvaluationParallelRuns(t *testing.T) {
 			agent := &agentzv1alpha1.Agent{
 				ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "agent", UID: "agent-uid"},
 			}
-			k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agent).WithInterceptorFuncs(interceptor.Funcs{
+			revision := uuid.New()
+			current := &agentzv1alpha1.Workflow{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace:       "test",
+					Name:            "agent.workflow",
+					UID:             "workflow-uid",
+					OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(agent, agentzv1alpha1.SchemeGroupVersion.WithKind("Agent"))},
+				},
+				Spec: agentzv1alpha1.WorkflowSpec{
+					AgentName:    "agent",
+					WorkflowName: "workflow",
+					Revision:     revision.String(),
+				},
+			}
+			k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agent, current).WithInterceptorFuncs(interceptor.Funcs{
 				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 					obj.SetUID(types.UID(uuid.NewString()))
 					return c.Create(ctx, obj, opts...)
@@ -250,6 +264,9 @@ func TestEvaluationParallelRuns(t *testing.T) {
 				WorkflowName:    "workflow",
 			}
 			evaluation := gatewayapi.WorkflowEvaluation{
+				Workflow: gatewayapi.Workflow{
+					Publication: &gatewayapi.WorkflowPublication{ActiveRevision: &revision},
+				},
 				Id: uuid.New(),
 				Request: gatewayapi.WorkflowEvaluationRequest{
 					Concurrency: concurrency,
@@ -276,9 +293,9 @@ func TestEvaluationParallelRuns(t *testing.T) {
 					t.Fatalf("attempt %d: created %d runs, limit %d", attempt, len(runs.Items), concurrency)
 				}
 				for _, run := range runs.Items {
-					// Deleting the Agent by any route must collect its evaluation runs.
-					if !metav1.IsControlledBy(&run, agent) {
-						t.Fatalf("run %s is not controlled by its Agent: %+v", run.Name, run.OwnerReferences)
+					// Every candidate keeps its original revision even after a replacement.
+					if !metav1.IsControlledBy(&run, current) || run.Spec.Revision != revision.String() {
+						t.Fatalf("run %s is not pinned to its workflow: %+v", run.Name, run.OwnerReferences)
 					}
 				}
 				// Recover a claim whose Kubernetes writes succeeded before its database save.
@@ -861,7 +878,10 @@ func (a *judgeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *judgeAgent) writeSession(w http.ResponseWriter, id string) {
-	fmt.Fprintf(w, `{"data":{"id":%q,"projectID":"p","cost":0,"time":{"created":%d,"updated":0},"location":{"directory":"/"}}}`, id, time.Now().UnixMilli())
+	fmt.Fprintf(w,
+		`{"data":{"id":%q,"projectID":"p","cost":0,"time":{"created":%d,"updated":0},"location":{"directory":"/"}}}`,
+		id, time.Now().UnixMilli(),
+	)
 }
 
 func (a *judgeAgent) prompt(w http.ResponseWriter, r *http.Request, session string) {
@@ -876,7 +896,10 @@ func (a *judgeAgent) prompt(w http.ResponseWriter, r *http.Request, session stri
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	fmt.Fprintf(w, `{"data":{"id":%q,"sessionID":%q,"type":"user","time":{"created":0},"payload":{"text":""},"delivery":"queue"}}`, id, session)
+	fmt.Fprintf(w,
+		`{"data":{"id":%q,"sessionID":%q,"type":"user","time":{"created":0},"payload":{"text":""},"delivery":"queue"}}`,
+		id, session,
+	)
 	messages := a.sessions[session]
 	if slices.ContainsFunc(messages, func(m judgeMessage) bool { return m.id == id }) {
 		return
@@ -1049,6 +1072,7 @@ func TestEvaluationJudgeRetryDoesNotBill(t *testing.T) {
 	}
 }
 
+// TestEvaluationJudgeMissingAfterDispatch guards against sending the same judgment request twice.
 func TestEvaluationJudgeMissingAfterDispatch(t *testing.T) {
 	agent, service := judgeTestService(t, []string{validJudgment})
 	job := judgeJob()

@@ -9,6 +9,7 @@ import (
 	"context"
 	"time"
 
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -355,29 +356,36 @@ func (q *Queries) GatewayActivateCredential(ctx context.Context, arg GatewayActi
 	return result.RowsAffected(), nil
 }
 
-const gatewayActivateWorkflowRevision = `-- name: GatewayActivateWorkflowRevision :exec
-UPDATE workflow_publications
-SET active_id = $1::uuid, active_etag = $2, active_at = now()
-WHERE tenant_namespace = $3 AND agent_name = $4 AND workflow_name = $5
+const gatewayActivateWorkflowRevision = `-- name: GatewayActivateWorkflowRevision :one
+UPDATE workflow_publications p
+SET active_id = r.operation_id, active_etag = $1, active_at = now(),
+    title = r.definition->>'title', summary = r.definition->>'summary',
+    input_schema = jsonb_build_object('inputs', r.definition->'inputs', 'arbitrary_json', r.definition->'arbitrary_json')
+FROM workflow_revisions r
+WHERE p.tenant_namespace = $2 AND p.agent_name = $3 AND p.workflow_name = $4
+  AND p.latest_id = $5 AND r.operation_id = p.latest_id
+RETURNING p.workflow_name
 `
 
 type GatewayActivateWorkflowRevisionParams struct {
-	OperationID     uuid.UUID `json:"operation_id"`
 	ActiveEtag      string    `json:"active_etag"`
 	TenantNamespace string    `json:"tenant_namespace"`
 	AgentName       string    `json:"agent_name"`
 	WorkflowName    string    `json:"workflow_name"`
+	OperationID     uuid.UUID `json:"operation_id"`
 }
 
-func (q *Queries) GatewayActivateWorkflowRevision(ctx context.Context, arg GatewayActivateWorkflowRevisionParams) error {
-	_, err := q.db.Exec(ctx, gatewayActivateWorkflowRevision,
-		arg.OperationID,
+func (q *Queries) GatewayActivateWorkflowRevision(ctx context.Context, arg GatewayActivateWorkflowRevisionParams) (string, error) {
+	row := q.db.QueryRow(ctx, gatewayActivateWorkflowRevision,
 		arg.ActiveEtag,
 		arg.TenantNamespace,
 		arg.AgentName,
 		arg.WorkflowName,
+		arg.OperationID,
 	)
-	return err
+	var workflow_name string
+	err := row.Scan(&workflow_name)
+	return workflow_name, err
 }
 
 const gatewayAddAgentShareGrant = `-- name: GatewayAddAgentShareGrant :execrows
@@ -10864,13 +10872,15 @@ func (q *Queries) GatewayListWebhookRuns(ctx context.Context, arg GatewayListWeb
 const gatewayListWorkflowPublications = `-- name: GatewayListWorkflowPublications :many
 SELECT p.agent_name, p.workflow_name, p.active_id, p.active_etag, p.active_at,
   c.operation_id, c.action, c.outcome, c.actor_id, c.confirmed_at,
-  coalesce(r.definition->>'title', '')::text AS title,
-  coalesce(r.definition->>'summary', '')::text AS summary
+  p.lock_state, p.created_at,
+  coalesce(p.title, r.definition->>'title', '')::text AS title,
+  coalesce(p.summary, r.definition->>'summary', '')::text AS summary
 FROM workflow_publications p
 JOIN configuration_changes c ON c.operation_id = p.latest_id
-LEFT JOIN workflow_revisions r ON r.operation_id = p.latest_id
+LEFT JOIN workflow_revisions r ON r.operation_id = p.latest_id AND p.active_id IS NULL
 WHERE p.tenant_namespace = $1 AND p.agent_name = ANY($2::text[])
   AND ($3::text = '' OR p.workflow_name = $3)
+ORDER BY coalesce(p.active_at, c.confirmed_at) DESC, p.agent_name, p.workflow_name
 `
 
 type GatewayListWorkflowPublicationsParams struct {
@@ -10880,18 +10890,20 @@ type GatewayListWorkflowPublicationsParams struct {
 }
 
 type GatewayListWorkflowPublicationsRow struct {
-	AgentName    string             `json:"agent_name"`
-	WorkflowName string             `json:"workflow_name"`
-	ActiveID     pgtype.UUID        `json:"active_id"`
-	ActiveEtag   string             `json:"active_etag"`
-	ActiveAt     pgtype.Timestamptz `json:"active_at"`
-	OperationID  uuid.UUID          `json:"operation_id"`
-	Action       string             `json:"action"`
-	Outcome      string             `json:"outcome"`
-	ActorID      string             `json:"actor_id"`
-	ConfirmedAt  time.Time          `json:"confirmed_at"`
-	Title        string             `json:"title"`
-	Summary      string             `json:"summary"`
+	AgentName    string                  `json:"agent_name"`
+	WorkflowName string                  `json:"workflow_name"`
+	ActiveID     pgtype.UUID             `json:"active_id"`
+	ActiveEtag   string                  `json:"active_etag"`
+	ActiveAt     pgtype.Timestamptz      `json:"active_at"`
+	OperationID  uuid.UUID               `json:"operation_id"`
+	Action       string                  `json:"action"`
+	Outcome      string                  `json:"outcome"`
+	ActorID      string                  `json:"actor_id"`
+	ConfirmedAt  time.Time               `json:"confirmed_at"`
+	LockState    gatewayapi.WorkflowLock `json:"lock_state"`
+	CreatedAt    time.Time               `json:"created_at"`
+	Title        string                  `json:"title"`
+	Summary      string                  `json:"summary"`
 }
 
 func (q *Queries) GatewayListWorkflowPublications(ctx context.Context, arg GatewayListWorkflowPublicationsParams) ([]GatewayListWorkflowPublicationsRow, error) {
@@ -10914,6 +10926,8 @@ func (q *Queries) GatewayListWorkflowPublications(ctx context.Context, arg Gatew
 			&i.Outcome,
 			&i.ActorID,
 			&i.ConfirmedAt,
+			&i.LockState,
+			&i.CreatedAt,
 			&i.Title,
 			&i.Summary,
 		); err != nil {
@@ -16774,33 +16788,6 @@ func (q *Queries) GatewayWorkflowFileBlocked(ctx context.Context, arg GatewayWor
 		arg.WorkspaceID,
 		arg.AgentName,
 		arg.RunName,
-	)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
-const gatewayWorkflowPublicationPending = `-- name: GatewayWorkflowPublicationPending :one
-SELECT EXISTS (
-  SELECT 1 FROM configuration_changes
-  WHERE organization_id = $1 AND installation_id = $2 AND workspace_id = $3
-    AND kind = 'WorkflowDefinition' AND name = $4 AND outcome = 'pending'
-)
-`
-
-type GatewayWorkflowPublicationPendingParams struct {
-	OrganizationID string `json:"organization_id"`
-	InstallationID string `json:"installation_id"`
-	WorkspaceID    string `json:"workspace_id"`
-	Name           string `json:"name"`
-}
-
-func (q *Queries) GatewayWorkflowPublicationPending(ctx context.Context, arg GatewayWorkflowPublicationPendingParams) (bool, error) {
-	row := q.db.QueryRow(ctx, gatewayWorkflowPublicationPending,
-		arg.OrganizationID,
-		arg.InstallationID,
-		arg.WorkspaceID,
-		arg.Name,
 	)
 	var exists bool
 	err := row.Scan(&exists)

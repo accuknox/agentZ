@@ -104,6 +104,7 @@ func TestSinkRetainsFailedBatch(t *testing.T) {
 type recoveryStore struct {
 	seen        map[string]int
 	attempts    int
+	maxRows     int
 	transient   bool
 	interrupted bool
 	code        string
@@ -111,6 +112,9 @@ type recoveryStore struct {
 
 func (s *recoveryStore) insertBatch(_ context.Context, b *batch) error {
 	s.attempts++
+	if s.maxRows > 0 && b.count() > s.maxRows {
+		return fmt.Errorf("write batch: %w", context.DeadlineExceeded)
+	}
 	if s.code != "" && s.attempts == 1 {
 		return &pgconn.PgError{Code: s.code}
 	}
@@ -143,6 +147,25 @@ func (s *recoveryStore) insertBatch(_ context.Context, b *batch) error {
 		s.seen[ev.ClientID]++
 	}
 	return nil
+}
+
+func TestWriterSplitsAfterRepeatedTimeouts(t *testing.T) {
+	store := &recoveryStore{seen: make(map[string]int), maxRows: 2}
+	w := writer{store: store, stats: &stats{}}
+	want := map[string]int{"a": 1, "b": 1, "c": 1, "d": 1, "e": 1}
+	for id := range want {
+		w.b.add(event{app: &observerdb.InsertAppOperationParams{ClientID: id}})
+	}
+	w.flush(t.Context())
+	if !w.timedOut || w.b.count() != len(want) {
+		t.Fatal("first timeout should retain the whole batch for retry")
+	}
+	for range 4 {
+		w.flush(t.Context())
+	}
+	if w.count() != 0 || w.stats.discarded != 0 || !maps.Equal(store.seen, want) {
+		t.Fatalf("pending=%d discarded=%d committed=%v", w.count(), w.stats.discarded, store.seen)
+	}
 }
 
 type recoveryCase struct {

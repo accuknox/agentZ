@@ -652,7 +652,9 @@ WITH affected AS MATERIALIZED (
   FROM jsonb_array_elements(sqlc.arg(invocations)::jsonb) AS key
 ), calls AS MATERIALIZED (
   SELECT tool.id, tool.organization_id, tool.workspace_id, tool.client_id, tool.user_id, tool.grant_id,
-    tool.session_id, tool.tool_call_id, tool.source_operation_id, source.start_time AS emitted_source_time
+    tool.session_id, tool.tool_call_id, tool.source_operation_id, source.start_time AS emitted_source_time,
+    COUNT(*) OVER (PARTITION BY tool.organization_id, tool.workspace_id, tool.client_id,
+      tool.user_id, tool.grant_id, tool.session_id, tool.tool_call_id) AS occurrences
   FROM affected key JOIN observer_app_operations tool
     ON tool.organization_id = key.organization_id AND tool.workspace_id = key.workspace_id
     AND tool.client_id = key.client_id AND tool.user_id = key.user_id AND tool.tool_call_id = key.call_id
@@ -670,13 +672,13 @@ WITH affected AS MATERIALIZED (
       AND result.source_start_time > tool.emitted_source_time
       -- Reused IDs are ambiguous once more than one emitted occurrence could
       -- own this result. Request turn metadata does not identify historical results.
-      AND (SELECT COUNT(*) FROM calls other
+      AND (tool.occurrences = 1 OR (SELECT COUNT(*) FROM calls other
         WHERE other.organization_id = tool.organization_id AND other.workspace_id = tool.workspace_id
           AND other.client_id = tool.client_id AND other.user_id = tool.user_id
           AND other.grant_id = tool.grant_id
           AND other.session_id = tool.session_id AND other.tool_call_id = tool.tool_call_id
           AND other.source_operation_id <> result.source_operation_id
-          AND other.emitted_source_time < result.source_start_time) = 1
+          AND other.emitted_source_time < result.source_start_time) = 1)
     ORDER BY result.source_start_time, request.trace_id, request.span_id, result.protocol, result.source_ordinal LIMIT 1
   ) AS result_id FROM calls tool
 )

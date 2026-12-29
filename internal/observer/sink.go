@@ -40,10 +40,11 @@ func (s *stats) values() stats {
 
 // writer stores a batch, setting aside the records that PostgreSQL refuses.
 type writer struct {
-	store   store
-	stats   *stats
-	b       batch
-	pending []batch
+	store    store
+	stats    *stats
+	b        batch
+	pending  []batch
+	timedOut bool
 }
 
 func (w *writer) count() int {
@@ -78,6 +79,8 @@ func (w *writer) flush(ctx context.Context) {
 		}
 		before := w.b.count()
 		err := w.store.insertBatch(ctx, &w.b)
+		previousTimeout := w.timedOut
+		w.timedOut = w.b.count() > 0 && errors.Is(err, context.DeadlineExceeded)
 		if filtered := before - w.b.count(); filtered > 0 {
 			atomic.AddUint64(&w.stats.filtered, uint64(filtered))
 		}
@@ -93,6 +96,12 @@ func (w *writer) flush(ctx context.Context) {
 			continue
 		}
 		atomic.AddUint64(&w.stats.failed, 1)
+		if w.timedOut && previousTimeout && w.b.count() > 1 {
+			slog.WarnContext(ctx, "split observer batch after repeated timeouts", "rows", w.b.count())
+			w.split()
+			w.timedOut = false
+			return
+		}
 		var pg *pgconn.PgError
 		permanent := false
 		if errors.As(err, &pg) {
@@ -126,9 +135,7 @@ func (w *writer) flush(ctx context.Context) {
 		default:
 			// COPY has no row index. Subdivision also prevents dense
 			// failures from repeatedly serializing an almost-full batch.
-			var tail batch
-			w.b, tail = w.b.split(w.b.count() / 2)
-			w.pending = append(w.pending, tail)
+			w.split()
 			continue
 		}
 		// A payload PostgreSQL cannot store, such as JSON with NUL, must not
@@ -234,6 +241,12 @@ func (w *writer) flush(ctx context.Context) {
 	}
 }
 
+func (w *writer) split() {
+	var tail batch
+	w.b, tail = w.b.split(w.b.count() / 2)
+	w.pending = append(w.pending, tail)
+}
+
 type sink struct {
 	store  store
 	stats  *stats
@@ -275,7 +288,7 @@ func (s *sink) run(ctx context.Context) {
 		}
 		// Backpressure bounds a retained failed batch until the next attempt.
 		events := s.events
-		if closed || len(w.pending) > 0 || w.b.count() >= s.cfg.BatchSize {
+		if closed || w.timedOut || len(w.pending) > 0 || w.b.count() >= s.cfg.BatchSize {
 			events = nil
 		}
 		select {

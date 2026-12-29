@@ -1,6 +1,7 @@
 "use client"
 
 import { useRouter } from "@bprogress/next/app"
+import { Cloud, Server } from "lucide-react"
 import { usePathname } from "next/navigation"
 import {
   Select,
@@ -48,18 +49,24 @@ export function ClusterSelect({
       <SelectTrigger
         aria-describedby={describedBy}
         aria-label={id ? undefined : "Cluster"}
-        className={cn("min-w-40", className)}
+        className={cn("max-w-full min-w-40", className)}
         id={id}
       >
         <SelectValue />
       </SelectTrigger>
-      <SelectContent>
+      <SelectContent className="max-w-[calc(100vw-2rem)]">
         <SelectGroup>
-          <SelectItem value={hostedTarget}>Hosted</SelectItem>
+          <SelectItem value={hostedTarget}>
+            <Cloud aria-hidden="true" />
+            Hosted
+          </SelectItem>
           {clusters.map(({ id, name, readOnly, message = "read-only" }) => (
             <SelectItem key={id} value={id} disabled={readOnly}>
-              {name}
-              {readOnly ? <span className="text-xs"> · {message}</span> : null}
+              <Server aria-hidden="true" />
+              <span className="min-w-0 wrap-anywhere">
+                {name}
+                {readOnly ? <span className="block max-w-md text-xs">{message}</span> : null}
+              </span>
             </SelectItem>
           ))}
         </SelectGroup>

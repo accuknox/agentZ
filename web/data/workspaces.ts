@@ -23,7 +23,8 @@ import {
   type InheritedResourceType,
   type Workspace,
 } from "@/lib/gateway/client"
-import { listClusters } from "@/data/clusters"
+import { listWorkspaceRemovals } from "@/data/retirement"
+import { canRegisterCluster, listClusters } from "@/data/clusters"
 import { workspacePlacements } from "@/lib/resource-target"
 import { serverCall } from "@/data/gateway"
 import { allPages } from "@/lib/gateway/call"
@@ -79,12 +80,15 @@ export async function getWorkspacePage(orgSlug: string, pageToken?: string) {
   if (scope.kind !== "ready") return { scope }
 
   await activateOrganization(scope.organization.id)
-  const result = await listWorkspaces({
-    ...serverCall(),
-    query: { limit: 50, page_token: pageToken },
-  })
+  const [result, removals] = await Promise.all([
+    listWorkspaces({
+      ...serverCall(),
+      query: { limit: 50, page_token: pageToken },
+    }),
+    scope.organization.superadmin ? listWorkspaceRemovals(scope.organization.id) : [],
+  ])
   if (result.error) return { scope, error: result.error }
-  return { directory: result.data, scope }
+  return { directory: result.data, removals, scope }
 }
 
 /** resolveWorkspace resolves one Workspace slug without listing the directory. */
@@ -153,14 +157,20 @@ export async function resolveWorkspaceDestination(
   return root as Route
 }
 
+export const getWorkspacePlacements = cache(async (orgSlug: string) => {
+  if (!(await canRegisterCluster(orgSlug))) return []
+  const page = await listClusters(orgSlug)
+  return page?.clusters ? workspacePlacements(page.clusters) : []
+})
+
 export async function getWorkspaceCreation(orgSlug: string) {
   const scope = await resolveOrganizationSlug(orgSlug)
   if (scope.kind !== "ready" || !scope.organization.superadmin) {
     return { scope }
   }
 
-  await activateOrganization(scope.organization.id)
-  const call = serverCall()
+  const organizationId = scope.organization.id
+  const call = serverCall(undefined, organizationId)
   const [
     members,
     skills,
@@ -169,10 +179,10 @@ export async function getWorkspaceCreation(orgSlug: string) {
     providers,
     guardrailConnections,
     guardrailPolicies,
-    targets,
+    placements,
   ] = await Promise.all([
     listWorkspaceMemberCandidates(call),
-    listImmutableSkillsCachedQuery(),
+    listImmutableSkillsCachedQuery(undefined, organizationId),
     allPages(
       (query) => listSandboxes({ ...call, query }),
       (page) => page.sandboxes.map(({ name }) => name)
@@ -181,10 +191,10 @@ export async function getWorkspaceCreation(orgSlug: string) {
       (query) => listMcpConnections({ ...call, query }),
       (page) => page.mcp_connections
     ),
-    listInferenceProvidersCachedQuery(),
-    listGuardrailConnectionsQuery({ organizationId: scope.organization.id }),
-    listGuardrailPoliciesQuery({ organizationId: scope.organization.id }),
-    listClusters(orgSlug),
+    listInferenceProvidersCachedQuery(undefined, organizationId),
+    listGuardrailConnectionsQuery({ organizationId }),
+    listGuardrailPoliciesQuery({ organizationId }),
+    getWorkspacePlacements(orgSlug),
   ])
   if (guardrailConnections.error) return { scope, error: guardrailConnections.error }
   if (guardrailPolicies.error) return { scope, error: guardrailPolicies.error }
@@ -195,7 +205,7 @@ export async function getWorkspaceCreation(orgSlug: string) {
   if (providers.error) return { scope, error: providers.error }
 
   return {
-    placements: targets?.canRegister ? workspacePlacements(targets.clusters) : [],
+    placements,
     candidates: members.data.members,
     resources: {
       guardrail_connections: guardrailConnections.data.items.map(

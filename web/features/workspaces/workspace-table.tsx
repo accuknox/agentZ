@@ -22,7 +22,7 @@ import { WorkspaceTableActions } from "./workspace-table-actions"
 
 // Narrow tables fold the administrator count under the name. Status and actions stay visible.
 const layout = {
-  name: { minWidth: 160, contentMaxWidth: 320 },
+  name: { minWidth: 160, contentMaxWidth: 320, lines: 2 },
   state: { minWidth: 144, width: 144 },
   workspace_admin_count: {
     minWidth: 144,

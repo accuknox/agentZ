@@ -120,6 +120,14 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
     {}
   )
 
+  function changePlacement(target: string) {
+    const next = target === hostedTarget ? undefined : target
+    if (next === installationId) return
+    form.setValue("installation_id", next)
+    for (const { key } of inheritanceCategories)
+      form.setValue(`selected_organization_resources.${key}`, [])
+  }
+
   const placement = placements.find((target) => target.id === installationId)
   const inheritance = useQuery(
     queryOptions({
@@ -209,7 +217,7 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
                   name={field.name}
                   value={field.value}
                   onValueChange={(value) => {
-                    if (value === "coding") form.setValue("installation_id", undefined)
+                    if (value === "coding") changePlacement(hostedTarget)
                     field.onChange(value)
                   }}
                   disabled={pending}
@@ -252,11 +260,7 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
                 disabled={pending}
                 id="workspace-placement"
                 value={installationId}
-                onValueChange={(value) => {
-                  form.setValue("installation_id", value === hostedTarget ? undefined : value)
-                  for (const { key } of inheritanceCategories)
-                    form.setValue(`selected_organization_resources.${key}`, [])
-                }}
+                onValueChange={changePlacement}
               />
               <FieldDescription id="placement-help">Placement is permanent.</FieldDescription>
               {placement?.message && (

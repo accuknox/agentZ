@@ -103,7 +103,7 @@ async function DashboardContent({
   const to = search.to ?? now.endOf("day").toISOString()
   const workspacePath = `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`
   return (
-    <Suspense fallback={<DashboardSkeleton dashboard={loaded.dashboard} />}>
+    <>
       <RememberRoute />
       {scope.workspace.installation_id && (
         <p className="border-b px-6 py-2 text-sm text-muted-foreground">
@@ -111,15 +111,17 @@ async function DashboardContent({
           dashboards or publish new data.
         </p>
       )}
-      <DashboardData
-        dashboard={loaded.dashboard}
-        dashboards={listed.dashboards}
-        from={from}
-        to={to}
-        workspaceId={scope.workspace.id}
-        workspacePath={workspacePath}
-      />
-    </Suspense>
+      <Suspense fallback={<DashboardSkeleton dashboard={loaded.dashboard} />}>
+        <DashboardData
+          dashboard={loaded.dashboard}
+          dashboards={listed.dashboards}
+          from={from}
+          to={to}
+          workspaceId={scope.workspace.id}
+          workspacePath={workspacePath}
+        />
+      </Suspense>
+    </>
   )
 }
 

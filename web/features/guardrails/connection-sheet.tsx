@@ -4,7 +4,7 @@ import { customAlphabet } from "nanoid"
 import { useEffect, useEffectEvent, useId, useState, useTransition } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { useRouter } from "next/navigation"
-import { ChevronsUpDown, CircleAlert, Save } from "lucide-react"
+import { ChevronsUpDown, CircleAlert, MapPin, Save } from "lucide-react"
 import { toast } from "sonner"
 import { GuardrailProviderIcon, guardrailProviderLabels } from "./provider-shared"
 import {
@@ -452,7 +452,8 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                         type="button"
                         variant="outline"
                       >
-                        <span className="truncate">
+                        <MapPin aria-hidden data-icon="inline-start" />
+                        <span className="flex-1 truncate text-left">
                           {awsRegions.find(([value]) => value === region)?.[1] ?? region}
                           <span className="ml-2 text-muted-foreground">{region}</span>
                         </span>
@@ -475,6 +476,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                                 }}
                                 value={`${label} ${value}`}
                               >
+                                <MapPin aria-hidden />
                                 <span className="min-w-0 flex-1">
                                   <span className="block">{label}</span>
                                   <span className="text-xs text-muted-foreground">{value}</span>
@@ -680,7 +682,12 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                   Could not check progress. {progressError.message}
                 </p>
               ) : null}
-              <LoadingButton disabled={busy} pending={pending} pendingLabel="Saving..." type="submit">
+              <LoadingButton
+                disabled={busy}
+                pending={pending}
+                pendingLabel="Saving..."
+                type="submit"
+              >
                 <Save data-icon="inline-start" />
                 {connection ? "Save changes" : "Add provider"}
               </LoadingButton>

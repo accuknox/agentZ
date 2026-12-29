@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test"
+import { renderToStaticMarkup } from "react-dom/server"
 import { prerender } from "react-dom/static"
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -13,6 +14,7 @@ mock.module("next/navigation", () => ({
 mock.module("@/components/confirm-delete-dialog", () => ({ ConfirmDeleteDialog: () => null }))
 mock.module("@/data/clusters", () => ({
   canRegisterCluster: async () => true,
+  listClusters: mock(),
   getCluster,
   getClusterAddresses: async () => [],
 }))
@@ -23,12 +25,49 @@ mock.module("@/features/clusters/actions", () => ({
   deleteClusterAction: action,
   disconnectClusterAction: action,
   inviteClusterAction: action,
+  reserveClusterAction: action,
   replaceClusterEncryptionKeyAction: action,
   setClusterPlacementAction: action,
 }))
+const { default: Clusters } =
+  await import("@/app/(scoped)/orgs/[orgSlug]/(organization)/clusters/page")
+const { default: Register } =
+  await import("@/app/(scoped)/orgs/[orgSlug]/(organization)/clusters/new/page")
 const { default: ClusterPage } =
   await import("@/app/(scoped)/orgs/[orgSlug]/(organization)/clusters/[clusterId]/page")
 const { LimitsNotice } = await import("@/features/workspaces/workspace-health")
+
+function shell(Page) {
+  return renderToStaticMarkup(
+    <TooltipProvider>
+      <SidebarProvider>
+        <Page params={new Promise(() => {})} />
+      </SidebarProvider>
+    </TooltipProvider>
+  )
+}
+
+test("the cluster list opens with the summary and table before its organization resolves", () => {
+  const html = shell(Clusters)
+  expect(html).toContain("Reporting clusters")
+  expect(html).toContain("Agent slots")
+  expect(html).not.toContain("No clusters")
+})
+
+test("registration shows the setup steps without enabling the form before authorization", () => {
+  const html = shell(Register)
+  expect(html).toContain("Cluster setup")
+  expect(html).toContain("Prepare")
+  expect(html).toContain("Loading cluster form")
+  expect(html).not.toContain("<form")
+})
+
+test("cluster details reserve the capacity table without reporting measurements", () => {
+  const html = shell(ClusterPage)
+  expect(html).toContain("Loading cluster")
+  expect(html).toContain("Workflow step capacity")
+  expect(html).not.toContain("aria-valuetext")
+})
 
 const at = "2026-12-23T10:00:00Z"
 const usage = { limit: 5, used: 5 }

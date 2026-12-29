@@ -50,7 +50,8 @@ mock.module("@/components/page-selection", () => ({
 }))
 mock.module("@/components/theme-sync", () => ({ ThemeSync: () => null }))
 mock.module("@/data/agent.queries", () => ({ listAllAgentsCachedQuery() {} }))
-mock.module("@/data/clusters", () => ({ hasClusters: async () => true }))
+const hasClusters = mock(async () => true)
+mock.module("@/data/clusters", () => ({ hasClusters }))
 mock.module("@/data/gateway", () => ({ serverCall() {} }))
 mock.module("@/data/organizations", () => ({
   ensureActiveTenant: async () => tenantResult,
@@ -88,6 +89,7 @@ const { default: OrganizationLayout } =
 beforeEach(() => {
   removal = pending
   tenantResult = { data: { ...tenant, ready: true } }
+  hasClusters.mockClear()
   directoryReads = 0
 })
 
@@ -153,4 +155,19 @@ test("other organizations keep every page", async () => {
   for (const text of ["Page content", "Create workspace", "Tour"]) expect(html).toContain(text)
   expect(links(html)).toContain("/orgs/acme/general")
   expect(directoryReads).toBeGreaterThan(0)
+})
+
+test("enabled registration needs no cluster lookup to show the sidebar link", async () => {
+  removal = undefined
+  const html = await render("clusters")
+  expect(links(html)).toContain("/orgs/acme/clusters")
+  expect(hasClusters).not.toHaveBeenCalled()
+})
+
+test("existing clusters stay accessible when registration is off", async () => {
+  removal = undefined
+  tenantResult.data.byoc_enabled = false
+  const html = await render("clusters")
+  expect(links(html)).toContain("/orgs/acme/clusters")
+  expect(hasClusters).toHaveBeenCalledWith(organization.id)
 })

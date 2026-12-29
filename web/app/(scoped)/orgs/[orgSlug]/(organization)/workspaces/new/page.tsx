@@ -3,7 +3,7 @@ import { RequestError } from "@/components/request-error"
 import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
-import { getWorkspaceCreation } from "@/data/workspaces"
+import { getWorkspaceCreation, getWorkspacePlacements } from "@/data/workspaces"
 import { WorkspaceForm } from "@/features/workspaces/workspace-form"
 
 export const metadata = { title: "New workspace" }
@@ -20,9 +20,12 @@ export default function NewWorkspacePage(props: PageProps<"/orgs/[orgSlug]/works
             className="flex max-w-2xl flex-col gap-6 px-4 pb-6 md:px-6"
           >
             <div className="flex flex-col gap-5">
-              {["w-28", "w-12", "w-36"].map((width) => (
-                <WorkspaceFieldSkeleton key={width} width={width} />
-              ))}
+              <WorkspaceFieldSkeleton width="w-28" />
+              <Suspense fallback={null}>
+                <PlacementSkeleton params={props.params} />
+              </Suspense>
+              <WorkspaceFieldSkeleton width="w-12" />
+              <WorkspaceFieldSkeleton width="w-36" />
               <div className="grid gap-4 pt-2">
                 <div className="flex h-6 items-center">
                   <Skeleton className="h-4 w-60 max-w-full" />
@@ -34,7 +37,7 @@ export default function NewWorkspacePage(props: PageProps<"/orgs/[orgSlug]/works
             </div>
             <div className="flex flex-wrap justify-end gap-2">
               <Skeleton className="h-8 w-16" />
-              <Skeleton className="h-8 w-36" />
+              <Skeleton className="h-8 w-32" />
             </div>
           </div>
         }
@@ -70,10 +73,26 @@ async function NewWorkspaceContent({ params }: PageProps<"/orgs/[orgSlug]/worksp
   )
 }
 
+async function PlacementSkeleton({
+  params,
+}: Pick<PageProps<"/orgs/[orgSlug]/workspaces/new">, "params">) {
+  const { orgSlug } = await params
+  const placements = await getWorkspacePlacements(orgSlug)
+  if (!placements.length) return null
+  return (
+    <div className="flex flex-col gap-2">
+      <WorkspaceFieldSkeleton width="w-20" />
+      <div className="flex h-lh items-center text-sm leading-normal">
+        <Skeleton className="h-3.5 w-40" />
+      </div>
+    </div>
+  )
+}
+
 function WorkspaceFieldSkeleton({ width }: { width: string }) {
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex h-5 items-center">
+      <div className="flex h-lh items-center text-sm leading-snug">
         <Skeleton className={`h-3.5 ${width}`} />
       </div>
       <Skeleton className="h-8 w-full" />

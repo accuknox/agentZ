@@ -146,7 +146,7 @@ async function resourceDetails(
     )
   }
   if (resourceType === "inference_provider") {
-    const providers = await listInferenceProvidersCachedQuery()
+    const providers = await listInferenceProvidersCachedQuery(undefined, organizationId)
     if (providers.error)
       return {
         error: <RequestError title="Could not load model providers" error={providers.error} />,
@@ -166,7 +166,11 @@ async function resourceDetails(
   if (resourceType === "mcp_connection") {
     let pageToken: string | undefined
     do {
-      const page = await listMcpConnectionsCachedQuery({ limit: 200, page_token: pageToken })
+      const page = await listMcpConnectionsCachedQuery(
+        { limit: 200, page_token: pageToken },
+        undefined,
+        organizationId
+      )
       if (page.error)
         return { error: <RequestError title="Could not load MCP connections" error={page.error} /> }
       for (const connection of page.mcpConnections) {

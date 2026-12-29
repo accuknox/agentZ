@@ -29,7 +29,7 @@ export async function hasClusters(organizationId: string) {
   return rows.length > 0
 }
 
-export async function canRegisterCluster(orgSlug: string) {
+export const canRegisterCluster = cache(async (orgSlug: string) => {
   const actor = await organizationActor(orgSlug)
   if (!actor) return
   const [tenant, removal] = await Promise.all([
@@ -37,7 +37,7 @@ export async function canRegisterCluster(orgSlug: string) {
     getOrganizationRemoval(actor.organizationId),
   ])
   return tenant?.data?.byoc_enabled === true && !removal
-}
+})
 
 export async function getClusterAddresses(orgSlug: string) {
   const actor = await organizationActor(orgSlug)
@@ -46,20 +46,16 @@ export async function getClusterAddresses(orgSlug: string) {
   return tenant?.data?.cluster_addresses ?? []
 }
 
-export async function listClusters(orgSlug: string) {
+export const listClusters = cache(async (orgSlug: string) => {
   const actor = await organizationActor(orgSlug)
   if (!actor) return
-  const [canRegister, clusters] = await Promise.all([
-    canRegisterCluster(orgSlug),
-    listGatewayClusters(serverCall(undefined, actor.organizationId)),
-  ])
+  const clusters = await listGatewayClusters(serverCall(undefined, actor.organizationId))
   if (clusters.error) return { error: clusters.error }
   return {
     organizationId: actor.organizationId,
-    canRegister: canRegister === true,
     clusters: clusters.data.clusters,
   }
-}
+})
 
 export const getCluster = cache(async (orgSlug: string, clusterId: string) => {
   const actor = await organizationActor(orgSlug)

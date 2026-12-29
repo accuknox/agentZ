@@ -23,22 +23,22 @@ export default function ManageWorkspacePage(props: Props) {
             <div className="flex h-7 items-center px-4 md:px-6">
               <Skeleton className="h-5 w-40" />
             </div>
+            <div className="flex h-5 items-center px-4 md:px-6">
+              <Skeleton className="h-3.5 w-48" />
+            </div>
             <div className="flex max-w-3xl flex-col gap-5 px-4 md:px-6">
               <div className="flex flex-col gap-2">
-                <div className="flex h-5 items-center">
+                <div className="flex h-lh items-center text-sm leading-snug">
                   <Skeleton className="h-3.5 w-10" />
                 </div>
                 <Skeleton className="h-8 w-full" />
               </div>
               <div className="flex justify-end">
-                <Skeleton className="h-8 w-40" />
+                <Skeleton className="h-8 w-38.5" />
               </div>
             </div>
           </div>
-          <div className="flex max-w-3xl items-center justify-between gap-3 px-4 pb-6 md:px-6">
-            <Skeleton className="h-5 w-40" />
-            <Skeleton className="h-8 w-42" />
-          </div>
+          <WorkspaceDeleteSkeleton />
         </div>
       }
     >
@@ -70,9 +70,18 @@ async function ManageWorkspace({ params }: Props) {
           workspaceId={scope.workspace.id}
         />
       </section>
-      <Suspense fallback={null}>
+      <Suspense fallback={<WorkspaceDeleteSkeleton />}>
         <WorkspaceDelete orgSlug={orgSlug} workspaceId={scope.workspace.id} />
       </Suspense>
+    </div>
+  )
+}
+
+function WorkspaceDeleteSkeleton() {
+  return (
+    <div className="flex max-w-3xl items-center justify-between gap-3 px-4 pb-6 md:px-6">
+      <Skeleton className="h-5 w-40" />
+      <Skeleton className="h-8 w-37" />
     </div>
   )
 }

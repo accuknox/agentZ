@@ -1,11 +1,11 @@
-import { cache, Suspense } from "react"
+import { Suspense } from "react"
 import Link from "next/link"
 import { Plus } from "lucide-react"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { RequestError } from "@/components/request-error"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { listClusters } from "@/data/clusters"
+import { canRegisterCluster, listClusters } from "@/data/clusters"
 import { RememberRoute } from "@/data/route-memory"
 import { LiveClusterTable } from "@/features/clusters/cluster-stream"
 import { ClusterTable } from "@/features/clusters/cluster-table"
@@ -20,7 +20,7 @@ export default function ClustersPage(props: Props) {
       <AdministrationPageHeader
         title="Clusters"
         actions={
-          <Suspense fallback={<Skeleton className="h-8 w-36" />}>
+          <Suspense fallback={<Skeleton className="h-8 w-34" />}>
             <RegisterAction {...props} />
           </Suspense>
         }
@@ -32,14 +32,13 @@ export default function ClustersPage(props: Props) {
   )
 }
 
-const loadPage = cache(listClusters)
-
 async function RegisterAction({ params }: Props) {
   const { orgSlug } = await params
-  const page = await loadPage(orgSlug)
-  if (!page || page.error) return null
-  if (!page.canRegister) {
-    return page.clusters.length ? (
+  const canRegister = await canRegisterCluster(orgSlug)
+  if (canRegister === undefined) return null
+  if (!canRegister) {
+    const page = await listClusters(orgSlug)
+    return page?.clusters?.length ? (
       <span className="text-sm text-muted-foreground">Registration is off</span>
     ) : null
   }
@@ -55,7 +54,10 @@ async function RegisterAction({ params }: Props) {
 
 async function Clusters({ params }: Props) {
   const { orgSlug } = await params
-  const page = await loadPage(orgSlug)
+  const [page, canRegister] = await Promise.all([
+    listClusters(orgSlug),
+    canRegisterCluster(orgSlug),
+  ])
   if (!page) return <AdministrationState kind="forbidden" />
   if (page.error) return <RequestError title="Could not load clusters" error={page.error} />
   return (
@@ -65,7 +67,7 @@ async function Clusters({ params }: Props) {
         key={page.organizationId}
         organizationId={page.organizationId}
         orgSlug={orgSlug}
-        canRegister={page.canRegister}
+        canRegister={canRegister === true}
         initial={page.clusters}
       />
     </>

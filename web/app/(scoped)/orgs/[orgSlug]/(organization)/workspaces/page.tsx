@@ -9,7 +9,6 @@ import { Plus } from "lucide-react"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { listWorkspaceRemovals } from "@/data/retirement"
 import { getWorkspacePage } from "@/data/workspaces"
 import { WorkspaceRemovals } from "@/features/workspaces/workspace-removals"
 import { WorkspaceTable } from "@/features/workspaces/workspace-table"
@@ -27,7 +26,7 @@ export default function WorkspacesPage(props: Props) {
       <AdministrationPageHeader
         title="Workspaces"
         actions={
-          <Suspense fallback={<Skeleton className="h-8 w-42" />}>
+          <Suspense fallback={<Skeleton className="h-8 w-37" />}>
             <CreateAction {...props} />
           </Suspense>
         }
@@ -75,9 +74,8 @@ async function Workspaces({ params, searchParams }: Props) {
     return <AdministrationState kind="forbidden" />
   }
 
-  const { directory } = result
-  const { slug, id, superadmin } = result.scope.organization
-  const removals = superadmin ? await listWorkspaceRemovals(id) : []
+  const { directory, removals } = result
+  const { slug } = result.scope.organization
 
   return (
     <>

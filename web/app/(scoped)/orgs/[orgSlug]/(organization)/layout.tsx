@@ -83,16 +83,15 @@ async function loadOrganization(orgSlug: string) {
   if (result.organizationSession.activeOrganizationId !== result.organization.id)
     await tenantRequest
   const removalRequest = getOrganizationRemoval(result.organization.id)
-  const [tenant, workspaceResult, registeredClusters, removal] = await Promise.all([
+  const [tenant, workspaceResult, removal] = await Promise.all([
     tenantRequest,
     // The directory redirects to setup when the Tenant is not ready, which a deletion can cause.
     removalRequest.then((removal) =>
       removal ? undefined : getWorkspaceDirectory(result.organization.slug)
     ),
-    result.organization.superadmin && hasClusters(result.organization.id),
     removalRequest,
   ])
-  return { ...result, registeredClusters, removal, tenant, workspaceResult }
+  return { ...result, removal, tenant, workspaceResult }
 }
 
 async function OrganizationSidebar({ params }: Pick<Props, "params">) {
@@ -118,7 +117,7 @@ async function OrganizationSidebar({ params }: Pick<Props, "params">) {
         }
       />
     )
-  const { registeredClusters, removal, tenant, workspaceResult } = result
+  const { removal, tenant, workspaceResult } = result
   if (!tenant || tenant.error || workspaceResult?.error)
     return <AppSidebar {...common} scope={{ kind: "account" }} />
   if (removal)
@@ -129,7 +128,10 @@ async function OrganizationSidebar({ params }: Pick<Props, "params">) {
         scope={{
           kind: "removing",
           organization: result.organization,
-          showClusters: tenant.data.ready && registeredClusters,
+          showClusters:
+            tenant.data.ready &&
+            result.organization.superadmin &&
+            (await hasClusters(result.organization.id)),
         }}
       />
     )
@@ -149,7 +151,9 @@ async function OrganizationSidebar({ params }: Pick<Props, "params">) {
         guardrailConnectionCapabilities: tenant.data.guardrail_connection_capabilities,
         guardrailEventCapabilities: tenant.data.guardrail_event_capabilities,
         organization: result.organization,
-        showClusters: tenant.data.byoc_enabled || registeredClusters,
+        showClusters:
+          tenant.data.byoc_enabled ||
+          (result.organization.superadmin && (await hasClusters(result.organization.id))),
         sandboxCapabilities: tenant.data.sandbox_capabilities,
         skillCapabilities: tenant.data.skill_capabilities,
         workspaces: workspaceResult.directory.workspaces,

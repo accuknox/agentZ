@@ -24,6 +24,7 @@ import {
 import { AdministrationState } from "@/components/administration"
 import { Progress } from "@/components/interior/progress-bar"
 import { clusterStatus, Status } from "@/components/status"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -148,14 +149,14 @@ const columns: ColumnDef<AdminTableFeatures, Cluster>[] = [
 ]
 const noClusters: Cluster[] = []
 
-function ClusterSummary({ clusters }: { clusters: Cluster[] }) {
+function ClusterSummary({ clusters }: { clusters?: Cluster[] }) {
   let reporting = 0
   let allocated = 0
   let awake = 0
   let free = 0
   let running = 0
   let queued = 0
-  for (const cluster of clusters) {
+  for (const cluster of clusters ?? noClusters) {
     const capacity = currentCapacity(cluster)
     if (!capacity) continue
     reporting++
@@ -165,7 +166,7 @@ function ClusterSummary({ clusters }: { clusters: Cluster[] }) {
     running += capacity.steps.running
     queued += capacity.steps.queued
   }
-  if (!reporting) return null
+  if (clusters && !reporting) return null
   return (
     <dl
       aria-label="Capacity of connected clusters with reports"
@@ -185,7 +186,7 @@ function ClusterSummary({ clusters }: { clusters: Cluster[] }) {
           <dt className="text-sm text-muted-foreground">{label}</dt>
           <dd className="flex items-center gap-2 text-2xl font-semibold tabular-nums">
             <Icon aria-hidden className={cn("size-4", color)} />
-            {value.toLocaleString("en")}
+            {clusters ? value.toLocaleString("en") : <Skeleton className="my-1 h-6 w-12" />}
           </dd>
         </div>
       ))}
@@ -216,7 +217,7 @@ export function ClusterTable({
 
   return (
     <div className="flex min-w-0 flex-col">
-      <ClusterSummary clusters={clusters} />
+      <ClusterSummary clusters={page?.clusters} />
       <AdminDataGrid
         ariaLabel="Clusters"
         emptyState={

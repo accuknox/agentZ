@@ -164,7 +164,7 @@ export async function deleteGuardrailConnectionAction(
   name: string,
   attempt: GuardrailAttempt
 ) {
-  const call = serverCall(scope.workspaceId, scope.organizationId, scope.installationId)
+  const call = serverCall(scope)
   const result = await deleteGuardrailConnection({
     ...call,
     headers: attemptHeaders(call.headers, attempt),
@@ -199,7 +199,7 @@ export async function deleteGuardrailPolicyAction(
   name: string,
   attempt: GuardrailAttempt
 ) {
-  const call = serverCall(scope.workspaceId, scope.organizationId, scope.installationId)
+  const call = serverCall(scope)
   const result = await deleteGuardrailPolicy({
     ...call,
     headers: attemptHeaders(call.headers, attempt),
@@ -287,7 +287,7 @@ export async function saveApplicationGuardrailsAction(
   const access = await getApplicationGuardrails(organizationId, clientId, installationId)
   if (!access) return { error: "This application does not have editable guardrails." }
   const validated = await getEffectiveGuardrails({
-    ...serverCall(undefined, organizationId, installationId),
+    ...serverCall({ organizationId, installationId }),
     body: { assignment: parsed.data },
   })
   if (validated.error) return { error: validated.error.message }

@@ -8257,6 +8257,9 @@ export type ListWorkspacesResponse2 = ListWorkspacesResponses[keyof ListWorkspac
 
 export type CreateWorkspaceData = {
   body: CreateWorkspaceRequest
+  headers?: {
+    "Idempotency-Key"?: string
+  }
   path?: never
   query?: never
   url: "/api/workspace"

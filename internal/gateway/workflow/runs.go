@@ -252,7 +252,7 @@ func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns, ag
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
 
-	run := inputworkflow.ScheduledRun(schedule, ScheduledRunName(schedule, cmp.Or(key, rand.Text())))
+	run := RequestedRun(schedule, key)
 	existing := &agentzv1alpha1.WorkflowRun{}
 	runKey := ctrlclient.ObjectKeyFromObject(run)
 	// Look first: admission can refuse a repeated run once its workflow changed.
@@ -327,10 +327,14 @@ func DirectRun(ns, agtName, wfName string, owner metav1.OwnerReference, inputs [
 	return run
 }
 
-// ScheduledRunName names a run someone started from a schedule with key.
-func ScheduledRunName(schedule *agentzv1alpha1.WorkflowSchedule, key string) string {
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%s", schedule.UID, key))
-	return runName(schedule.Name, base32.StdEncoding.EncodeToString(sum[:]))
+// RequestedRun builds a manual schedule run, scoped to this schedule incarnation.
+func RequestedRun(schedule *agentzv1alpha1.WorkflowSchedule, key string) *agentzv1alpha1.WorkflowRun {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%s", schedule.UID, cmp.Or(key, rand.Text())))
+	run := inputworkflow.ScheduledRun(schedule, runName(schedule.Name, base32.StdEncoding.EncodeToString(sum[:])))
+	if key != "" {
+		run.Annotations[agentzv1alpha1.WorkflowRunAnnotationKeyed] = "true"
+	}
+	return run
 }
 
 // KeyedRun returns the run an earlier start with the same key, inputs and

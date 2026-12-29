@@ -1564,8 +1564,14 @@ paths:
       description: >
         Creates the Workspace and starts provisioning it. Only an active
         Superadmin may create a Workspace or assign its initial Workspace
-        Admins.
+        Admins. Reuse the same key and request to recover a lost response.
       tags: [workspaces]
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        schema:
+          type: string
+          format: uuid
       requestBody:
         required: true
         content:

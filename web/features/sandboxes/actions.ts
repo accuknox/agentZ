@@ -36,7 +36,7 @@ export async function deleteSandboxFormAction(
     return { error: { code: "INVALID_FORM", message: "Invalid sandbox name" } }
   }
 
-  const call = serverCall(scope.workspaceId, scope.organizationId, scope.installationId)
+  const call = serverCall(scope)
   const result = await deleteSandbox({
     ...call,
     headers: {

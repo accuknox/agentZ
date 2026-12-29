@@ -1804,7 +1804,7 @@ export const listWorkspaces = <ThrowOnError extends boolean = false>(
 /**
  * Create a Workspace.
  *
- * Creates the Workspace and starts provisioning it. Only an active Superadmin may create a Workspace or assign its initial Workspace Admins.
+ * Creates the Workspace and starts provisioning it. Only an active Superadmin may create a Workspace or assign its initial Workspace Admins. Reuse the same key and request to recover a lost response.
  *
  */
 export const createWorkspace = <ThrowOnError extends boolean = false>(

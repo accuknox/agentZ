@@ -115,7 +115,7 @@ async function SandboxRows({
   table: ScopedTable
 }) {
   const result = await listSandboxes({
-    ...serverCall(table.scope.workspaceId, table.scope.organizationId, table.scope.installationId),
+    ...serverCall(table.scope),
     query: { ...query, allow_summary: true },
   })
   if (result.error) {

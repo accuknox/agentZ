@@ -123,6 +123,9 @@ const WorkflowRunAnnotationSkippedThrough = "agentz.accuknox.com/skipped-through
 // scheduled run was started under. An edit or a pause ends a streak of skips.
 const WorkflowRunAnnotationScheduleGeneration = "agentz.accuknox.com/schedule-generation"
 
+// WorkflowRunAnnotationKeyed identifies a run whose name doubles as a retry receipt.
+const WorkflowRunAnnotationKeyed = "agentz.accuknox.com/keyed-run"
+
 // WorkflowRunAnnotationScheduledFor is the occurrence, in RFC 3339, a scheduled
 // run or its skip record belongs to. Runs started by hand have none.
 const WorkflowRunAnnotationScheduledFor = "agentz.accuknox.com/scheduled-for"

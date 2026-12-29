@@ -1,6 +1,7 @@
 package workflowschedule
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	workflowstore "github.com/accuknox/agentz/internal/gateway/workflow"
 	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -374,5 +376,36 @@ func TestNewestObservationBecomesBaseline(t *testing.T) {
 	}
 	if next := workflow.ScheduledRun(schedule, "next"); next.Spec.Baseline != "newest #2" {
 		t.Fatalf("baseline = %q", next.Spec.Baseline)
+	}
+}
+
+func TestPruningKeepsBoundedRetryHistory(t *testing.T) {
+	r, schedule := newSchedule("0 0 * * *")
+	schedule.Spec.SuccessfulRunsHistoryLimit = new(int32(1))
+	ctx := t.Context()
+	save := func(run *agentzv1alpha1.WorkflowRun, at int) {
+		run.CreationTimestamp = metav1.NewTime(time.Unix(int64(at), 0))
+		run.Status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
+		if err := r.Create(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range keyedRunLimit + 1 {
+		save(workflowstore.RequestedRun(schedule, fmt.Sprint(i)), i)
+	}
+	save(workflow.TickRun(schedule, "old", time.Now()), 100)
+	save(workflow.TickRun(schedule, "new", time.Now()), 101)
+	if err := r.pruneRuns(ctx, schedule, nil); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := r.listOwnedRuns(ctx, schedule)
+	if err != nil || len(runs) != keyedRunLimit+1 {
+		t.Fatalf("kept %d runs: %v", len(runs), err)
+	}
+	oldest := workflowstore.RequestedRun(schedule, "0").Name
+	for _, run := range runs {
+		if run.Name == oldest || run.Name == "old" {
+			t.Errorf("kept expired run %s", run.Name)
+		}
 	}
 }

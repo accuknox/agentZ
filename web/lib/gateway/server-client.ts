@@ -2,7 +2,7 @@ import "server-only"
 
 import { headers } from "next/headers"
 import { redirect } from "next/navigation"
-import { scopeHeaders } from "@/lib/gateway/call"
+import { scopeHeaders, type GatewayScope } from "@/lib/gateway/call"
 import { createClient, type Client } from "@/lib/gateway/client/client"
 import { currentGatewayAuthToken, privateGatewayAuthToken } from "@/lib/gateway/auth"
 import { gatewayErrorInterceptor, GatewayUnauthorizedError } from "@/lib/gateway/errors"
@@ -47,10 +47,14 @@ export type TargetHeaders =
 export function serverCall(): ServerCall<undefined>
 export function serverCall<Scope extends string | undefined>(
   workspaceId: Scope,
-  organizationId?: string,
-  installationId?: string
+  organizationId?: string
 ): ServerCall<Scope>
-export function serverCall(workspaceId?: string, organizationId?: string, installationId?: string) {
+export function serverCall<Scope extends Partial<GatewayScope>>(
+  scope: Scope
+): ServerCall<Scope["workspaceId"]>
+export function serverCall(scope?: string | Partial<GatewayScope>, orgId?: string) {
+  const { workspaceId, organizationId, installationId } =
+    typeof scope === "object" ? scope : { workspaceId: scope, organizationId: orgId }
   return {
     auth: () => currentGatewayAuthToken(workspaceId, organizationId),
     client: serverClient(),
@@ -65,7 +69,7 @@ export function privateCall<Scope extends string | undefined>(
   installationId?: string
 ) {
   return {
-    ...serverCall(workspaceId, organizationId, installationId),
+    ...serverCall({ workspaceId, organizationId, installationId }),
     auth: () => privateGatewayAuthToken(workspaceId, organizationId),
   }
 }

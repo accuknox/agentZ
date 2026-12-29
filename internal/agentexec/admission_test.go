@@ -86,8 +86,8 @@ func (f *reservationFault) Update(ctx context.Context, l *coordinationv1.Lease, 
 }
 
 type lostReservationCase struct {
-	name         string
-	update, stop bool
+	name                string
+	update, stop, issue bool
 }
 
 func TestLostReservationReply(t *testing.T) {
@@ -95,6 +95,7 @@ func TestLostReservationReply(t *testing.T) {
 		{name: "create"},
 		{name: "update", update: true},
 		{name: "Stop", stop: true},
+		{name: "issue", issue: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,6 +103,12 @@ func TestLostReservationReply(t *testing.T) {
 			if tc.update {
 				lab.admit(input())
 				in.DispatchID++
+			}
+			if tc.issue {
+				lab.prompts.failSelection.Store(true)
+				if _, err := lab.runtime().Admit(t.Context(), in); err == nil {
+					t.Fatal("expected selection failure before issue")
+				}
 			}
 			want := lab.prompts.sent.Load()
 			local := lab.runtime()
@@ -525,5 +532,30 @@ func TestDispatchWaitsForVerification(t *testing.T) {
 				t.Fatalf("an invalid input hid the refusal: %v", err)
 			}
 		})
+	}
+}
+
+func TestRestartAfterReservation(t *testing.T) {
+	lab, in := newStopLab(t), input()
+	local := lab.runtime()
+	local.Leases = &reservationFault{
+		LeaseInterface: local.Leases.Leases(in.Namespace),
+		after:          func() { panic("worker stopped") },
+	}
+	func() {
+		defer func() {
+			if recover() != "worker stopped" {
+				t.Fatal("did not stop at reservation")
+			}
+		}()
+		local.Admit(t.Context(), in)
+	}()
+	lab.admit(in)
+	lab.admit(in)
+	next := input()
+	next.DispatchID++
+	lab.admit(next)
+	if got := lab.prompts.sent.Load(); got != 2 {
+		t.Fatalf("sent %d prompts for two dispatches", got)
 	}
 }

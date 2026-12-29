@@ -3,9 +3,12 @@ package agent
 import (
 	"cmp"
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
+	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -33,15 +36,17 @@ const (
 	homeRecheck = time.Minute
 )
 
+//go:embed home-init.sh.tmpl
+var homeInitScript string
+
 // initHome runs before anything reads the home. Every start is recorded beside
 // it, where the Agent cannot write, so a volume that lacks the last confirmed
 // start holds older state or another Agent's.
-const initHome = `starts=` + claimRootMount + `/starts
-case "$(cat "$starts" 2>/dev/null)" in *"$LAST_START"*) ;; *) exit 78 ;; esac
-mkdir -p ` + claimRootMount + `/` + homeSubPath + `
-echo "$POD_UID" >>"$starts"
-sync "$starts"
-printf %s "$POD_UID" >/dev/termination-log`
+var initHome = strings.NewReplacer(
+	"${CLAIM_ROOT}", claimRootMount,
+	"${HOME_SUBPATH}", homeSubPath,
+	"${HOME_REFUSED}", strconv.Itoa(homeRefused),
+).Replace(strings.TrimSuffix(homeInitScript, "\n"))
 
 func homeStartEnv(agent string) []corev1.EnvVar {
 	return []corev1.EnvVar{

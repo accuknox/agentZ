@@ -7,7 +7,7 @@ import { organizationSessionTag } from "./cache"
 import { cacheLife, cacheTag } from "next/cache"
 import type { Route } from "next"
 import { cache } from "react"
-import { and, asc, countDistinct, eq, isNotNull, isNull, or, sql } from "drizzle-orm"
+import { and, asc, countDistinct, eq, isNotNull, isNull, or } from "drizzle-orm"
 import { getDB, schema } from "@/db"
 import { getEnv } from "@/lib/env"
 import { headers } from "next/headers"
@@ -87,13 +87,11 @@ export async function lockOrganizationForSuperadmin(
     .where(eq(schema.organizations.id, organizationId))
     .for("update")
   // Read after the lock, so a change cannot follow a deletion it waited for.
-  const [organization] = await db
-    .select({
-      removed: sql<boolean>`EXISTS (SELECT FROM organization_removals WHERE organization_id = ${organizationId})`,
-    })
-    .from(schema.organizations)
-    .where(eq(schema.organizations.id, organizationId))
-  if (organization?.removed) return false
+  const [removal] = await db
+    .select({ id: schema.organizationRemovals.organizationId })
+    .from(schema.organizationRemovals)
+    .where(eq(schema.organizationRemovals.organizationId, organizationId))
+  if (removal) return false
   return isActiveSuperadmin(db, organizationId, userId)
 }
 

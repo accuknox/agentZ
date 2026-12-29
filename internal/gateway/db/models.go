@@ -1378,7 +1378,7 @@ type ObserverGuardrailEvent struct {
 type OrganizationRemoval struct {
 	OrganizationID string             `json:"organization_id"`
 	RequestedBy    string             `json:"requested_by"`
-	RequestedAt    time.Time          `json:"requested_at"`
+	RequestedAt    pgtype.Timestamptz `json:"requested_at"`
 	Evidence       []byte             `json:"evidence"`
 	Problem        string             `json:"problem"`
 	CompletedAt    pgtype.Timestamptz `json:"completed_at"`
@@ -1471,6 +1471,7 @@ type Workspace struct {
 	Namespace           string             `json:"namespace"`
 	InstallationID      pgtype.UUID        `json:"installation_id"`
 	WorkerUid           pgtype.Text        `json:"worker_uid"`
+	CreationDigest      pgtype.Text        `json:"creation_digest"`
 	Type                WorkspaceType      `json:"type"`
 	State               WorkspaceState     `json:"state"`
 	ProvisioningAttempt int64              `json:"provisioning_attempt"`

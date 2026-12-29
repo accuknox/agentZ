@@ -576,7 +576,7 @@ func (s LocalWorkflows) plannedRun(ctx context.Context, agt *api.Agent, req *pb.
 		if replaced || other {
 			return nil, status.Error(codes.NotFound, "The schedule was deleted or replaced")
 		}
-		return workflow.ScheduledRun(schedule, workflowstore.ScheduledRunName(schedule, req.RequestKey)), nil
+		return workflowstore.RequestedRun(schedule, req.RequestKey), nil
 	}
 	var delivery *api.WorkflowDelivery
 	if len(req.DeliveryJson) > 0 {

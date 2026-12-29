@@ -26,4 +26,8 @@ export const unconfirmedSave =
   "Save unconfirmed. Your draft is still here. Save again to check whether it was saved."
 
 /** A save that failed with one of these may have been applied, so its retry keeps the attempt. */
-export const unconfirmedSaveCodes = new Set(["network_error", "configuration_unavailable"])
+export const unconfirmedSaveCodes = new Set([
+  "network_error",
+  "unexpected_response",
+  "configuration_unavailable",
+])

@@ -2,6 +2,7 @@ package enrollment
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -153,20 +154,7 @@ func claimCluster(ctx context.Context, kube ctrlclient.Client, invitation Invita
 	return nil
 }
 
-var agentConfig = template.Must(template.New("agent.conf").Parse(`agent {
-  trust_domain = {{printf "%q" .TrustDomain}}
-  server_address = {{printf "%q" .Host}}
-  server_port = {{.Port}}
-  trust_bundle_path = {{printf "%q" .Bundle}}
-  join_token_file = {{printf "%q" .Token}}
-  data_dir = {{printf "%q" .Identity}}
-  socket_path = {{printf "%q" .Socket}}
-  # Renew early enough that an outage of two days needs no new invitation.
-  availability_target = "48h"
-}
-plugins {
-  NodeAttestor "join_token" { plugin_data {} }
-  KeyManager "disk" { plugin_data { directory = {{printf "%q" .Identity}} } }
-  WorkloadAttestor "unix" { plugin_data {} }
-}
-`))
+//go:embed agent.conf.tmpl
+var agentConfigTemplate string
+
+var agentConfig = template.Must(template.New("agent.conf").Parse(agentConfigTemplate))

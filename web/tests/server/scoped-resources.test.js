@@ -107,6 +107,16 @@ test("concurrent server requests share transport and keep their own authorizatio
   expect(new Set(calls.map((call) => call.client)).size).toBe(1)
 })
 
+test("server calls bind the organization and route only organization resources to a cluster", async () => {
+  const scope = { organizationId: "a", installationId: "cluster" }
+  const cluster = serverCall(scope)
+  expect(cluster.headers).toEqual({ "X-AgentZ-Installation-ID": "cluster" })
+  expect(await cluster.auth()).toBe("action-a-org")
+  const workspace = serverCall({ ...scope, workspaceId: "ws" })
+  expect(workspace.headers).toEqual({ "X-AgentZ-Workspace-ID": "ws" })
+  expect(await workspace.auth()).toBe("action-a-ws")
+})
+
 test("event trail page and chart both use the resolved scope", async () => {
   const { listOrganizationEventTrailEvents, listWorkspaceEventTrailEvents } =
     await import("@/data/event-trail")

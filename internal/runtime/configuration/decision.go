@@ -4,6 +4,8 @@ package configuration
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -25,7 +27,37 @@ const (
 // Revision is an opaque entity tag. ResourceVersion also changes on status writes.
 func Revision(obj v1.Object) string {
 	annotations := obj.GetAnnotations()
-	return fmt.Sprintf(`"%s:%s:%d:%s"`, annotations[ResourceID], obj.GetUID(), obj.GetGeneration(), annotations[Decision])
+	return RevisionTag{
+		ResourceID: annotations[ResourceID],
+		UID:        string(obj.GetUID()),
+		Generation: obj.GetGeneration(),
+		Decision:   annotations[Decision],
+	}.String()
+}
+
+// RevisionTag identifies an edit across status updates and object recreation.
+type RevisionTag struct {
+	ResourceID, UID string
+	Generation      int64
+	Decision        string
+}
+
+// String returns the quoted entity tag sent to clients.
+func (r RevisionTag) String() string {
+	return fmt.Sprintf(`"%s:%s:%d:%s"`, r.ResourceID, r.UID, r.Generation, r.Decision)
+}
+
+// ParseRevision accepts an empty UID for a stage awaiting its first cluster report.
+func ParseRevision(value string) (RevisionTag, bool) {
+	parts := strings.Split(strings.Trim(value, `"`), ":")
+	if len(parts) != 4 {
+		return RevisionTag{}, false
+	}
+	generation, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil || generation < 1 {
+		return RevisionTag{}, false
+	}
+	return RevisionTag{parts[0], parts[1], generation, parts[3]}, true
 }
 
 // Target separates authoritative reads from the manager's cached client.

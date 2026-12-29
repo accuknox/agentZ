@@ -101,7 +101,7 @@ export async function submitScopedMcpFormAction(
   }
   const token = values.auth_mode === "bearer" ? values.bearer_token : undefined
   const { name, endpoint, location } = serverSettings(values)
-  const call = serverCall(scope.workspaceId, scope.organizationId, scope.installationId)
+  const call = serverCall(scope)
   const result = await createMcpConnection({
     ...call,
     headers: { ...call.headers, "Idempotency-Key": operation },
@@ -235,16 +235,16 @@ export async function cancelMcpCredentialAction(
 }
 
 export async function reauthenticateMcpAction(
-  { installationId, organizationId, workspaceId }: GatewayScope,
+  scope: GatewayScope,
   name: string,
   operation: string,
   revision: string,
   token: string
 ): Promise<McpResult> {
-  const call = serverCall(workspaceId, organizationId, installationId)
+  const call = serverCall(scope)
   const loaded = await getMcpConnection({
     path: { name },
-    query: { scope: workspaceId ? "Workspace" : "Organisation" },
+    query: { scope: scope.workspaceId ? "Workspace" : "Organisation" },
     ...call,
   })
   if (loaded.error) return { error: loaded.error }

@@ -7,7 +7,6 @@ import type { UrlObject } from "node:url"
 import { and, asc, eq, exists, inArray, isNull, ne, not, notInArray, or, sql } from "drizzle-orm"
 import { getDB, schema } from "@/db"
 import { withCleanup, type CleanupTransaction, type EnqueueCleanup } from "@/data/cleanup"
-import { dayjs } from "@/lib/format"
 
 export type DestructiveTarget =
   | {
@@ -1354,7 +1353,7 @@ export async function removeWorkspace(
     )
     .orderBy(asc(schema.agentOwners.agentName))
     .for("update")
-  const now = dayjs().toDate()
+  const now = sql`now()`
   await tx
     .update(schema.workspaces)
     .set({ deletedAt: now, failureReason: null, state: "deleting", updatedAt: now })

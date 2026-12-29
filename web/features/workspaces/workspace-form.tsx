@@ -6,7 +6,9 @@ import { zodResolver } from "@hookform/resolvers/zod"
 import type { z } from "zod"
 import type { Route } from "next"
 import Link from "next/link"
+import { unstable_rethrow } from "next/navigation"
 import { useRouter } from "@bprogress/next/app"
+import { useAttempt, unconfirmedSave } from "@/hooks/use-attempt"
 import { startTransition, useActionState, useState } from "react"
 import {
   Box,
@@ -76,6 +78,7 @@ type WorkspaceFormProps = {
 export function WorkspaceForm(props: WorkspaceFormProps) {
   const { candidates, orgSlug, resources, placements } = props
 
+  const attempt = useAttempt()
   const router = useRouter()
   const [confirmationOpen, setConfirmationOpen] = useState(false)
   const form = useForm<z.infer<typeof zCreateWorkspaceRequest>>({
@@ -110,7 +113,13 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
   })
   const [state, formAction, pending] = useActionState<CreateWorkspaceFormState, FormData>(
     async (state, formData) => {
-      const result = await createWorkspaceAction(orgSlug, state, formData)
+      let result: CreateWorkspaceFormState
+      try {
+        result = await createWorkspaceAction(orgSlug, state, formData)
+      } catch (error) {
+        unstable_rethrow(error)
+        return { error: unconfirmedSave }
+      }
       if (result.href) {
         toast.success("Workspace created")
         router.push(result.href)
@@ -194,6 +203,7 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
             return
           }
           const formData = new FormData()
+          formData.set("idempotency_key", attempt({ orgSlug, values }))
           formData.set("name", values.name)
           if (values.installation_id) formData.set("installation_id", values.installation_id)
           formData.set("type", values.type ?? "general")

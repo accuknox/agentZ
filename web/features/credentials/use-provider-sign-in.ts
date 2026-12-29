@@ -1,10 +1,16 @@
 "use client"
 
-import { useAttempt } from "@/hooks/use-attempt"
+import { unconfirmedSaveCodes, useAttempt } from "@/hooks/use-attempt"
 import type { OAuthStart } from "@/data/oauth"
 import type { GatewayScope } from "@/lib/gateway/call"
 import { submitAuthorizationClientAction } from "./authorization-actions"
 import { type ExpectedCredential, sealCredential, SealError } from "./seal"
+
+const retryableSignInCodes = new Set([
+  ...unconfirmedSaveCodes,
+  "internal_error",
+  "cluster_unavailable",
+])
 
 export type ManualClient = { client_id: string; client_secret: string }
 
@@ -52,9 +58,7 @@ export function useProviderSignIn(scope: GatewayScope) {
         return { error: { code: "oauth_failed", message: "The sign-in could not be started." } }
       }
       // Whatever happens in the popup ends this sign-in, so the next one is new.
-      const repeatable =
-        "error" in result && ["internal_error", "cluster_unavailable"].includes(result.error.code)
-      if (!repeatable) attempt.reset()
+      if (!("error" in result) || !retryableSignInCodes.has(result.error.code)) attempt.reset()
       return result
     } catch (error) {
       if (error instanceof SealError) {

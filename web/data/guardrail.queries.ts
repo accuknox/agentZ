@@ -15,14 +15,14 @@ export function listGuardrailEventSourcesQuery(workspaceId?: string) {
 
 export function listGuardrailConnectionsQuery(scope: GatewayScope) {
   return listGuardrailConnections({
-    ...serverCall(scope.workspaceId, scope.organizationId, scope.installationId),
+    ...serverCall(scope),
     query: { allow_summary: true },
   })
 }
 
 export function listGuardrailPoliciesQuery(scope: GatewayScope) {
   return listGuardrailPolicies({
-    ...serverCall(scope.workspaceId, scope.organizationId, scope.installationId),
+    ...serverCall(scope),
     query: { allow_summary: true },
   })
 }

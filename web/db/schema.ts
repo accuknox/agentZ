@@ -236,6 +236,7 @@ export const workspaces = pgTable(
     namespace: text("namespace").notNull().unique(),
     installationId: uuid("installation_id"),
     workerUid: text("worker_uid"),
+    creationDigest: text("creation_digest"),
     type: workspaceType("type").default("general").notNull(),
     state: workspaceState("state").default("provisioning").notNull(),
     provisioningAttempt: bigint("provisioning_attempt", { mode: "number" }).default(1).notNull(),
@@ -292,6 +293,54 @@ export const installations = pgTable(
     uniqueIndex("installations_organization_name_uidx")
       .on(table.organizationId, sql`lower(${table.name})`)
       .where(sql`${table.deletedAt} IS NULL`),
+  ]
+)
+
+export const organizationRemovals = pgTable("organization_removals", {
+  organizationId: text("organization_id")
+    .primaryKey()
+    .references(() => organizations.id),
+  requestedBy: text("requested_by").notNull(),
+  requestedAt: timestamp("requested_at", { withTimezone: true })
+    .default(sql`clock_timestamp()`)
+    .notNull(),
+  evidence: jsonb("evidence").notNull(),
+  problem: text("problem").default("").notNull(),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+})
+
+export const workspaceRemovals = pgTable("workspace_removals", {
+  workspaceId: text("workspace_id")
+    .primaryKey()
+    .references(() => workspaces.id),
+  installationId: uuid("installation_id"),
+  namespace: text("namespace").notNull(),
+  uid: text("uid").notNull(),
+  evidence: jsonb("evidence").notNull(),
+  phase: text("phase").default("requested").notNull(),
+  problem: text("problem").default("").notNull(),
+})
+
+export const installationRemovals = pgTable(
+  "installation_removals",
+  {
+    installationId: uuid("installation_id")
+      .primaryKey()
+      .references(() => installations.id),
+    requestedBy: text("requested_by").notNull(),
+    requestedAt: timestamp("requested_at", { withTimezone: true })
+      .default(sql`clock_timestamp()`)
+      .notNull(),
+    evidence: jsonb("evidence").notNull(),
+    problem: text("problem").default("").notNull(),
+    abandonedAt: timestamp("abandoned_at", { withTimezone: true }),
+    abandonedBy: text("abandoned_by"),
+  },
+  (table) => [
+    check(
+      "installation_removals_check",
+      sql`(${table.abandonedAt} IS NULL) = (${table.abandonedBy} IS NULL)`
+    ),
   ]
 )
 

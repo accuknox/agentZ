@@ -6,12 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -187,7 +184,12 @@ func (s *Service) reserveConfigurationDelete(ctx context.Context, a resourceAcce
 }
 
 func changeTag(row gatewaydb.ConfigurationChange) string {
-	return fmt.Sprintf(`"%s:%s:%d:%s"`, row.ResourceID, row.Uid, max(row.Generation, 1), row.Predecessor)
+	return configuration.RevisionTag{
+		ResourceID: row.ResourceID,
+		UID:        row.Uid,
+		Generation: max(row.Generation, 1),
+		Decision:   row.Predecessor,
+	}.String()
 }
 
 // attemptedRevision returns the revision that an earlier attempt of a request
@@ -237,19 +239,16 @@ func reserveConfiguration(ctx context.Context, q gatewaydb.Querier, a resourceAc
 		ResourceID:     uuid.NewString(),
 	}
 	if action != "create" {
-		parts := strings.Split(strings.Trim(revision, `"`), ":")
+		tag, ok := configuration.ParseRevision(revision)
 		// A workflow can be deleted before its cluster reports the stage's UID.
 		unbound := kind == workflowConfiguration && action == "delete"
-		if len(parts) != 4 || parts[1] == "" && !unbound {
+		if !ok || tag.UID == "" && !unbound {
 			return zero, false, configurationConflict()
 		}
-		params.ResourceID = parts[0]
-		params.Uid = parts[1]
-		params.Generation, err = strconv.ParseInt(parts[2], 10, 64)
-		if err != nil || params.Generation < 1 {
-			return zero, false, configurationConflict()
-		}
-		params.Predecessor = parts[3]
+		params.ResourceID = tag.ResourceID
+		params.Uid = tag.UID
+		params.Generation = tag.Generation
+		params.Predecessor = tag.Decision
 	}
 	row, err := q.ReserveConfiguration(ctx, params)
 	if err == nil && a.mayInherit(kind, action, request) {

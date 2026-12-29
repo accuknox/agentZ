@@ -1,8 +1,7 @@
 import "server-only"
 
 import { randomUUID } from "node:crypto"
-import dayjs from "dayjs"
-import { and, asc, eq, isNull, notInArray, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gte, isNull, notInArray, or, sql } from "drizzle-orm"
 import { cache } from "react"
 import { withCleanup, type CleanupTransaction } from "@/data/cleanup"
 import {
@@ -16,6 +15,7 @@ import {
   lockOrganizationForSuperadmin,
   organizationActor,
 } from "@/data/organizations"
+import { assignmentMember, assignmentRole } from "@/data/role-queries"
 import { getDB, schema } from "@/db"
 
 /** `unverified` means a cluster was abandoned, so nobody confirmed the removal. */
@@ -38,55 +38,102 @@ export type OrganizationRemoval = {
 /** Reads the progress of an organization's deletion, and its record afterwards. */
 export const getOrganizationRemoval = cache(
   async (organizationId: string): Promise<OrganizationRemoval | undefined> => {
-    const { rows } = await getDB().$client.query<OrganizationRemoval>(
-      `SELECT to_json(o.requested_at) AS "requestedAt", to_json(o.completed_at) AS "completedAt", o.problem,
-         coalesce((SELECT json_agg(json_build_object('id', i.id, 'name', i.name, 'problem', coalesce(r.problem, ''),
-             'outcome', CASE WHEN i.deleted_at IS NOT NULL THEN 'deleted'
-               WHEN r.abandoned_at IS NOT NULL THEN 'unverified' ELSE 'pending' END) ORDER BY lower(i.name))
-           FROM installations i LEFT JOIN installation_removals r ON r.installation_id = i.id
-           WHERE i.organization_id = o.organization_id), '[]') AS clusters,
-         coalesce((SELECT json_agg(json_build_object('id', w.id, 'name', w.name, 'problem', coalesce(r.problem, ''),
-             'phase', coalesce(r.phase,'requested'), 'outcome', CASE WHEN c.completed_at IS NOT NULL THEN 'deleted'
-               WHEN r.phase = 'abandoned' THEN 'unverified' ELSE 'pending' END) ORDER BY lower(w.name))
-           FROM workspaces w
-           JOIN cleanup_requests c ON c.workspace_id = w.id AND c.operation = 'workspace_delete'
-           LEFT JOIN workspace_removals r ON r.workspace_id = w.id
-           WHERE w.organization_id = o.organization_id AND w.deleted_at >= o.requested_at), '[]') AS workspaces
-       FROM organization_removals o WHERE o.organization_id = $1`,
-      [organizationId]
-    )
-    return rows[0]
+    const db = getDB()
+    const {
+      organizationRemovals: o,
+      installations: i,
+      installationRemovals: ir,
+      workspaces: w,
+      workspaceRemovals: wr,
+      cleanupRequests: c,
+    } = schema
+    const clusters = db
+      .select({
+        items: sql`json_agg(json_build_object('id', ${i.id}, 'name', ${i.name}, 'problem', coalesce(${ir.problem}, ''),
+        'outcome', CASE WHEN ${i.deletedAt} IS NOT NULL THEN 'deleted'
+          WHEN ${ir.abandonedAt} IS NOT NULL THEN 'unverified' ELSE 'pending' END) ORDER BY lower(${i.name}))`,
+      })
+      .from(i)
+      .leftJoin(ir, eq(ir.installationId, i.id))
+      .where(eq(i.organizationId, organizationId))
+    const workspaces = db
+      .select({
+        items: sql`json_agg(json_build_object('id', ${w.id}, 'name', ${w.name}, 'problem', coalesce(${wr.problem}, ''),
+        'phase', coalesce(${wr.phase}, 'requested'), 'outcome', CASE WHEN ${c.completedAt} IS NOT NULL THEN 'deleted'
+          WHEN ${wr.phase} = 'abandoned' THEN 'unverified' ELSE 'pending' END) ORDER BY lower(${w.name}))`,
+      })
+      .from(w)
+      .innerJoin(c, and(eq(c.workspaceId, w.id), eq(c.organizationId, w.organizationId)))
+      .leftJoin(wr, eq(wr.workspaceId, w.id))
+      .where(
+        and(
+          eq(w.organizationId, organizationId),
+          eq(c.operation, "workspace_delete"),
+          // An earlier deletion still blocks retirement until its cleanup finishes.
+          or(isNull(c.completedAt), gte(c.completedAt, o.requestedAt))
+        )
+      )
+    const [removal] = await db
+      .select({
+        requestedAt: sql<string>`to_json(${o.requestedAt})`,
+        completedAt: sql<string | null>`to_json(${o.completedAt})`,
+        problem: o.problem,
+        clusters: sql<OrganizationRemoval["clusters"]>`coalesce(${clusters}, '[]')`,
+        workspaces: sql<OrganizationRemoval["workspaces"]>`coalesce(${workspaces}, '[]')`,
+      })
+      .from(o)
+      .where(eq(o.organizationId, organizationId))
+    return removal
   }
 )
 
-async function organizationImpact(db: Pick<CleanupTransaction, "execute">, organizationId: string) {
+async function organizationImpact(db: Pick<CleanupTransaction, "select">, organizationId: string) {
   const {
-    rows: [scope],
-  } = await db.execute<{
-    name: string
-    workspaces: { id: string; name: string; installation_id: string | null }[]
-    clusters: { id: string; name: string; cluster_uid: string | null }[]
-    members: { id: string; user_id: string; superadmin: boolean }[]
-  }>(sql`
-    SELECT o.name,
-      coalesce((SELECT json_agg(w ORDER BY w.id) FROM (
-        SELECT id, name, installation_id FROM workspaces WHERE organization_id=o.id AND deleted_at IS NULL
-      ) w), '[]') AS workspaces,
-      coalesce((SELECT json_agg(i ORDER BY i.id) FROM (
-        SELECT i.id, i.name, i.cluster_uid FROM installations i
-        LEFT JOIN installation_removals r ON r.installation_id=i.id
-        WHERE i.organization_id=o.id AND i.deleted_at IS NULL AND r.abandoned_at IS NULL
-      ) i), '[]') AS clusters,
-      coalesce((SELECT json_agg(m ORDER BY m.id) FROM (
-        SELECT m.id, m.user_id, EXISTS (
-          SELECT FROM member_role_assignments a JOIN role_scopes s
-            ON s.organization_id=a.organization_id AND s.role_id=a.role_id
-          WHERE a.member_id=m.id AND a.organization_id=m.organization_id AND s.system_role='superadmin'
-        ) AS superadmin
-        FROM members m WHERE m.organization_id=o.id AND m.disabled_at IS NULL
-      ) m), '[]') AS members
-    FROM organizations o WHERE o.id=${organizationId}
-  `)
+    organizations,
+    workspaces: w,
+    installations: i,
+    installationRemovals: r,
+    members: m,
+    memberRoleAssignments: a,
+    roleScopes: roles,
+  } = schema
+  const activeWorkspaces = db
+    .select({ id: w.id, name: w.name, installationId: w.installationId })
+    .from(w)
+    .where(and(eq(w.organizationId, organizationId), isNull(w.deletedAt)))
+  const activeClusters = db
+    .select({ id: i.id, name: i.name, clusterUid: i.clusterUid })
+    .from(i)
+    .leftJoin(r, eq(r.installationId, i.id))
+    .where(and(eq(i.organizationId, organizationId), isNull(i.deletedAt), isNull(r.abandonedAt)))
+  const adminsQuery = db
+    .select({ id: a.memberId })
+    .from(a)
+    .innerJoin(roles, assignmentRole)
+    .where(and(assignmentMember, eq(roles.systemRole, "superadmin")))
+  const activeMembers = db
+    .select({
+      id: m.id,
+      userId: m.userId,
+      superadmin: sql<boolean>`exists ${adminsQuery}`.as("superadmin"),
+    })
+    .from(m)
+    .where(and(eq(m.organizationId, organizationId), isNull(m.disabledAt)))
+  const [scope] = await db
+    .select({
+      name: organizations.name,
+      workspaces: sql<
+        { installation_id: string | null }[]
+      >`coalesce((SELECT json_agg(w ORDER BY w.id) FROM ${activeWorkspaces} w), '[]')`,
+      clusters: sql<
+        { id: string }[]
+      >`coalesce((SELECT json_agg(i ORDER BY i.id) FROM ${activeClusters} i), '[]')`,
+      members: sql<
+        { superadmin: boolean }[]
+      >`coalesce((SELECT json_agg(m ORDER BY m.id) FROM ${activeMembers} m), '[]')`,
+    })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId))
   if (!scope) return
   const { name, workspaces, clusters, members } = scope
   const admins = members.filter((member) => member.superadmin).length
@@ -148,17 +195,21 @@ export async function deleteOrganization(orgSlug: string, fingerprint: string) {
     if (organization.fingerprint !== fingerprint)
       return { error: "stale-preview" as const, impact: organization }
 
-    // Taken first, so every workspace below was deleted by this request.
-    await tx.execute(sql`
-      INSERT INTO organization_removals (organization_id, requested_by, requested_at, evidence)
-      SELECT ${organizationId}, ${userId}, now(), jsonb_build_object(
-        'members', (SELECT jsonb_agg(jsonb_build_object('id', m.id, 'user_id', m.user_id, 'disabled_at', m.disabled_at))
-          FROM members m WHERE m.organization_id = ${organizationId}),
-        'workspaces', (SELECT jsonb_agg(jsonb_build_object('id', w.id, 'name', w.name,
-            'installation_id', w.installation_id, 'deleted_at', w.deleted_at))
-          FROM workspaces w WHERE w.organization_id = ${organizationId}),
-        'clusters', (SELECT jsonb_agg(jsonb_build_object('id', i.id, 'name', i.name, 'cluster_uid', i.cluster_uid))
-          FROM installations i WHERE i.organization_id = ${organizationId}))`)
+    // Capture the evidence before workspace cleanup revokes access.
+    const { members: m, workspaces: w, installations: i } = schema
+    await tx.insert(schema.organizationRemovals).values({
+      organizationId,
+      requestedBy: userId,
+      requestedAt: sql`now()`,
+      evidence: sql`jsonb_build_object(
+        'members', (SELECT jsonb_agg(jsonb_build_object('id', ${m.id}, 'user_id', ${m.userId}, 'disabled_at', ${m.disabledAt}))
+          FROM ${m} WHERE ${m.organizationId} = ${organizationId}),
+        'workspaces', (SELECT jsonb_agg(jsonb_build_object('id', ${w.id}, 'name', ${w.name},
+            'installation_id', ${w.installationId}, 'deleted_at', ${w.deletedAt}))
+          FROM ${w} WHERE ${w.organizationId} = ${organizationId}),
+        'clusters', (SELECT jsonb_agg(jsonb_build_object('id', ${i.id}, 'name', ${i.name}, 'cluster_uid', ${i.clusterUid}))
+          FROM ${i} WHERE ${i.organizationId} = ${organizationId}))`,
+    })
 
     const workspaces = await tx
       .select({
@@ -183,10 +234,7 @@ export async function deleteOrganization(orgSlug: string, fingerprint: string) {
     const superadmins = tx
       .select({ id: schema.memberRoleAssignments.memberId })
       .from(schema.memberRoleAssignments)
-      .innerJoin(
-        schema.roleScopes,
-        eq(schema.roleScopes.roleId, schema.memberRoleAssignments.roleId)
-      )
+      .innerJoin(schema.roleScopes, assignmentRole)
       .where(
         and(
           eq(schema.memberRoleAssignments.organizationId, organizationId),
@@ -195,7 +243,7 @@ export async function deleteOrganization(orgSlug: string, fingerprint: string) {
       )
     await tx
       .update(schema.members)
-      .set({ disabledAt: dayjs().toDate() })
+      .set({ disabledAt: sql`now()` })
       .where(
         and(
           eq(schema.members.organizationId, organizationId),
@@ -238,19 +286,19 @@ export async function deleteOrganization(orgSlug: string, fingerprint: string) {
 }
 
 export async function listWorkspaceRemovals(organizationId: string) {
-  const { rows } = await getDB().$client.query<{
-    name: string
-    id: string
-    phase: string
-    problem: string
-  }>(
-    `SELECT w.name, w.id, r.phase, r.problem
-     FROM workspaces w JOIN workspace_removals r ON r.workspace_id = w.id
-     JOIN cleanup_requests c ON c.workspace_id = w.id AND c.organization_id = w.organization_id
-     WHERE w.organization_id = $1 AND w.state = 'deleting'
-       AND c.operation = 'workspace_delete' AND c.completed_at IS NULL
-     ORDER BY c.created_at DESC`,
-    [organizationId]
-  )
-  return rows
+  const { workspaces: w, workspaceRemovals: r, cleanupRequests: c } = schema
+  return getDB()
+    .select({ name: w.name, id: w.id, phase: r.phase, problem: r.problem })
+    .from(w)
+    .innerJoin(r, eq(r.workspaceId, w.id))
+    .innerJoin(c, and(eq(c.workspaceId, w.id), eq(c.organizationId, w.organizationId)))
+    .where(
+      and(
+        eq(w.organizationId, organizationId),
+        eq(w.state, "deleting"),
+        eq(c.operation, "workspace_delete"),
+        isNull(c.completedAt)
+      )
+    )
+    .orderBy(desc(c.createdAt))
 }

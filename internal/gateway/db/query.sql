@@ -1527,6 +1527,7 @@ INSERT INTO workspaces(
   slug,
   namespace,
   installation_id,
+  creation_digest,
   type,
   state,
   provisioning_attempt
@@ -1538,6 +1539,7 @@ VALUES (
   sqlc.arg(slug),
   sqlc.arg(namespace),
   sqlc.narg(installation_id),
+  sqlc.narg(creation_digest),
   sqlc.arg(type),
   'provisioning',
   1

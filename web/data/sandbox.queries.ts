@@ -21,12 +21,9 @@ export async function listSandboxesCachedQuery(
   )
 }
 
-export async function findSandbox(
-  name: string,
-  { workspaceId, organizationId, installationId }: GatewayScope
-) {
-  const scope = workspaceId ? "Workspace" : "Organisation"
-  const call = serverCall(workspaceId, organizationId, installationId)
+export async function findSandbox(name: string, target: GatewayScope) {
+  const scope = target.workspaceId ? "Workspace" : "Organisation"
+  const call = serverCall(target)
   let page_token: string | undefined
   do {
     const result = await listSandboxes({ ...call, query: { limit: 200, page_token } })

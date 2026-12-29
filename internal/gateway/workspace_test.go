@@ -5,6 +5,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 )
 
 func TestCodingWorkspaceRejectsCustomerPlacement(t *testing.T) {
@@ -45,5 +49,29 @@ func TestWorkspaceRejectsPlacementOverrides(t *testing.T) {
 		if out.Code != http.StatusBadRequest {
 			t.Errorf("%s got %d %s", tc.path, out.Code, out.Body)
 		}
+	}
+}
+
+func TestWorkspaceCreationRetry(t *testing.T) {
+	claims := gatewayClaims{OrganizationID: "org", UserID: "one"}
+	key := uuid.New()
+	req := gatewayapi.CreateWorkspaceRequest{Name: "dev"}
+	id, digest, err := workspaceCreation(claims, &key, req)
+	if err != nil || !digest.Valid {
+		t.Fatalf("creation: %v", err)
+	}
+	retry, again, err := workspaceCreation(claims, &key, req)
+	if err != nil || retry != id || again != digest {
+		t.Fatal("retry lost its workspace")
+	}
+	req.Name = "other"
+	retry, changed, err := workspaceCreation(claims, &key, req)
+	if err != nil || retry != id || changed == digest {
+		t.Fatal("reused key did not detect a changed request")
+	}
+	claims.UserID = "two"
+	other, _, err := workspaceCreation(claims, &key, req)
+	if err != nil || other == id {
+		t.Fatal("creation was not scoped to the actor")
 	}
 }

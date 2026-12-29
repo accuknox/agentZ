@@ -191,7 +191,7 @@ async function ConnectionRows({
   table: Omit<ComponentProps<typeof McpTable>, "page">
 }) {
   const { data, error } = await listMcpConnections({
-    ...serverCall(table.workspaceId, table.organizationId, table.installationId),
+    ...serverCall(table),
     query: { ...query, allow_summary: true },
   })
   if (error) return <RequestError title="Could not load MCP connections" error={error} />

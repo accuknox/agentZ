@@ -789,7 +789,7 @@ type ServerInterface interface {
 	ListWorkspaces(w http.ResponseWriter, r *http.Request, params ListWorkspacesParams)
 	// Create a Workspace.
 	// (POST /api/workspace)
-	CreateWorkspace(w http.ResponseWriter, r *http.Request)
+	CreateWorkspace(w http.ResponseWriter, r *http.Request, params CreateWorkspaceParams)
 	// Watch the health of the place a Workspace runs.
 	// (POST /api/workspace/health/watch)
 	WatchWorkspaceHealth(w http.ResponseWriter, r *http.Request, params WatchWorkspaceHealthParams)
@@ -2311,7 +2311,7 @@ func (_ Unimplemented) ListWorkspaces(w http.ResponseWriter, r *http.Request, pa
 
 // Create a Workspace.
 // (POST /api/workspace)
-func (_ Unimplemented) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
+func (_ Unimplemented) CreateWorkspace(w http.ResponseWriter, r *http.Request, params CreateWorkspaceParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -18131,14 +18131,40 @@ func (siw *ServerInterfaceWrapper) ListWorkspaces(w http.ResponseWriter, r *http
 // CreateWorkspace operation middleware
 func (siw *ServerInterfaceWrapper) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+
 	ctx := r.Context()
 
 	ctx = context.WithValue(ctx, GatewayBearerScopes, []string{"organization.administer"})
 
 	r = r.WithContext(ctx)
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CreateWorkspaceParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey openapi_types.UUID
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.CreateWorkspace(w, r)
+		siw.Handler.CreateWorkspace(w, r, params)
 	}))
 
 	for i := len(siw.HandlerMiddlewares) - 1; i >= 0; i-- {
@@ -20796,33 +20822,33 @@ var swaggerSpec = []string{
 	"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",
-	"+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",
-	"AAD//7FHi49dGAwA",
+	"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",
 }
 
 // GetSwagger returns the content of the embedded swagger specification file

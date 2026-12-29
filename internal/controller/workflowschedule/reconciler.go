@@ -19,6 +19,7 @@ limitations under the License.
 package workflowschedule
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -386,7 +387,7 @@ func (r *Reconciler) pruneRuns(ctx context.Context, schedule *agentzv1alpha1.Wor
 	}
 
 	newerFirst := func(left, right agentzv1alpha1.WorkflowRun) int {
-		return right.CreationTimestamp.Compare(left.CreationTimestamp.Time)
+		return cmp.Or(right.CreationTimestamp.Compare(left.CreationTimestamp.Time), cmp.Compare(right.Name, left.Name))
 	}
 	slices.SortFunc(successful, newerFirst)
 	slices.SortFunc(failed, newerFirst)
@@ -416,8 +417,22 @@ func (r *Reconciler) listOwnedRuns(ctx context.Context, schedule *agentzv1alpha1
 	return runs, nil
 }
 
+// The run itself is the retry receipt. Keep a bounded set per outcome even
+// when automatic ticks have displaced every manual run from history.
+const keyedRunLimit = 10
+
 func (r *Reconciler) deleteRunsAfterLimit(ctx context.Context, runs []agentzv1alpha1.WorkflowRun, limit int32) error {
-	for i := int(limit); i < len(runs); i++ {
+	keyed := 0
+	for i := range runs {
+		if runs[i].Annotations[agentzv1alpha1.WorkflowRunAnnotationKeyed] == "true" {
+			keyed++
+			if keyed <= keyedRunLimit {
+				continue
+			}
+		}
+		if i < int(limit) {
+			continue
+		}
 		if err := configuration.Delete(ctx, r.Client, &runs[i]); err != nil {
 			return fmt.Errorf("delete workflow run %s: %w", runs[i].Name, err)
 		}

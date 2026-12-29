@@ -62,7 +62,7 @@ type turn struct {
 	Target
 	DispatchID       int64
 	InputID          uuid.UUID
-	AttemptID        uuid.UUID
+	AttemptID        uuid.UUID // Only set when a replica claims the right to send.
 	MessageID        string
 	ActorID          string
 	Participant      bool
@@ -70,7 +70,6 @@ type turn struct {
 	Digest           string
 	Status           int
 	Held             bool
-	RetrySelection   bool
 	SessionCreatedAt int64 `json:",omitempty"`
 }
 
@@ -144,7 +143,6 @@ func (l Local) Dispatch(ctx context.Context, input Input, hold bool, verified fu
 		Target:           input.Target,
 		DispatchID:       input.DispatchID,
 		InputID:          input.ID,
-		AttemptID:        uuid.New(),
 		MessageID:        input.MessageID,
 		ActorID:          input.Actor.Id,
 		Participant:      input.Actor.Type == gatewayapi.EventTrailActorTypeUser && (!input.Synthetic || len(input.StepIDs) > 0),
@@ -154,7 +152,6 @@ func (l Local) Dispatch(ctx context.Context, input Input, hold bool, verified fu
 	}
 	var lease *coordinationv1.Lease
 	var current turn
-	var issue bool
 	var selected chan bool
 	reread := false
 	err = retry.OnError(retry.DefaultRetry, raced, func() error {
@@ -170,20 +167,24 @@ func (l Local) Dispatch(ctx context.Context, input Input, hold bool, verified fu
 		if create {
 			existing = fresh.DeepCopy()
 		}
-		current, issue, err = desired.reserve(existing, hold)
-		if err != nil || !issue {
-			lease = existing
+		var write bool
+		current, write, err = desired.reserve(existing, hold)
+		if err != nil {
 			return err
 		}
-		if err := writeTurn(existing, current); err != nil {
-			return err
-		}
-		if !current.Held && !input.Synthetic {
+		if current.pending() && current.AttemptID == uuid.Nil && !input.Synthetic {
 			// The Lease shows every earlier dispatch settled, so none can
 			// still change the selection.
 			result := make(chan bool, 1)
 			selected = result
 			go func() { result <- input.selected(ctx, client) }()
+		}
+		if !write {
+			lease = existing
+			return nil
+		}
+		if err := writeTurn(existing, current); err != nil {
+			return err
 		}
 		if create {
 			lease, err = leases.Create(ctx, existing, metav1.CreateOptions{})
@@ -192,34 +193,46 @@ func (l Local) Dispatch(ctx context.Context, input Input, hold bool, verified fu
 		lease, err = leases.Update(ctx, existing, metav1.UpdateOptions{})
 		return err
 	})
-	if err != nil {
-		if issue && current.pending() {
-			// Only the reserving call knows it never sent the prompt. Its
-			// write may have committed even if the caller disconnected.
-			current.RetrySelection = true
-			_ = current.record(ctx, leases, nil)
-		}
-		return 0, err
-	}
-	if current.Held {
-		return 0, ErrHeld
-	}
-	if !current.pending() {
-		return current.Status, nil
-	}
-
-	var selectionErr error
 	switch {
-	case !issue:
+	case err != nil:
+		return 0, err
+	case current.Held:
+		return 0, ErrHeld
+	case current.Status != 0:
+		return current.Status, nil
+	case current.AttemptID != uuid.Nil:
 		if err := input.resolve(ctx, client); err != nil {
 			return 0, err
 		}
 		current.Status = http.StatusOK
-	case !input.Synthetic && !<-selected:
-		current.Status, selectionErr = input.selectModel(ctx, client)
-		current.RetrySelection = selectionErr != nil
-	}
-	if selectionErr == nil && current.Status == 0 {
+	default:
+		if !input.Synthetic && !<-selected {
+			current.Status, err = input.selectModel(ctx, client)
+			if err != nil {
+				return 0, err
+			}
+		}
+		// Only the replica that closes selection on this exact Lease version
+		// may send. Until then a restart can safely resume or Stop the turn.
+		current.AttemptID = uuid.New()
+		if err := writeTurn(lease, current); err != nil {
+			return 0, err
+		}
+		lease, err = leases.Update(ctx, lease, metav1.UpdateOptions{})
+		if raced(err) {
+			return 0, ErrUncertain
+		}
+		if current.Status != 0 {
+			return current.Status, err
+		}
+		if err := cmp.Or(err, ctx.Err()); err != nil {
+			// A lost update reply can leave our attempt marked as issued.
+			// Only this caller knows it never sent the prompt.
+			recoverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			_ = current.record(recoverCtx, leases, nil)
+			return 0, err
+		}
 		current.Status, err = input.send(ctx, client)
 		if err != nil {
 			return 0, err
@@ -228,16 +241,15 @@ func (l Local) Dispatch(ctx context.Context, input Input, hold bool, verified fu
 	if err := current.record(ctx, leases, lease); err != nil {
 		return 0, err
 	}
-	return current.Status, selectionErr
+	return current.Status, nil
 }
 
 // A concurrent step registration or Stop may have changed the same Lease.
 func (current turn) record(ctx context.Context, leases coordination.LeaseInterface, lease *coordinationv1.Lease) error {
-	if current.RetrySelection {
-		// A disconnected caller cannot tell that we never sent the prompt.
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
+	attempt := current.AttemptID
+	if current.pending() {
+		// No prompt was sent. Reopen only the attempt we claimed.
+		current.AttemptID = uuid.Nil
 	}
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		if lease == nil {
@@ -251,7 +263,7 @@ func (current turn) record(ctx context.Context, leases coordination.LeaseInterfa
 		if err != nil {
 			return err
 		}
-		redispatched := prior.DispatchID != current.DispatchID || prior.AttemptID != current.AttemptID
+		redispatched := prior.DispatchID != current.DispatchID || prior.AttemptID != attempt
 		if prior.Digest != current.Digest || redispatched {
 			return ErrConflict
 		}
@@ -283,9 +295,7 @@ func (t turn) reserve(lease *coordinationv1.Lease, hold bool) (turn, bool, error
 			if prior.Digest != t.Digest {
 				return turn{}, false, ErrConflict
 			}
-			// A retried Kubernetes write can report a conflict with itself.
-			own := prior.pending() && prior.AttemptID == t.AttemptID
-			if !prior.RetrySelection && !own {
+			if !prior.pending() || prior.AttemptID != uuid.Nil {
 				return prior, false, nil
 			}
 		case prior.pending():
@@ -302,7 +312,7 @@ func (t turn) reserve(lease *coordinationv1.Lease, hold bool) (turn, bool, error
 		return turn{}, false, ErrUncertain
 	}
 	t.Held = hold || closed.Through >= t.DispatchID
-	return t, true, nil
+	return t, t.Held || prior.DispatchID != t.DispatchID, nil
 }
 
 // turnLease names the durable record of a conversation. Dispatches, step
@@ -366,7 +376,7 @@ func (l Local) StepInput(ctx context.Context, scope Target, id uuid.UUID, write 
 	}
 	scope.Generation = t.Generation
 	bound := t.Target == scope && id != uuid.Nil && t.InputID == id && t.ActorID != ""
-	admitted := t.Participant && !t.Held && !t.RetrySelection && (t.Status == 0 || t.Status == http.StatusOK)
+	admitted := t.Participant && t.AttemptID != uuid.Nil && (t.pending() || t.Status == http.StatusOK)
 	if !bound || !admitted || write && t.Plan {
 		return Input{}, ErrConflict
 	}

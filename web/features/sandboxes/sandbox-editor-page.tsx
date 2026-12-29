@@ -34,7 +34,7 @@ async function SandboxEditorPage({
 }
 async function SandboxEditor({ scope, providersHref, name }: Props & { name?: string }) {
   const { workspaceId, organizationId, installationId } = scope
-  const call = serverCall(workspaceId, organizationId, installationId)
+  const call = serverCall(scope)
   const [existing, result, skills, providers, pools, policies, guardrailSettings] =
     await Promise.all([
       name ? findSandbox(name, scope) : undefined,

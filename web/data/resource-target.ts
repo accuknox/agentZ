@@ -9,7 +9,7 @@ import { getAuthSession } from "@/lib/auth"
 import { listUnavailableClusterFeatures, type ClusterFeature } from "@/lib/gateway/client"
 import { hostedTarget } from "@/lib/resource-target"
 
-const { installations, lastAccessibleContexts: contexts } = schema
+const { installations, installationRemovals, lastAccessibleContexts: contexts } = schema
 
 export type ResourceCluster = { id: string; name: string; readOnly?: boolean }
 
@@ -38,10 +38,10 @@ export async function resolveResourceTarget(
       .select({
         id: installations.id,
         name: installations.name,
-        readOnly: sql<boolean>`r.installation_id IS NOT NULL`,
+        readOnly: sql<boolean>`${installationRemovals.installationId} IS NOT NULL`,
       })
       .from(installations)
-      .leftJoin(sql`installation_removals r`, sql`r.installation_id = ${installations.id}`)
+      .leftJoin(installationRemovals, eq(installationRemovals.installationId, installations.id))
       .where(
         and(eq(installations.organizationId, organization.id), isNull(installations.deletedAt))
       )

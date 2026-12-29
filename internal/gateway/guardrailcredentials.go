@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -20,6 +18,7 @@ import (
 	"github.com/accuknox/agentz/internal/guardrails"
 	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/runtime"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -96,17 +95,14 @@ func (s *Service) guardrailCredentialIntent(ctx context.Context, access resource
 		intent.configuration = cfg
 		return intent, nil
 	}
-	parts := strings.Split(strings.Trim(revision, `"`), ":")
-	if len(parts) != 4 || parts[1] == "" {
+	tag, ok := configuration.ParseRevision(revision)
+	if !ok || tag.UID == "" {
 		return intent, configurationConflict()
 	}
-	if intent.resourceID, err = uuid.Parse(parts[0]); err != nil {
+	if intent.resourceID, err = uuid.Parse(tag.ResourceID); err != nil {
 		return intent, configurationConflict()
 	}
-	intent.resourceUID, cfg.Decision = parts[1], parts[3]
-	if cfg.Generation, err = strconv.ParseInt(parts[2], 10, 64); err != nil || cfg.Generation < 1 {
-		return intent, configurationConflict()
-	}
+	intent.resourceUID, cfg.Decision, cfg.Generation = tag.UID, tag.Decision, tag.Generation
 	current, err := s.db.queries.GatewayFindCredential(ctx, scope.named(req.Name))
 	switch {
 	case err == nil:

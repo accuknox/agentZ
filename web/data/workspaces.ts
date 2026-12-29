@@ -322,7 +322,11 @@ export async function replaceWorkspaceInheritedResourceSelection(
   })
 }
 
-export async function provisionWorkspace(orgSlug: string, request: CreateWorkspaceRequest) {
+export async function provisionWorkspace(
+  orgSlug: string,
+  request: CreateWorkspaceRequest,
+  key: string
+) {
   const scope = await resolveOrganizationSlug(orgSlug)
   if (scope.kind !== "ready" || !scope.organization.superadmin) {
     return
@@ -332,6 +336,7 @@ export async function provisionWorkspace(orgSlug: string, request: CreateWorkspa
   return createWorkspace({
     body: request,
     ...serverCall(),
+    headers: { "Idempotency-Key": key },
   })
 }
 

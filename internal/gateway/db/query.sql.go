@@ -2560,6 +2560,7 @@ INSERT INTO workspaces(
   slug,
   namespace,
   installation_id,
+  creation_digest,
   type,
   state,
   provisioning_attempt
@@ -2572,6 +2573,7 @@ VALUES (
   $5,
   $6,
   $7,
+  $8,
   'provisioning',
   1
 )
@@ -2585,6 +2587,7 @@ type GatewayCreateWorkspaceParams struct {
 	Slug           string        `json:"slug"`
 	Namespace      string        `json:"namespace"`
 	InstallationID pgtype.UUID   `json:"installation_id"`
+	CreationDigest pgtype.Text   `json:"creation_digest"`
 	Type           WorkspaceType `json:"type"`
 }
 
@@ -2596,6 +2599,7 @@ func (q *Queries) GatewayCreateWorkspace(ctx context.Context, arg GatewayCreateW
 		arg.Slug,
 		arg.Namespace,
 		arg.InstallationID,
+		arg.CreationDigest,
 		arg.Type,
 	)
 	return err
@@ -5485,7 +5489,7 @@ WHERE removal.installation_id = $1
 type GatewayGetInstallationRemovalRow struct {
 	InstallationID uuid.UUID          `json:"installation_id"`
 	RequestedBy    string             `json:"requested_by"`
-	RequestedAt    time.Time          `json:"requested_at"`
+	RequestedAt    pgtype.Timestamptz `json:"requested_at"`
 	Evidence       []byte             `json:"evidence"`
 	Problem        string             `json:"problem"`
 	AbandonedAt    pgtype.Timestamptz `json:"abandoned_at"`
@@ -5675,7 +5679,7 @@ func (q *Queries) GatewayGetMCPGraph(ctx context.Context, arg GatewayGetMCPGraph
 }
 
 const gatewayGetNamespaceWorkspace = `-- name: GatewayGetNamespaceWorkspace :one
-SELECT id, organization_id, name, slug, namespace, installation_id, worker_uid, type, state, provisioning_attempt, inheritance_revision, failure_reason, deleted_at, created_at, updated_at FROM workspaces WHERE namespace = $1
+SELECT id, organization_id, name, slug, namespace, installation_id, worker_uid, creation_digest, type, state, provisioning_attempt, inheritance_revision, failure_reason, deleted_at, created_at, updated_at FROM workspaces WHERE namespace = $1
 `
 
 func (q *Queries) GatewayGetNamespaceWorkspace(ctx context.Context, namespace string) (Workspace, error) {
@@ -5689,6 +5693,7 @@ func (q *Queries) GatewayGetNamespaceWorkspace(ctx context.Context, namespace st
 		&i.Namespace,
 		&i.InstallationID,
 		&i.WorkerUid,
+		&i.CreationDigest,
 		&i.Type,
 		&i.State,
 		&i.ProvisioningAttempt,
@@ -6031,7 +6036,7 @@ func (q *Queries) GatewayGetWorkflowRunByUID(ctx context.Context, arg GatewayGet
 }
 
 const gatewayGetWorkspace = `-- name: GatewayGetWorkspace :one
-SELECT workspaces.id, workspaces.organization_id, workspaces.name, workspaces.slug, workspaces.namespace, workspaces.installation_id, workspaces.worker_uid, workspaces.type, workspaces.state, workspaces.provisioning_attempt, workspaces.inheritance_revision, workspaces.failure_reason, workspaces.deleted_at, workspaces.created_at, workspaces.updated_at
+SELECT workspaces.id, workspaces.organization_id, workspaces.name, workspaces.slug, workspaces.namespace, workspaces.installation_id, workspaces.worker_uid, workspaces.creation_digest, workspaces.type, workspaces.state, workspaces.provisioning_attempt, workspaces.inheritance_revision, workspaces.failure_reason, workspaces.deleted_at, workspaces.created_at, workspaces.updated_at
 FROM workspaces
 WHERE id = $1
   AND organization_id = $2
@@ -6053,6 +6058,7 @@ func (q *Queries) GatewayGetWorkspace(ctx context.Context, arg GatewayGetWorkspa
 		&i.Namespace,
 		&i.InstallationID,
 		&i.WorkerUid,
+		&i.CreationDigest,
 		&i.Type,
 		&i.State,
 		&i.ProvisioningAttempt,
@@ -6667,7 +6673,7 @@ WITH actor_roles AS (
     AND members.disabled_at IS NULL
 )
 SELECT
-  workspaces.id, workspaces.organization_id, workspaces.name, workspaces.slug, workspaces.namespace, workspaces.installation_id, workspaces.worker_uid, workspaces.type, workspaces.state, workspaces.provisioning_attempt, workspaces.inheritance_revision, workspaces.failure_reason, workspaces.deleted_at, workspaces.created_at, workspaces.updated_at,
+  workspaces.id, workspaces.organization_id, workspaces.name, workspaces.slug, workspaces.namespace, workspaces.installation_id, workspaces.worker_uid, workspaces.creation_digest, workspaces.type, workspaces.state, workspaces.provisioning_attempt, workspaces.inheritance_revision, workspaces.failure_reason, workspaces.deleted_at, workspaces.created_at, workspaces.updated_at,
   COALESCE(installations.name, 'Hosted')::text AS placement,
   (
     SELECT COUNT(DISTINCT workspace_admins.member_id)
@@ -6771,6 +6777,7 @@ func (q *Queries) GatewayListAccessibleWorkspaces(ctx context.Context, arg Gatew
 			&i.Workspace.Namespace,
 			&i.Workspace.InstallationID,
 			&i.Workspace.WorkerUid,
+			&i.Workspace.CreationDigest,
 			&i.Workspace.Type,
 			&i.Workspace.State,
 			&i.Workspace.ProvisioningAttempt,
@@ -10324,7 +10331,7 @@ func (q *Queries) GatewayListProcessEventsAggregated(ctx context.Context, arg Ga
 }
 
 const gatewayListProvisioningWorkspaces = `-- name: GatewayListProvisioningWorkspaces :many
-SELECT workspaces.id, workspaces.organization_id, workspaces.name, workspaces.slug, workspaces.namespace, workspaces.installation_id, workspaces.worker_uid, workspaces.type, workspaces.state, workspaces.provisioning_attempt, workspaces.inheritance_revision, workspaces.failure_reason, workspaces.deleted_at, workspaces.created_at, workspaces.updated_at
+SELECT workspaces.id, workspaces.organization_id, workspaces.name, workspaces.slug, workspaces.namespace, workspaces.installation_id, workspaces.worker_uid, workspaces.creation_digest, workspaces.type, workspaces.state, workspaces.provisioning_attempt, workspaces.inheritance_revision, workspaces.failure_reason, workspaces.deleted_at, workspaces.created_at, workspaces.updated_at
 FROM workspaces
 WHERE state = 'provisioning'
   AND installation_id IS NULL
@@ -10349,6 +10356,7 @@ func (q *Queries) GatewayListProvisioningWorkspaces(ctx context.Context) ([]Work
 			&i.Namespace,
 			&i.InstallationID,
 			&i.WorkerUid,
+			&i.CreationDigest,
 			&i.Type,
 			&i.State,
 			&i.ProvisioningAttempt,
@@ -11232,7 +11240,7 @@ func (q *Queries) GatewayListWorkspaceInheritedResources(ctx context.Context, ar
 }
 
 const gatewayListWorkspacesSelectingOrganizationResource = `-- name: GatewayListWorkspacesSelectingOrganizationResource :many
-SELECT workspaces.id, workspaces.organization_id, workspaces.name, workspaces.slug, workspaces.namespace, workspaces.installation_id, workspaces.worker_uid, workspaces.type, workspaces.state, workspaces.provisioning_attempt, workspaces.inheritance_revision, workspaces.failure_reason, workspaces.deleted_at, workspaces.created_at, workspaces.updated_at
+SELECT workspaces.id, workspaces.organization_id, workspaces.name, workspaces.slug, workspaces.namespace, workspaces.installation_id, workspaces.worker_uid, workspaces.creation_digest, workspaces.type, workspaces.state, workspaces.provisioning_attempt, workspaces.inheritance_revision, workspaces.failure_reason, workspaces.deleted_at, workspaces.created_at, workspaces.updated_at
 FROM workspace_inherited_resources
 JOIN workspaces
   ON workspaces.id = workspace_inherited_resources.workspace_id
@@ -11274,6 +11282,7 @@ func (q *Queries) GatewayListWorkspacesSelectingOrganizationResource(ctx context
 			&i.Namespace,
 			&i.InstallationID,
 			&i.WorkerUid,
+			&i.CreationDigest,
 			&i.Type,
 			&i.State,
 			&i.ProvisioningAttempt,
@@ -12750,7 +12759,7 @@ func (q *Queries) GatewayPendingScheduleRestrictions(ctx context.Context, arg Ga
 }
 
 const gatewayPlacedAgentWorkspaces = `-- name: GatewayPlacedAgentWorkspaces :many
-SELECT id, organization_id, name, slug, namespace, installation_id, worker_uid, type, state, provisioning_attempt, inheritance_revision, failure_reason, deleted_at, created_at, updated_at FROM workspaces w
+SELECT id, organization_id, name, slug, namespace, installation_id, worker_uid, creation_digest, type, state, provisioning_attempt, inheritance_revision, failure_reason, deleted_at, created_at, updated_at FROM workspaces w
 WHERE w.installation_id IS NOT NULL AND w.deleted_at IS NULL AND w.state = 'ready' AND w.worker_uid IS NOT NULL
   AND EXISTS (SELECT 1 FROM agents a WHERE a.tenant_namespace = w.namespace AND a.deleting_at IS NULL)
 ORDER BY w.id
@@ -12773,6 +12782,7 @@ func (q *Queries) GatewayPlacedAgentWorkspaces(ctx context.Context) ([]Workspace
 			&i.Namespace,
 			&i.InstallationID,
 			&i.WorkerUid,
+			&i.CreationDigest,
 			&i.Type,
 			&i.State,
 			&i.ProvisioningAttempt,
@@ -14207,7 +14217,7 @@ WITH actor_roles AS (
     AND members.disabled_at IS NULL
 )
 SELECT
-  workspaces.id, workspaces.organization_id, workspaces.name, workspaces.slug, workspaces.namespace, workspaces.installation_id, workspaces.worker_uid, workspaces.type, workspaces.state, workspaces.provisioning_attempt, workspaces.inheritance_revision, workspaces.failure_reason, workspaces.deleted_at, workspaces.created_at, workspaces.updated_at
+  workspaces.id, workspaces.organization_id, workspaces.name, workspaces.slug, workspaces.namespace, workspaces.installation_id, workspaces.worker_uid, workspaces.creation_digest, workspaces.type, workspaces.state, workspaces.provisioning_attempt, workspaces.inheritance_revision, workspaces.failure_reason, workspaces.deleted_at, workspaces.created_at, workspaces.updated_at
 FROM workspaces
 WHERE workspaces.organization_id = $1
   AND workspaces.slug = $2
@@ -14256,6 +14266,7 @@ func (q *Queries) GatewayResolveWorkspaceSlug(ctx context.Context, arg GatewayRe
 		&i.Workspace.Namespace,
 		&i.Workspace.InstallationID,
 		&i.Workspace.WorkerUid,
+		&i.Workspace.CreationDigest,
 		&i.Workspace.Type,
 		&i.Workspace.State,
 		&i.Workspace.ProvisioningAttempt,

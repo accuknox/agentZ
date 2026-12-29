@@ -11,7 +11,6 @@ import (
 	"math"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +28,7 @@ import (
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	observerdb "github.com/accuknox/agentz/internal/observer/db"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -115,8 +115,8 @@ func (s *Service) copilotRefreshCatalog(ctx context.Context, claims *gatewayClai
 			owner := owners[row.Name]
 			// The saved revision carries the applied generation. An edit's
 			// precondition records the previous generation.
-			parts := strings.Split(row.Revision, ":")
-			current := len(parts) == 4 && parts[1] == owner.Uid && parts[2] == strconv.FormatInt(owner.Generation, 10)
+			tag, ok := configuration.ParseRevision(row.Revision)
+			current := ok && tag.UID == owner.Uid && tag.Generation == owner.Generation
 			if row.Outcome != "saved" || !current {
 				return selection, denied
 			}

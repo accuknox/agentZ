@@ -146,7 +146,9 @@ export async function createWorkspaceAction(
     }
   }
 
-  const result = await provisionWorkspace(orgSlug, parsed.data)
+  const key = z.uuid().safeParse(formData.get("idempotency_key"))
+  if (!key.success) return { error: "Invalid workspace creation attempt." }
+  const result = await provisionWorkspace(orgSlug, parsed.data, key.data)
   if (!result) {
     return { error: "You no longer have permission to create a Workspace." }
   }

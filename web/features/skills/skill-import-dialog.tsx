@@ -41,7 +41,7 @@ import {
   type SkillImportDecision,
 } from "@/lib/gateway/client"
 import { zAgentName, zSkillName } from "@/lib/gateway/client/zod.gen"
-import { useAttempt } from "@/hooks/use-attempt"
+import { unconfirmedSaveCodes, useAttempt } from "@/hooks/use-attempt"
 import { browserCall, type GatewayScope } from "@/lib/gateway/call"
 import { cn } from "@/lib/utils"
 
@@ -271,10 +271,9 @@ export function SkillImportDialog({
                 }),
               },
             })
+      if (!result.error || !unconfirmedSaveCodes.has(result.error.code)) operation.reset()
       if (result.error) {
         setError(result.error)
-        // A refused import is over. An unanswered one is finished by repeating it.
-        if (result.error.code !== "configuration_unavailable") operation.reset()
         toast.error(preview.length === 1 ? "Failed to import skill" : "Failed to import skills")
         return
       }

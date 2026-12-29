@@ -574,39 +574,6 @@ CREATE TABLE delegated_requests (
   key_hash BYTEA NOT NULL,
   PRIMARY KEY (grant_id, key_hash)
 );
-CREATE TABLE workspace_removals (
-  workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id),
-  installation_id UUID,
-  namespace TEXT NOT NULL,
-  uid TEXT NOT NULL,
-  evidence JSONB NOT NULL,
-  phase TEXT NOT NULL DEFAULT 'requested',
-  problem TEXT NOT NULL DEFAULT ''
-);
--- The end of an installation: confirmed by its cluster, which deletes the
--- installation, or given up without that confirmation. It can never be both,
--- and neither is undone.
-CREATE TABLE installation_removals (
-  installation_id UUID PRIMARY KEY REFERENCES installations(id),
-  requested_by TEXT NOT NULL,
-  requested_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
-  -- What the installation owned when it was frozen, without any credential.
-  evidence JSONB NOT NULL,
-  problem TEXT NOT NULL DEFAULT '',
-  abandoned_at TIMESTAMPTZ,
-  abandoned_by TEXT,
-  CHECK ((abandoned_at IS NULL) = (abandoned_by IS NULL))
-);
-
-CREATE TABLE organization_removals (
-  organization_id TEXT PRIMARY KEY REFERENCES organizations(id),
-  requested_by TEXT NOT NULL,
-  requested_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
-  evidence JSONB NOT NULL,
-  problem TEXT NOT NULL DEFAULT '',
-  completed_at TIMESTAMPTZ
-);
-
 CREATE INDEX chat_inputs_dispatch_idx ON chat_inputs(workspace_id)
 WHERE completed_at IS NULL AND (
   state IN ('queued', 'sending')

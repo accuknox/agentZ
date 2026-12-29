@@ -145,7 +145,7 @@ type Querier interface {
 	GatewayFinishChatCleanup(ctx context.Context, arg GatewayFinishChatCleanupParams) error
 	GatewayFinishCredentialRemoval(ctx context.Context, id uuid.UUID) (int64, error)
 	// The installation keeps its ID, so a late report still finds it retired. Its
-	// cluster becomes free to join a new installation.
+	// cluster becomes free to join a new installation, and its name to name one.
 	GatewayFinishInstallationRemoval(ctx context.Context, installationID uuid.UUID) (int64, error)
 	GatewayFinishOrganizationRemoval(ctx context.Context, organizationID string) (int64, error)
 	GatewayFinishScheduleDeletion(ctx context.Context, ids []uuid.UUID) error

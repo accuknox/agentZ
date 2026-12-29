@@ -3218,7 +3218,8 @@ components:
       - checks
       type: object
     ClusterRemoval:
-      description: Absent unless the cluster is being, or was, deleted or abandoned.
+      description: |
+        Absent unless the cluster is being deleted or was abandoned. A deleted cluster is no longer returned.
       properties:
         finished_at:
           format: date-time
@@ -3231,15 +3232,13 @@ components:
           type: string
         state:
           description: |
-            Deleted means the cluster confirmed removal or AgentZ deleted a registration that never joined. Abandoned means cleanup could not be verified, so data and work may remain there.
+            Abandoned means cleanup could not be verified, so data and work may remain there.
           enum:
           - pending
-          - deleted
           - abandoned
           type: string
           x-enum-varnames:
           - ClusterRemovalPending
-          - ClusterRemovalDeleted
           - ClusterRemovalAbandoned
       required:
       - state

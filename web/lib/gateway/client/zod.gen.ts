@@ -681,10 +681,11 @@ export const zClusterEnrollment = z.object({
 })
 
 /**
- * Absent unless the cluster is being, or was, deleted or abandoned.
+ * Absent unless the cluster is being deleted or was abandoned. A deleted cluster is no longer returned.
+ *
  */
 export const zClusterRemoval = z.object({
-  state: z.enum(["pending", "deleted", "abandoned"]),
+  state: z.enum(["pending", "abandoned"]),
   requested_at: z.iso.datetime({ offset: true }),
   finished_at: z.iso.datetime({ offset: true }).optional(),
   message: z.string().optional(),

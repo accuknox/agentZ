@@ -74,11 +74,9 @@ function renderPage(removal) {
 
 const live = ["Readiness", "supported", "An update is waiting.", "Capacity"]
 
-test.each([
-  ["deleted", "confirmed the removal"],
-  ["abandoned", "Cleanup was not verified"],
-])("a %s cluster keeps its history without a live state", async (state, guidance) => {
-  const html = await renderPage({ state, requested_at: at, finished_at: at })
+test("an abandoned cluster keeps its history without a live state", async () => {
+  const guidance = "Cleanup was not verified"
+  const html = await renderPage({ state: "abandoned", requested_at: at, finished_at: at })
   expect(html).toContain(guidance)
   expect(html).toContain("Last contact")
   expect(html).toContain("1.2.3")

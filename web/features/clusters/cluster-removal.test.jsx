@@ -2,8 +2,10 @@ import { expect, mock, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
-const action = async () => ({})
+const action = async () => ({ success: true })
 const dialog = mock(() => null)
+const push = mock()
+mock.module("next/navigation", () => ({ useRouter: () => ({ push }) }))
 mock.module("@/components/confirm-delete-dialog", () => ({ ConfirmDeleteDialog: dialog }))
 mock.module("@/features/clusters/actions", () => ({
   abandonClusterAction: action,
@@ -75,24 +77,19 @@ test("a pending deletion shows what it waits for", () => {
   expect(html).toContain("Abandon")
 })
 
-test("only a confirmed removal reads as one", () => {
+test("deleting from the cluster's settings returns to the cluster list", async () => {
+  dialog.mockClear()
+  render()
+  const [confirm] = dialog.mock.calls.find(([props]) => props.title === "Delete Oslo?")
+  await confirm.action()
+  expect(push).toHaveBeenCalledWith("/orgs/acme/clusters")
+})
+
+test("an abandoned cluster says its cleanup was not verified", () => {
   const abandoned = render({
     connection: "disconnected",
     removal: { state: "abandoned", requested_at: at, finished_at: at },
   })
   expect(abandoned).toContain("not verified")
-  expect(abandoned).not.toContain("confirmed the removal")
   expect(abandoned).not.toContain("<button")
-  const deleted = render({ removal: { state: "deleted", requested_at: at, finished_at: at } })
-  expect(deleted).toContain("confirmed the removal")
-  expect(deleted).not.toContain("<button")
-  const unjoined = render({
-    joined: false,
-    connection: "never_connected",
-    removal: { state: "deleted", requested_at: at, finished_at: at },
-  })
-  expect(unjoined).toContain("Registration deleted")
-  expect(unjoined).toContain("never joined")
-  expect(unjoined).not.toContain("confirmed the removal")
-  expect(unjoined).not.toContain("uninstall")
 })

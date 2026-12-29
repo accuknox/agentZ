@@ -251,7 +251,8 @@ export async function getApplicationGuardrails(
       .where(
         and(
           eq(schema.installations.id, installationId),
-          eq(schema.installations.organizationId, organizationId)
+          eq(schema.installations.organizationId, organizationId),
+          isNull(schema.installations.deletedAt)
         )
       )
     if (!cluster) return

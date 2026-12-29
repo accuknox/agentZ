@@ -897,14 +897,15 @@ export type Cluster = {
 }
 
 /**
- * Absent unless the cluster is being, or was, deleted or abandoned.
+ * Absent unless the cluster is being deleted or was abandoned. A deleted cluster is no longer returned.
+ *
  */
 export type ClusterRemoval = {
   /**
-   * Deleted means the cluster confirmed removal or AgentZ deleted a registration that never joined. Abandoned means cleanup could not be verified, so data and work may remain there.
+   * Abandoned means cleanup could not be verified, so data and work may remain there.
    *
    */
-  state: "pending" | "deleted" | "abandoned"
+  state: "pending" | "abandoned"
   requested_at: string
   finished_at?: string
   /**

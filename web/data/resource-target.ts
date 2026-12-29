@@ -2,7 +2,7 @@ import "server-only"
 
 import { headers } from "next/headers"
 import { after } from "next/server"
-import { and, asc, eq, sql } from "drizzle-orm"
+import { and, asc, eq, isNull, sql } from "drizzle-orm"
 import { getDB, schema } from "@/db"
 import { serverCall } from "@/data/gateway"
 import { getAuthSession } from "@/lib/auth"
@@ -42,7 +42,9 @@ export async function resolveResourceTarget(
       })
       .from(installations)
       .leftJoin(sql`installation_removals r`, sql`r.installation_id = ${installations.id}`)
-      .where(and(eq(installations.organizationId, organization.id), sql`r.completed_at IS NULL`))
+      .where(
+        and(eq(installations.organizationId, organization.id), isNull(installations.deletedAt))
+      )
       .orderBy(asc(sql`lower(${installations.name})`)),
     db
       .select({ id: contexts.installationId })

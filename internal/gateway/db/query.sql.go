@@ -3623,7 +3623,7 @@ func (q *Queries) GatewayFindGuardrailTraceSource(ctx context.Context, arg Gatew
 }
 
 const gatewayFindInstallation = `-- name: GatewayFindInstallation :one
-SELECT id FROM installations WHERE id = $1 AND organization_id = $2
+SELECT id FROM installations WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL
 `
 
 type GatewayFindInstallationParams struct {
@@ -3678,24 +3678,26 @@ func (q *Queries) GatewayFinishCredentialRemoval(ctx context.Context, id uuid.UU
 
 const gatewayFinishInstallationRemoval = `-- name: GatewayFinishInstallationRemoval :execrows
 WITH finished AS (
-  UPDATE installation_removals AS removal SET completed_at = clock_timestamp(), problem = ''
-  WHERE removal.installation_id = $1 AND removal.completed_at IS NULL AND removal.abandoned_at IS NULL
-  RETURNING removal.installation_id
+  UPDATE installations SET cluster_uid = NULL, placement_enabled = false, deleted_at = clock_timestamp()
+  FROM installation_removals AS removal
+  WHERE installations.id = $1 AND removal.installation_id = installations.id
+    AND installations.deleted_at IS NULL AND removal.abandoned_at IS NULL
+  RETURNING installations.id
 ), keys AS (
   UPDATE recipient_keys SET retired_at = clock_timestamp()
-  FROM finished WHERE recipient_keys.installation_id = finished.installation_id AND recipient_keys.retired_at IS NULL
+  FROM finished WHERE recipient_keys.installation_id = finished.id AND recipient_keys.retired_at IS NULL
 ), changes AS (
   UPDATE configuration_changes AS c
   SET outcome = CASE WHEN c.action = 'delete' THEN 'deleted' ELSE 'rejected' END, confirmed_at = clock_timestamp()
-  FROM finished WHERE c.installation_id = finished.installation_id::text AND c.outcome = 'pending'
+  FROM finished WHERE c.installation_id = finished.id::text AND c.outcome = 'pending'
 )
-UPDATE installations SET cluster_uid = NULL, placement_enabled = false
-FROM finished WHERE installations.id = finished.installation_id
-RETURNING pg_notify('agentz_cluster_health', installations.id::text)
+UPDATE installation_removals AS removal SET problem = ''
+FROM finished WHERE removal.installation_id = finished.id
+RETURNING pg_notify('agentz_cluster_health', removal.installation_id::text)
 `
 
 // The installation keeps its ID, so a late report still finds it retired. Its
-// cluster becomes free to join a new installation.
+// cluster becomes free to join a new installation, and its name to name one.
 func (q *Queries) GatewayFinishInstallationRemoval(ctx context.Context, installationID uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, gatewayFinishInstallationRemoval, installationID)
 	if err != nil {
@@ -3843,11 +3845,11 @@ SELECT i.id, $1::text, jsonb_build_object(
   CASE WHEN $2::boolean THEN clock_timestamp() END,
   CASE WHEN $2::boolean THEN $1::text END
 FROM installations AS i
-WHERE i.id = $3 AND i.organization_id = $4
+WHERE i.id = $3 AND i.organization_id = $4 AND i.deleted_at IS NULL
 ON CONFLICT (installation_id) DO UPDATE SET
   abandoned_at = excluded.abandoned_at, abandoned_by = excluded.abandoned_by, problem = '',
   evidence = removal.evidence || jsonb_build_object('at_abandonment', excluded.evidence)
-WHERE removal.completed_at IS NULL AND removal.abandoned_at IS NULL AND excluded.abandoned_at IS NOT NULL
+WHERE removal.abandoned_at IS NULL AND excluded.abandoned_at IS NOT NULL
 RETURNING pg_notify('agentz_cluster_health', installation_id::text)
 `
 
@@ -5461,7 +5463,7 @@ func (q *Queries) GatewayGetInstallationOrganization(ctx context.Context, id uui
 }
 
 const gatewayGetInstallationRemoval = `-- name: GatewayGetInstallationRemoval :one
-SELECT removal.installation_id, removal.requested_by, removal.requested_at, removal.evidence, removal.problem, removal.completed_at, removal.abandoned_at, removal.abandoned_by, installations.organization_id, installations.cluster_uid,
+SELECT removal.installation_id, removal.requested_by, removal.requested_at, removal.evidence, removal.problem, removal.abandoned_at, removal.abandoned_by, installations.organization_id, installations.cluster_uid, installations.deleted_at,
   EXISTS (
     SELECT FROM cluster_enrollments AS enrollment
     WHERE enrollment.installation_id = installations.id AND enrollment.confirmed_at IS NOT NULL
@@ -5478,11 +5480,11 @@ type GatewayGetInstallationRemovalRow struct {
 	RequestedAt    time.Time          `json:"requested_at"`
 	Evidence       []byte             `json:"evidence"`
 	Problem        string             `json:"problem"`
-	CompletedAt    pgtype.Timestamptz `json:"completed_at"`
 	AbandonedAt    pgtype.Timestamptz `json:"abandoned_at"`
 	AbandonedBy    pgtype.Text        `json:"abandoned_by"`
 	OrganizationID string             `json:"organization_id"`
 	ClusterUid     pgtype.UUID        `json:"cluster_uid"`
+	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
 	Admitted       bool               `json:"admitted"`
 }
 
@@ -5495,11 +5497,11 @@ func (q *Queries) GatewayGetInstallationRemoval(ctx context.Context, installatio
 		&i.RequestedAt,
 		&i.Evidence,
 		&i.Problem,
-		&i.CompletedAt,
 		&i.AbandonedAt,
 		&i.AbandonedBy,
 		&i.OrganizationID,
 		&i.ClusterUid,
+		&i.DeletedAt,
 		&i.Admitted,
 	)
 	return i, err
@@ -8186,11 +8188,7 @@ SELECT
   installations.name,
   installations.placement_enabled,
   installations.created_at,
-  -- Deletion releases the physical cluster, but its join history remains.
-  (installations.cluster_uid IS NOT NULL OR (removal.completed_at IS NOT NULL AND EXISTS (
-    SELECT FROM cluster_enrollments AS previous
-    WHERE previous.installation_id = installations.id AND previous.confirmed_at IS NOT NULL
-  )))::boolean AS joined,
+  (installations.cluster_uid IS NOT NULL)::boolean AS joined,
   cluster_enrollments.id AS enrollment_id,
   cluster_enrollments.created_at AS enrollment_created_at,
   cluster_enrollments.expires_at,
@@ -8223,7 +8221,6 @@ SELECT
   pending_key.proven_at AS pending_key_proven_at,
   removal.requested_at AS removal_requested_at,
   removal.problem AS removal_problem,
-  removal.completed_at AS removal_completed_at,
   removal.abandoned_at AS removal_abandoned_at
 FROM installations
 LEFT JOIN installation_removals AS removal ON removal.installation_id = installations.id
@@ -8241,6 +8238,7 @@ LEFT JOIN cluster_enrollments ON cluster_enrollments.id = (
   LIMIT 1
 )
 WHERE installations.organization_id = $1
+  AND installations.deleted_at IS NULL
   AND ($2::uuid IS NULL OR installations.id = $2)
 ORDER BY lower(installations.name), installations.id
 `
@@ -8283,7 +8281,6 @@ type GatewayListClustersRow struct {
 	PendingKeyProvenAt     pgtype.Timestamptz              `json:"pending_key_proven_at"`
 	RemovalRequestedAt     pgtype.Timestamptz              `json:"removal_requested_at"`
 	RemovalProblem         pgtype.Text                     `json:"removal_problem"`
-	RemovalCompletedAt     pgtype.Timestamptz              `json:"removal_completed_at"`
 	RemovalAbandonedAt     pgtype.Timestamptz              `json:"removal_abandoned_at"`
 }
 
@@ -8329,7 +8326,6 @@ func (q *Queries) GatewayListClusters(ctx context.Context, arg GatewayListCluste
 			&i.PendingKeyProvenAt,
 			&i.RemovalRequestedAt,
 			&i.RemovalProblem,
-			&i.RemovalCompletedAt,
 			&i.RemovalAbandonedAt,
 		); err != nil {
 			return nil, err
@@ -12286,9 +12282,8 @@ SELECT
       WHERE c.workspace_id = w.id AND c.operation = 'workspace_delete' AND c.completed_at IS NOT NULL
     )) AS hosted_workspaces,
   (SELECT count(*) FROM installations i
-    WHERE i.organization_id = $1 AND NOT EXISTS (
-      SELECT FROM installation_removals r
-      WHERE r.installation_id = i.id AND (r.completed_at IS NOT NULL OR r.abandoned_at IS NOT NULL)
+    WHERE i.organization_id = $1 AND i.deleted_at IS NULL AND NOT EXISTS (
+      SELECT FROM installation_removals r WHERE r.installation_id = i.id AND r.abandoned_at IS NOT NULL
     )) AS installations
 `
 
@@ -15164,9 +15159,11 @@ func (q *Queries) GatewaySetCredentialProblem(ctx context.Context, arg GatewaySe
 }
 
 const gatewaySetInstallationRemovalProblem = `-- name: GatewaySetInstallationRemovalProblem :exec
-UPDATE installation_removals SET problem = $1
-WHERE installation_id = $2 AND completed_at IS NULL AND abandoned_at IS NULL AND problem <> $1
-RETURNING pg_notify('agentz_cluster_health', installation_id::text)
+UPDATE installation_removals AS removal SET problem = $1
+FROM installations
+WHERE removal.installation_id = $2 AND installations.id = removal.installation_id
+  AND installations.deleted_at IS NULL AND removal.abandoned_at IS NULL AND removal.problem <> $1
+RETURNING pg_notify('agentz_cluster_health', removal.installation_id::text)
 `
 
 type GatewaySetInstallationRemovalProblemParams struct {

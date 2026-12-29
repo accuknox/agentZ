@@ -284,13 +284,14 @@ export const installations = pgTable(
     clusterUid: uuid("cluster_uid").unique(),
     placementEnabled: boolean("placement_enabled").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    /** Set when the cluster confirms removal. The row stays for history and frees its name. */
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (table) => [
     unique("installations_id_organization_uidx").on(table.id, table.organizationId),
-    uniqueIndex("installations_organization_name_uidx").on(
-      table.organizationId,
-      sql`lower(${table.name})`
-    ),
+    uniqueIndex("installations_organization_name_uidx")
+      .on(table.organizationId, sql`lower(${table.name})`)
+      .where(sql`${table.deletedAt} IS NULL`),
   ]
 )
 

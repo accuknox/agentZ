@@ -41,7 +41,7 @@ export const getOrganizationRemoval = cache(
     const { rows } = await getDB().$client.query<OrganizationRemoval>(
       `SELECT to_json(o.requested_at) AS "requestedAt", to_json(o.completed_at) AS "completedAt", o.problem,
          coalesce((SELECT json_agg(json_build_object('id', i.id, 'name', i.name, 'problem', coalesce(r.problem, ''),
-             'outcome', CASE WHEN r.completed_at IS NOT NULL THEN 'deleted'
+             'outcome', CASE WHEN i.deleted_at IS NOT NULL THEN 'deleted'
                WHEN r.abandoned_at IS NOT NULL THEN 'unverified' ELSE 'pending' END) ORDER BY lower(i.name))
            FROM installations i LEFT JOIN installation_removals r ON r.installation_id = i.id
            WHERE i.organization_id = o.organization_id), '[]') AS clusters,
@@ -75,7 +75,7 @@ async function organizationImpact(db: Pick<CleanupTransaction, "execute">, organ
       coalesce((SELECT json_agg(i ORDER BY i.id) FROM (
         SELECT i.id, i.name, i.cluster_uid FROM installations i
         LEFT JOIN installation_removals r ON r.installation_id=i.id
-        WHERE i.organization_id=o.id AND r.completed_at IS NULL AND r.abandoned_at IS NULL
+        WHERE i.organization_id=o.id AND i.deleted_at IS NULL AND r.abandoned_at IS NULL
       ) i), '[]') AS clusters,
       coalesce((SELECT json_agg(m ORDER BY m.id) FROM (
         SELECT m.id, m.user_id, EXISTS (

@@ -427,7 +427,6 @@ const (
 // Defines values for ClusterRemovalState.
 const (
 	ClusterRemovalAbandoned ClusterRemovalState = "abandoned"
-	ClusterRemovalDeleted   ClusterRemovalState = "deleted"
 	ClusterRemovalPending   ClusterRemovalState = "pending"
 )
 
@@ -4865,7 +4864,7 @@ type Cluster struct {
 	Name             string `json:"name"`
 	PlacementEnabled bool   `json:"placement_enabled"`
 
-	// Removal Absent unless the cluster is being, or was, deleted or abandoned.
+	// Removal Absent unless the cluster is being deleted or was abandoned. A deleted cluster is no longer returned.
 	Removal *ClusterRemoval `json:"removal,omitempty"`
 }
 
@@ -5035,7 +5034,7 @@ type ClusterReadiness struct {
 // ClusterReadinessState defines model for ClusterReadiness.State.
 type ClusterReadinessState string
 
-// ClusterRemoval Absent unless the cluster is being, or was, deleted or abandoned.
+// ClusterRemoval Absent unless the cluster is being deleted or was abandoned. A deleted cluster is no longer returned.
 type ClusterRemoval struct {
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 
@@ -5043,11 +5042,11 @@ type ClusterRemoval struct {
 	Message     *string   `json:"message,omitempty"`
 	RequestedAt time.Time `json:"requested_at"`
 
-	// State Deleted means the cluster confirmed removal or AgentZ deleted a registration that never joined. Abandoned means cleanup could not be verified, so data and work may remain there.
+	// State Abandoned means cleanup could not be verified, so data and work may remain there.
 	State ClusterRemovalState `json:"state"`
 }
 
-// ClusterRemovalState Deleted means the cluster confirmed removal or AgentZ deleted a registration that never joined. Abandoned means cleanup could not be verified, so data and work may remain there.
+// ClusterRemovalState Abandoned means cleanup could not be verified, so data and work may remain there.
 type ClusterRemovalState string
 
 // ClusterUsage defines model for ClusterUsage.

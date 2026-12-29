@@ -84,8 +84,6 @@ func (s *Service) AbandonCluster(w http.ResponseWriter, r *http.Request, id gate
 		switch {
 		case change.cluster.RemovalAbandonedAt.Valid:
 			return false, nil
-		case change.cluster.RemovalCompletedAt.Valid:
-			return false, apiutil.Conflict("This cluster was already deleted", errors.New("cluster removal is confirmed"))
 		case !change.cluster.Joined:
 			return false, apiutil.Conflict(
 				"This cluster never joined, so there is nothing to abandon. Delete it instead",
@@ -179,7 +177,7 @@ func (s *Service) retireInstallation(ctx context.Context, job *river.Job[retireI
 	if err != nil {
 		return fmt.Errorf("read installation removal: %w", err)
 	}
-	if removal.CompletedAt.Valid || removal.AbandonedAt.Valid {
+	if removal.DeletedAt.Valid || removal.AbandonedAt.Valid {
 		return s.dropInstallationJobs(ctx, id)
 	}
 	problem, delay, err := s.removeInstallation(ctx, removal)
@@ -645,9 +643,6 @@ func clusterRemoval(row gatewaydb.GatewayListClustersRow) *gatewayapi.ClusterRem
 		RequestedAt: row.RemovalRequestedAt.Time,
 	}
 	switch {
-	case row.RemovalCompletedAt.Valid:
-		view.State = gatewayapi.ClusterRemovalDeleted
-		view.FinishedAt = &row.RemovalCompletedAt.Time
 	case row.RemovalAbandonedAt.Valid:
 		view.State = gatewayapi.ClusterRemovalAbandoned
 		view.FinishedAt = &row.RemovalAbandonedAt.Time

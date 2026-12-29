@@ -1,6 +1,8 @@
 "use client"
 
+import { useEffect } from "react"
 import type { Route } from "next"
+import { useRouter } from "next/navigation"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import type { Cluster } from "@/lib/gateway/client"
 import { useClusters } from "./cluster-stream"
@@ -14,7 +16,6 @@ import { ClusterJourney } from "./cluster-journey"
 import { ClusterRemoval } from "./cluster-removal"
 import { ClusterSettings } from "./cluster-settings"
 import { RelativeDateTime } from "@/components/ui/table"
-import { isClusterRetired } from "@/lib/resource-target"
 
 export function ClusterDetail({
   organizationId,
@@ -34,9 +35,17 @@ export function ClusterDetail({
     notice,
     forbidden,
   } = useClusters(organizationId, [initial], initial.id)
-  if (forbidden || !cluster) return <AdministrationState kind="forbidden" />
+  const router = useRouter()
+  const clustersPage = `/orgs/${orgSlug}/clusters` as Route
+  const deleted = !forbidden && !cluster
+  useEffect(() => {
+    if (deleted) router.replace(clustersPage)
+  }, [clustersPage, deleted, router])
+  if (forbidden) return <AdministrationState kind="forbidden" />
+  if (!cluster) return null
   const { connection, dependencies, removal } = cluster
-  const retired = isClusterRetired(cluster)
+  // An abandoned cluster is gone for good, so its last report is only history.
+  const abandoned = removal?.state === "abandoned"
 
   return (
     <>
@@ -71,7 +80,7 @@ export function ClusterDetail({
             ) : null}
           </>
         }
-        parents={[{ href: `/orgs/${orgSlug}/clusters` as Route, label: "Clusters" }]}
+        parents={[{ href: clustersPage, label: "Clusters" }]}
         title={cluster.name}
       />
       <div className="min-w-0">
@@ -82,14 +91,14 @@ export function ClusterDetail({
           orgSlug={orgSlug}
           canRegister={canRegister}
         >
-          {!retired ? (
+          {!abandoned ? (
             <ClusterEnrollment canRegister={canRegister} cluster={cluster} orgSlug={orgSlug} />
           ) : null}
-          {cluster.joined && !retired ? <ClusterConnection cluster={cluster} /> : null}
+          {cluster.joined && !abandoned ? <ClusterConnection cluster={cluster} /> : null}
           {cluster.joined && !removal ? (
             <ClusterEncryptionKey cluster={cluster} orgSlug={orgSlug} />
           ) : null}
-          {cluster.joined && !retired && (cluster.capacity || !removal) ? (
+          {cluster.joined && !abandoned && (cluster.capacity || !removal) ? (
             <ClusterCapacity
               capacity={cluster.capacity}
               connected={connection.state === "connected"}

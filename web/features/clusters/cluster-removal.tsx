@@ -1,6 +1,8 @@
 "use client"
 
 import { useState } from "react"
+import type { Route } from "next"
+import { useRouter } from "next/navigation"
 import { CircleAlert, Trash2, Unlink } from "lucide-react"
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -26,6 +28,7 @@ const dependencyLabels: [keyof ClusterDependencies, one: string, many: string][]
 
 /** Deletes a cluster, or gives up on one whose cleanup cannot be confirmed. */
 export function ClusterRemoval({ cluster, orgSlug }: { cluster: Cluster; orgSlug: string }) {
+  const router = useRouter()
   const [confirming, setConfirming] = useState<"delete" | "abandon">()
   const { joined, removal } = cluster
   const finished = removal?.finished_at ? (
@@ -68,15 +71,6 @@ export function ClusterRemoval({ cluster, orgSlug }: { cluster: Cluster; orgSlug
           </AlertDescription>
         </Alert>
       ) : null}
-      {removal?.state === "deleted" ? (
-        <p className="text-sm text-muted-foreground">
-          {joined ? "The cluster confirmed the removal" : "Registration deleted"}
-          {finished}.{" "}
-          {joined
-            ? "Its administrator can now uninstall AgentZ. Dependencies they manage were left in place."
-            : "This cluster never joined."}
-        </p>
-      ) : null}
       {pending ? (
         <p className="text-sm" role="status">
           {removal.message ?? "Deletion requested."}
@@ -116,6 +110,7 @@ export function ClusterRemoval({ cluster, orgSlug }: { cluster: Cluster; orgSlug
       ) : null}
       <DeleteClusterDialog
         cluster={cluster}
+        onDeleted={() => router.push(`/orgs/${orgSlug}/clusters` as Route)}
         onOpenChange={(open) => open || setConfirming(undefined)}
         open={confirming === "delete"}
         orgSlug={orgSlug}
@@ -138,18 +133,24 @@ export function DeleteClusterDialog({
   orgSlug,
   open,
   onOpenChange,
+  onDeleted,
 }: {
   cluster: Cluster
   orgSlug: string
   open: boolean
   onOpenChange: (open: boolean) => void
+  onDeleted?: () => void
 }) {
   return (
     <ConfirmDeleteDialog
-      action={() => deleteClusterAction(orgSlug, cluster.id)}
+      action={async () => {
+        const result = await deleteClusterAction(orgSlug, cluster.id)
+        if (result.success) onDeleted?.()
+        return result
+      }}
       description={
         cluster.joined
-          ? "Deletion finishes when the cluster confirms. If disconnected, rejoin it to finish."
+          ? "Deletion finishes when the cluster confirms. Its administrator can then uninstall AgentZ. If disconnected, rejoin it to finish."
           : "This deletes the registration and cancels any unused invitation. The cluster does not need to connect."
       }
       onOpenChange={onOpenChange}

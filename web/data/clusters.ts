@@ -1,7 +1,7 @@
 import "server-only"
 
 import { randomUUID } from "node:crypto"
-import { eq, sql } from "drizzle-orm"
+import { and, eq, isNull, sql } from "drizzle-orm"
 import { cache } from "react"
 import { z } from "zod"
 import { serverCall } from "@/data/gateway"
@@ -24,7 +24,7 @@ export async function hasClusters(organizationId: string) {
   const rows = await getDB()
     .select({ id: installations.id })
     .from(installations)
-    .where(eq(installations.organizationId, organizationId))
+    .where(and(eq(installations.organizationId, organizationId), isNull(installations.deletedAt)))
     .limit(1)
   return rows.length > 0
 }

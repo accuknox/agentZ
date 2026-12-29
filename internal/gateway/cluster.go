@@ -295,9 +295,8 @@ func (s *Service) changeCluster(ctx context.Context, clusterID uuid.UUID, action
 	if len(rows) == 0 {
 		return none, clusterNotFound(clusterID)
 	}
-	retired := rows[0].RemovalCompletedAt.Valid || rows[0].RemovalAbandonedAt.Valid
-	if retired && action != clusterDelete && action != clusterAbandon {
-		return none, apiutil.Conflict("This cluster was removed and cannot be changed", errors.New("installation is retired"))
+	if rows[0].RemovalAbandonedAt.Valid && action != clusterDelete && action != clusterAbandon {
+		return none, apiutil.Conflict("This cluster was abandoned and cannot be changed", errors.New("installation was abandoned"))
 	}
 	changed, err := change(ctx, tx, clusterChange{
 		organizationID: claims.OrganizationID,

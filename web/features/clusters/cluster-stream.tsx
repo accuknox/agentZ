@@ -26,7 +26,8 @@ export function useClusters(organizationId: string, initial: Cluster[], clusterI
             fetch: async (input, init) => {
               const response = await gatewayAuthenticatedFetch(input, init, organizationId)
               if (!signal.aborted && [401, 403, 404].includes(response.status)) {
-                setForbidden(true)
+                if (response.status === 404) setRows([])
+                else setForbidden(true)
                 controller.abort()
               }
               return response

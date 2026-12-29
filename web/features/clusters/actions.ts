@@ -108,21 +108,18 @@ export async function disconnectClusterAction(
 }
 
 export async function deleteClusterAction(orgSlug: string, clusterId: string): Promise<FormState> {
-  return endCluster(deleteCluster, orgSlug, clusterId)
+  const request = await clusterRequest(orgSlug, clusterId)
+  if (!request) return { error: forbidden }
+  const { error } = await deleteCluster(request)
+  if (error) return { error }
+  // Revalidating would render the deleted cluster's page again before the caller leaves it.
+  return { success: true }
 }
 
 export async function abandonClusterAction(orgSlug: string, clusterId: string): Promise<FormState> {
-  return endCluster(abandonCluster, orgSlug, clusterId)
-}
-
-async function endCluster(
-  send: typeof deleteCluster | typeof abandonCluster,
-  orgSlug: string,
-  clusterId: string
-): Promise<FormState> {
   const request = await clusterRequest(orgSlug, clusterId)
   if (!request) return { error: forbidden }
-  const { error } = await send(request)
+  const { error } = await abandonCluster(request)
   if (error) return { error }
   revalidatePath(`/orgs/${orgSlug}/clusters`)
   refresh()

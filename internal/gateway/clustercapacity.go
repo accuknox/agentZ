@@ -98,10 +98,7 @@ func clusterAvailability(cluster gatewayapi.Cluster) gatewayapi.ClusterAvailabil
 	enrollment, connection := cluster.Enrollment, cluster.Connection
 	if removal := cluster.Removal; removal != nil {
 		message := "This cluster is being deleted."
-		switch removal.State {
-		case gatewayapi.ClusterRemovalDeleted:
-			message = "This cluster was deleted."
-		case gatewayapi.ClusterRemovalAbandoned:
+		if removal.State == gatewayapi.ClusterRemovalAbandoned {
 			message = "This cluster was abandoned. Data and work may remain on it."
 		}
 		return unavailable(gatewayapi.ClusterCauseRemoved, message)

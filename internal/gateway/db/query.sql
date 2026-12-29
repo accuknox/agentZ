@@ -1507,7 +1507,7 @@ WHERE id = sqlc.arg(organization_id)
 FOR UPDATE;
 
 -- name: GatewayFindInstallation :one
-SELECT id FROM installations WHERE id = @id AND organization_id = @organization_id;
+SELECT id FROM installations WHERE id = @id AND organization_id = @organization_id AND deleted_at IS NULL;
 
 -- name: GatewaySetClusterPlacement :exec
 UPDATE installations SET placement_enabled = @placement_enabled
@@ -4688,11 +4688,7 @@ SELECT
   installations.name,
   installations.placement_enabled,
   installations.created_at,
-  -- Deletion releases the physical cluster, but its join history remains.
-  (installations.cluster_uid IS NOT NULL OR (removal.completed_at IS NOT NULL AND EXISTS (
-    SELECT FROM cluster_enrollments AS previous
-    WHERE previous.installation_id = installations.id AND previous.confirmed_at IS NOT NULL
-  )))::boolean AS joined,
+  (installations.cluster_uid IS NOT NULL)::boolean AS joined,
   cluster_enrollments.id AS enrollment_id,
   cluster_enrollments.created_at AS enrollment_created_at,
   cluster_enrollments.expires_at,
@@ -4725,7 +4721,6 @@ SELECT
   pending_key.proven_at AS pending_key_proven_at,
   removal.requested_at AS removal_requested_at,
   removal.problem AS removal_problem,
-  removal.completed_at AS removal_completed_at,
   removal.abandoned_at AS removal_abandoned_at
 FROM installations
 LEFT JOIN installation_removals AS removal ON removal.installation_id = installations.id
@@ -4743,6 +4738,7 @@ LEFT JOIN cluster_enrollments ON cluster_enrollments.id = (
   LIMIT 1
 )
 WHERE installations.organization_id = @organization_id
+  AND installations.deleted_at IS NULL
   AND (sqlc.narg(installation_id)::uuid IS NULL OR installations.id = sqlc.narg(installation_id))
 ORDER BY lower(installations.name), installations.id;
 
@@ -5744,15 +5740,15 @@ SELECT i.id, @actor_id::text, jsonb_build_object(
   CASE WHEN @abandon::boolean THEN clock_timestamp() END,
   CASE WHEN @abandon::boolean THEN @actor_id::text END
 FROM installations AS i
-WHERE i.id = @installation_id AND i.organization_id = @organization_id
+WHERE i.id = @installation_id AND i.organization_id = @organization_id AND i.deleted_at IS NULL
 ON CONFLICT (installation_id) DO UPDATE SET
   abandoned_at = excluded.abandoned_at, abandoned_by = excluded.abandoned_by, problem = '',
   evidence = removal.evidence || jsonb_build_object('at_abandonment', excluded.evidence)
-WHERE removal.completed_at IS NULL AND removal.abandoned_at IS NULL AND excluded.abandoned_at IS NOT NULL
+WHERE removal.abandoned_at IS NULL AND excluded.abandoned_at IS NOT NULL
 RETURNING pg_notify('agentz_cluster_health', installation_id::text);
 
 -- name: GatewayGetInstallationRemoval :one
-SELECT removal.*, installations.organization_id, installations.cluster_uid,
+SELECT removal.*, installations.organization_id, installations.cluster_uid, installations.deleted_at,
   EXISTS (
     SELECT FROM cluster_enrollments AS enrollment
     WHERE enrollment.installation_id = installations.id AND enrollment.confirmed_at IS NOT NULL
@@ -5763,9 +5759,11 @@ JOIN installations ON installations.id = removal.installation_id
 WHERE removal.installation_id = @installation_id;
 
 -- name: GatewaySetInstallationRemovalProblem :exec
-UPDATE installation_removals SET problem = @problem
-WHERE installation_id = @installation_id AND completed_at IS NULL AND abandoned_at IS NULL AND problem <> @problem
-RETURNING pg_notify('agentz_cluster_health', installation_id::text);
+UPDATE installation_removals AS removal SET problem = @problem
+FROM installations
+WHERE removal.installation_id = @installation_id AND installations.id = removal.installation_id
+  AND installations.deleted_at IS NULL AND removal.abandoned_at IS NULL AND removal.problem <> @problem
+RETURNING pg_notify('agentz_cluster_health', removal.installation_id::text);
 
 -- name: GatewayInstallationDependencies :one
 -- Counts what the installation still has to run or settle.
@@ -5793,22 +5791,24 @@ WHERE installation_id = @installation_id AND state NOT IN ('replaced', 'closed',
 
 -- name: GatewayFinishInstallationRemoval :execrows
 -- The installation keeps its ID, so a late report still finds it retired. Its
--- cluster becomes free to join a new installation.
+-- cluster becomes free to join a new installation, and its name to name one.
 WITH finished AS (
-  UPDATE installation_removals AS removal SET completed_at = clock_timestamp(), problem = ''
-  WHERE removal.installation_id = @installation_id AND removal.completed_at IS NULL AND removal.abandoned_at IS NULL
-  RETURNING removal.installation_id
+  UPDATE installations SET cluster_uid = NULL, placement_enabled = false, deleted_at = clock_timestamp()
+  FROM installation_removals AS removal
+  WHERE installations.id = @installation_id AND removal.installation_id = installations.id
+    AND installations.deleted_at IS NULL AND removal.abandoned_at IS NULL
+  RETURNING installations.id
 ), keys AS (
   UPDATE recipient_keys SET retired_at = clock_timestamp()
-  FROM finished WHERE recipient_keys.installation_id = finished.installation_id AND recipient_keys.retired_at IS NULL
+  FROM finished WHERE recipient_keys.installation_id = finished.id AND recipient_keys.retired_at IS NULL
 ), changes AS (
   UPDATE configuration_changes AS c
   SET outcome = CASE WHEN c.action = 'delete' THEN 'deleted' ELSE 'rejected' END, confirmed_at = clock_timestamp()
-  FROM finished WHERE c.installation_id = finished.installation_id::text AND c.outcome = 'pending'
+  FROM finished WHERE c.installation_id = finished.id::text AND c.outcome = 'pending'
 )
-UPDATE installations SET cluster_uid = NULL, placement_enabled = false
-FROM finished WHERE installations.id = finished.installation_id
-RETURNING pg_notify('agentz_cluster_health', installations.id::text);
+UPDATE installation_removals AS removal SET problem = ''
+FROM finished WHERE removal.installation_id = finished.id
+RETURNING pg_notify('agentz_cluster_health', removal.installation_id::text);
 
 -- name: GatewayAbandonInstallation :exec
 -- Nothing here claims that the cluster removed anything. Encrypted values are
@@ -5875,9 +5875,8 @@ SELECT
       WHERE c.workspace_id = w.id AND c.operation = 'workspace_delete' AND c.completed_at IS NOT NULL
     )) AS hosted_workspaces,
   (SELECT count(*) FROM installations i
-    WHERE i.organization_id = @organization_id AND NOT EXISTS (
-      SELECT FROM installation_removals r
-      WHERE r.installation_id = i.id AND (r.completed_at IS NOT NULL OR r.abandoned_at IS NOT NULL)
+    WHERE i.organization_id = @organization_id AND i.deleted_at IS NULL AND NOT EXISTS (
+      SELECT FROM installation_removals r WHERE r.installation_id = i.id AND r.abandoned_at IS NOT NULL
     )) AS installations;
 
 -- name: GatewaySetOrganizationRemovalProblem :exec

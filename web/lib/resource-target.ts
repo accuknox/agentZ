@@ -7,11 +7,6 @@ export function isClusterTarget(cluster: Cluster) {
   return !cluster.removal
 }
 
-/** A retired cluster is deleted or abandoned for good, so its last report is only history. */
-export function isClusterRetired({ removal }: Pick<Cluster, "removal">) {
-  return removal !== undefined && removal.state !== "pending"
-}
-
 export function workspacePlacements(clusters: Cluster[]) {
   const placements = clusters
     .filter(isClusterTarget)

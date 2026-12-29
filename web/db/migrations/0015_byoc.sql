@@ -5,11 +5,12 @@ CREATE TABLE "installations" (
 	"name" text NOT NULL,
 	"cluster_uid" uuid,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"deleted_at" timestamp with time zone,
 	CONSTRAINT "installations_cluster_uid_unique" UNIQUE("cluster_uid")
 );
 --> statement-breakpoint
 ALTER TABLE "installations" ADD CONSTRAINT "installations_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-CREATE UNIQUE INDEX "installations_organization_name_uidx" ON "installations" USING btree ("organization_id",lower("name"));
+CREATE UNIQUE INDEX "installations_organization_name_uidx" ON "installations" USING btree ("organization_id",lower("name")) WHERE "installations"."deleted_at" IS NULL;
 --> statement-breakpoint
 ALTER TABLE "installations" ADD COLUMN "placement_enabled" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "workspaces" ADD COLUMN "installation_id" uuid;--> statement-breakpoint

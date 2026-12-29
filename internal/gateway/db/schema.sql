@@ -579,8 +579,9 @@ CREATE TABLE workspace_removals (
   phase TEXT NOT NULL DEFAULT 'requested',
   problem TEXT NOT NULL DEFAULT ''
 );
--- The end of an installation: confirmed by its cluster, or given up without
--- that confirmation. It can never be both, and neither is undone.
+-- The end of an installation: confirmed by its cluster, which deletes the
+-- installation, or given up without that confirmation. It can never be both,
+-- and neither is undone.
 CREATE TABLE installation_removals (
   installation_id UUID PRIMARY KEY REFERENCES installations(id),
   requested_by TEXT NOT NULL,
@@ -588,10 +589,8 @@ CREATE TABLE installation_removals (
   -- What the installation owned when it was frozen, without any credential.
   evidence JSONB NOT NULL,
   problem TEXT NOT NULL DEFAULT '',
-  completed_at TIMESTAMPTZ,
   abandoned_at TIMESTAMPTZ,
   abandoned_by TEXT,
-  CHECK (completed_at IS NULL OR abandoned_at IS NULL),
   CHECK ((abandoned_at IS NULL) = (abandoned_by IS NULL))
 );
 

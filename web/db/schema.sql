@@ -269,6 +269,7 @@ CREATE TABLE "installations" (
 	"cluster_uid" uuid,
 	"placement_enabled" boolean DEFAULT false NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"deleted_at" timestamp with time zone,
 	CONSTRAINT "installations_cluster_uid_unique" UNIQUE("cluster_uid"),
 	CONSTRAINT "installations_id_organization_uidx" UNIQUE("id","organization_id")
 );
@@ -903,7 +904,7 @@ CREATE INDEX "event_trail_events_workspace_created_idx" ON "event_trail_events" 
 CREATE INDEX "event_trail_events_organization_actor_created_idx" ON "event_trail_events" USING btree ("organization_id","actor_id","created_at","id");
 CREATE INDEX "event_trail_events_created_idx" ON "event_trail_events" USING btree ("created_at");
 CREATE INDEX "external_agents_workspace_idx" ON "external_agents" USING btree ("organization_id","workspace_id");
-CREATE UNIQUE INDEX "installations_organization_name_uidx" ON "installations" USING btree ("organization_id",lower("name"));
+CREATE UNIQUE INDEX "installations_organization_name_uidx" ON "installations" USING btree ("organization_id",lower("name")) WHERE "installations"."deleted_at" IS NULL;
 CREATE INDEX "invitation_roles_role_organization_idx" ON "invitation_roles" USING btree ("role_id","organization_id");
 CREATE INDEX "member_roles_role_organization_idx" ON "member_roles" USING btree ("role_id","organization_id");
 CREATE INDEX "oauth_client_origins_origin_index" ON "oauth_client_origins" USING btree ("origin");

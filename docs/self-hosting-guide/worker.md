@@ -117,6 +117,37 @@ tier:
       example.com/pool: agents
 ```
 
+## Allow compute history (optional)
+
+If you installed Prometheus from the prerequisites, run this on the worker cluster. It allows
+the preflight check and the worker to query prometheus.
+
+```bash
+kubectl apply -n agentz-system -f - <<'EOF'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prometheus-worker
+spec:
+  podSelector:
+    matchLabels:
+      operator.prometheus.io/name: kube-prometheus-stack-prometheus
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: agentz
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [preflight, worker]
+      ports:
+        - protocol: TCP
+          port: 9090
+EOF
+```
+
 ## Check the cluster
 
 Before you install the worker, install and run the preflight checks.

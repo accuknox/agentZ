@@ -933,3 +933,12 @@ export function renderMcpServerIcon(mcpURL: string, props: SVGProps<SVGSVGElemen
   const Icon = findMcpServerByURL(mcpURL)?.icon ?? Cable
   return <Icon {...props} />
 }
+
+export function defaultMcpConnectionName(providerName: string): string {
+  return providerName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32)
+    .replace(/-+$/g, "")
+}

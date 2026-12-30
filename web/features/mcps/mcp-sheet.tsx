@@ -36,6 +36,7 @@ import {
 import { toast } from "sonner"
 import { ExtraHeaders, McpAuthentication, useAuthRequirements } from "./mcp-authentication"
 import { conditionalFormFields, useMcpDiscovery } from "./mcp-discovery"
+import { defaultMcpConnectionName } from "./catalog"
 import { ServerURLField } from "./server-url-field"
 
 type SubmitMcpAction = (action: McpFormInput) => Promise<McpResult>
@@ -145,9 +146,19 @@ export function McpSheet({
     flowId: oauthPopupFlowId,
     open: openOAuthPopup,
   } = useOAuthPopup("mcp-oauth")
+  const autoFilledNameRef = React.useRef<string | undefined>(undefined)
+  function handleProviderSelect(providerName: string) {
+    const currentName = form.getValues("name").trim()
+    if (currentName && currentName !== autoFilledNameRef.current) return
+    const suggested = defaultMcpConnectionName(providerName)
+    if (!suggested) return
+    autoFilledNameRef.current = suggested
+    setValue("name", suggested, { shouldValidate: true })
+  }
   function finish() {
     toast.success("MCP connection created")
     setSubmitError(undefined)
+    autoFilledNameRef.current = undefined
     reset(defaultFormValues)
     setOpen(false)
     startTransition(() => router.refresh())
@@ -307,6 +318,7 @@ export function McpSheet({
                   control={form.control}
                   authMode={authMode}
                   endpointError={errors.endpoint_url}
+                  onProviderSelectAction={handleProviderSelect}
                   {...endpoint}
                 />
                 {authMode === "none" ? null : (

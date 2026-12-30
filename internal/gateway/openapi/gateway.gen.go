@@ -4928,11 +4928,8 @@ type ClusterConnection struct {
 	Readiness     ClusterReadiness `json:"readiness"`
 
 	// State Incompatible means the worker reached AgentZ but their versions cannot talk to each other. Work inside a disconnected cluster can continue.
-	State ClusterConnectionState `json:"state"`
-
-	// UpdateNotice Why an update that the cluster's administrator authorized is not installed. The cluster keeps working. Show it as is.
-	UpdateNotice  *string `json:"update_notice,omitempty"`
-	WorkerVersion *string `json:"worker_version,omitempty"`
+	State         ClusterConnectionState `json:"state"`
+	WorkerVersion *string                `json:"worker_version,omitempty"`
 }
 
 // ClusterConnectionState Incompatible means the worker reached AgentZ but their versions cannot talk to each other. Work inside a disconnected cluster can continue.

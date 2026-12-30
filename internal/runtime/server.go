@@ -11,8 +11,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
 	baoapi "github.com/openbao/openbao/api/v2"
@@ -28,7 +26,6 @@ import (
 	"github.com/accuknox/agentz/internal/runtime/runtimepb"
 	"github.com/accuknox/agentz/internal/skill"
 	"github.com/accuknox/agentz/internal/workflow"
-	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 // Config describes the cluster the runtime acts on.
@@ -55,8 +52,6 @@ type Config struct {
 	// StepFiles reads this cluster's bucket. Step file downloads are
 	// unsupported without it. Its PublicEndpoint allows direct downloads.
 	StepFiles *StepFiles
-	// Updates tells that this cluster installs authorized releases itself.
-	Updates bool
 	// Skills stores this cluster's immutable skills. Skill operations are
 	// unsupported without it.
 	Skills *skill.Client
@@ -172,32 +167,12 @@ func (r *readiness) status(ctx context.Context) *runtimepb.Status {
 		current.WorkflowResultsPending = r.cfg.WorkflowResults.pending.Load()
 	}
 	current.StepResultsPending = pendingSteps(ctx, r.cfg.Client)
-	current.UpdateNotice = r.updateNotice(ctx)
 	capacity, err := readCapacity(ctx, r.cfg.Client)
 	if err != nil {
 		slog.WarnContext(ctx, "read cluster capacity", slog.Any("err", err))
 	}
 	current.Capacity = capacity
 	return current
-}
-
-// updateNotice explains an update that waits for work or for an administrator.
-// It never affects readiness, so the cluster keeps accepting work.
-func (r *readiness) updateNotice(ctx context.Context) string {
-	if !r.cfg.Updates {
-		return ""
-	}
-	var installation agentzv1alpha1.Installation
-	err := r.cfg.Client.Get(ctx, client.ObjectKey{Name: agentzv1alpha1.InstallationName}, &installation)
-	if err != nil {
-		slog.WarnContext(ctx, "check for update notices", slog.Any("err", err))
-		return ""
-	}
-	update := apimeta.FindStatusCondition(installation.Status.Conditions, agentzv1alpha1.InstallationConditionUpToDate)
-	if update == nil || update.Status == metav1.ConditionTrue {
-		return ""
-	}
-	return update.Message
 }
 
 func (r *readiness) kubernetes(ctx context.Context) *runtimepb.Check {

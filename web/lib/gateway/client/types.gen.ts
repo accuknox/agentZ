@@ -966,11 +966,6 @@ export type ClusterConnection = {
    * How to resolve an incompatible connection. Show it as is.
    */
   guidance?: string
-  /**
-   * Why an update that the cluster's administrator authorized is not installed. The cluster keeps working. Show it as is.
-   *
-   */
-  update_notice?: string
   readiness: ClusterReadiness
   features: Array<ClusterFeature>
 }

@@ -2,7 +2,6 @@ import { expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 import { ClusterConnection } from "./cluster-connection"
 
-const notice = "The update to 1.1.0 is waiting for all agents to sleep. Awake now: 2"
 const guidance =
   "This worker is too old for workflows. Ask the cluster's administrator to upgrade it."
 
@@ -27,18 +26,11 @@ function render(connection) {
   )
 }
 
-test("a pending update is explained while the cluster stays ready", () => {
-  const html = render({ update_notice: notice })
-  expect(html).toContain(notice)
-  expect(html).toContain(">Ready</span>")
-})
-
 test("only the unsupported feature is listed for a mixed version", () => {
   const html = render({}).replaceAll("&#x27;", "'")
   expect(html).toContain(guidance)
   expect(html).toContain("1 of 2 supported")
   expect(html).not.toContain("Workspaces")
-  expect(html).not.toContain(notice)
 })
 
 test("an incompatible worker shows common guidance once and marks its retained data", () => {

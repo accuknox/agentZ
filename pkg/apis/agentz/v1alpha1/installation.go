@@ -40,18 +40,6 @@ const (
 
 	// InstallationConditionClaudeSubscription records the last organization decision received from the control plane.
 	InstallationConditionClaudeSubscription = "ClaudeSubscriptionAllowed"
-
-	// InstallationConditionUpToDate indicates no authorized update is pending.
-	// It exists only on clusters with automatic updates.
-	InstallationConditionUpToDate = "UpToDate"
-	// InstallationReasonUpdateCurrent indicates there is nothing to update.
-	InstallationReasonUpdateCurrent = "Current"
-	// InstallationReasonUpdateDeferred indicates the update waits for running
-	// work.
-	InstallationReasonUpdateDeferred = "Deferred"
-	// InstallationReasonUpdateActionRequired indicates the update cannot go on
-	// without the cluster's administrator.
-	InstallationReasonUpdateActionRequired = "ActionRequired"
 )
 
 // InstallationIdentity names the installation a cluster belongs to. It

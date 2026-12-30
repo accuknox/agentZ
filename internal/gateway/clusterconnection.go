@@ -180,9 +180,6 @@ func clusterConnection(row gatewaydb.GatewayListClustersRow) gatewayapi.ClusterC
 	}
 	if reported != nil {
 		view.Readiness = clusterReadiness(reported)
-		if notice := reported.GetUpdateNotice(); notice != "" {
-			view.UpdateNotice = &notice
-		}
 	}
 	contracts := runtimepb.Contracts()
 	for _, name := range slices.Sorted(maps.Keys(contracts)) {

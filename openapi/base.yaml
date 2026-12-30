@@ -10818,11 +10818,6 @@ components:
         guidance:
           type: string
           description: How to resolve an incompatible connection. Show it as is.
-        update_notice:
-          type: string
-          description: >
-            Why an update that the cluster's administrator authorized is not
-            installed. The cluster keeps working. Show it as is.
         readiness:
           $ref: '#/components/schemas/ClusterReadiness'
         features:

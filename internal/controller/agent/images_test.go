@@ -51,7 +51,6 @@ func TestReleaseWaitsForWorkInFlight(t *testing.T) {
 			h.assertImage("old")
 			before := h.deployment(h.agent.Name).Spec.Template
 
-			// Work was admitted after the updater found the cluster idle.
 			h.gateway.inFlight.Store(true)
 			h.upgrade("new")
 			for range 3 {

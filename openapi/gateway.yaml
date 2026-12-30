@@ -3015,10 +3015,6 @@ components:
           - ClusterConnectionConnected
           - ClusterConnectionDisconnected
           - ClusterConnectionIncompatible
-        update_notice:
-          description: |
-            Why an update that the cluster's administrator authorized is not installed. The cluster keeps working. Show it as is.
-          type: string
         worker_version:
           type: string
       required:

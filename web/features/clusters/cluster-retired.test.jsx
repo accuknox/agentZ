@@ -84,7 +84,6 @@ const cluster = {
     state: "connected",
     last_contact_at: at,
     worker_version: "1.2.3",
-    update_notice: "An update is waiting.",
     readiness: { state: "ready", observed_at: at, checks: [] },
     features: [{ name: "Workflows", label: "workflows", state: "available" }],
   },
@@ -111,7 +110,7 @@ function renderPage(removal) {
   )
 }
 
-const live = ["Readiness", "supported", "An update is waiting.", "Capacity"]
+const live = ["Readiness", "supported", "Capacity"]
 
 test("an abandoned cluster keeps its history without a live state", async () => {
   const guidance = "Cleanup was not verified"

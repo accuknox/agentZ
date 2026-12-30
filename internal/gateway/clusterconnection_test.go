@@ -61,14 +61,10 @@ func TestClusterListenerRecoversAfterPortConflict(t *testing.T) {
 	}
 }
 
-// TestMixedVersionsKeepCompatibleFeatures reads the status of an older worker
-// whose update is waiting.
 func TestMixedVersionsKeepCompatibleFeatures(t *testing.T) {
 	t.Parallel()
-	const notice = "The update to 1.1.0 is waiting for all agents to sleep. Awake now: 1"
 	status := &runtimepb.Status{
-		Checks:       []*runtimepb.Check{{Name: "manager", Ready: true}},
-		UpdateNotice: notice,
+		Checks: []*runtimepb.Check{{Name: "manager", Ready: true}},
 	}
 	for name, contract := range runtimepb.Contracts() {
 		if name == "Delegations" {
@@ -92,22 +88,25 @@ func TestMixedVersionsKeepCompatibleFeatures(t *testing.T) {
 		ProtocolMax:   pgtype.Int8{Int64: link.ProtocolMax, Valid: true},
 		Status:        stored,
 	})
-	if connection.UpdateNotice == nil || *connection.UpdateNotice != notice {
-		t.Errorf("update notice = %v", connection.UpdateNotice)
+	warnings := map[string]string{
+		"Workflows":   "This worker is too old for workflows. Ask the cluster's administrator to upgrade it.",
+		"Delegations": "This cluster doesn’t offer external model and MCP access. Ask the cluster’s administrator to check its settings and version.",
 	}
 	for _, feature := range connection.Features {
-		want := gatewayapi.ClusterFeatureAvailable
-		if feature.Name == "Workflows" || feature.Name == "Delegations" {
-			want = gatewayapi.ClusterFeatureIncompatible
+		message, incompatible := warnings[feature.Name]
+		if !incompatible {
+			if feature.State != gatewayapi.ClusterFeatureAvailable || feature.Guidance != nil {
+				t.Errorf("%s should remain available without a warning", feature.Name)
+			}
+			continue
 		}
-		const missing = "This cluster doesn’t offer external model and MCP access. Ask the cluster’s administrator to check its settings and version."
-		guided := feature.Guidance != nil
-		if feature.Name == "Delegations" && guided && *feature.Guidance != missing {
-			t.Errorf("missing optional capability reported as a version mismatch: %s", *feature.Guidance)
+		if feature.State != gatewayapi.ClusterFeatureIncompatible || feature.Guidance == nil || *feature.Guidance != message {
+			t.Errorf("%s should be incompatible with guidance %q", feature.Name, message)
 		}
-		if feature.State != want || guided != (want == gatewayapi.ClusterFeatureIncompatible) {
-			t.Errorf("%s is %s with guidance %v, want %s", feature.Name, feature.State, feature.Guidance, want)
-		}
+		delete(warnings, feature.Name)
+	}
+	if len(warnings) != 0 {
+		t.Errorf("missing feature warnings: %v", warnings)
 	}
 	available := clusterAvailability(gatewayapi.Cluster{
 		Joined:     true,
@@ -115,6 +114,6 @@ func TestMixedVersionsKeepCompatibleFeatures(t *testing.T) {
 		Connection: connection,
 	})
 	if available.State != gatewayapi.ClusterAvailable {
-		t.Errorf("a waiting update made the cluster %s: %v", available.State, available.Message)
+		t.Errorf("mixed versions made the cluster %s: %v", available.State, available.Message)
 	}
 }

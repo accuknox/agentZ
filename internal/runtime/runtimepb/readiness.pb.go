@@ -69,10 +69,8 @@ type Status struct {
 	Capacity               *Capacity `protobuf:"bytes,4,opt,name=capacity,proto3" json:"capacity,omitempty"`
 	WorkflowResultsPending bool      `protobuf:"varint,5,opt,name=workflow_results_pending,json=workflowResultsPending,proto3" json:"workflow_results_pending,omitempty"`
 	StepResultsPending     bool      `protobuf:"varint,6,opt,name=step_results_pending,json=stepResultsPending,proto3" json:"step_results_pending,omitempty"`
-	// update_notice explains an authorized update that has not been installed.
-	UpdateNotice  string `protobuf:"bytes,7,opt,name=update_notice,json=updateNotice,proto3" json:"update_notice,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *Status) Reset() {
@@ -145,13 +143,6 @@ func (x *Status) GetStepResultsPending() bool {
 		return x.StepResultsPending
 	}
 	return false
-}
-
-func (x *Status) GetUpdateNotice() string {
-	if x != nil {
-		return x.UpdateNotice
-	}
-	return ""
 }
 
 type Check struct {
@@ -522,7 +513,7 @@ var File_internal_runtime_runtimepb_readiness_proto protoreflect.FileDescriptor
 const file_internal_runtime_runtimepb_readiness_proto_rawDesc = "" +
 	"\n" +
 	"*internal/runtime/runtimepb/readiness.proto\x12\x11agentz.runtime.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a)internal/runtime/runtimepb/contract.proto\"\x0e\n" +
-	"\fCheckRequest\"\xf9\x02\n" +
+	"\fCheckRequest\"\xda\x02\n" +
 	"\x06Status\x120\n" +
 	"\x06checks\x18\x01 \x03(\v2\x18.agentz.runtime.v1.CheckR\x06checks\x126\n" +
 	"\bfeatures\x18\x02 \x03(\v2\x1a.agentz.runtime.v1.FeatureR\bfeatures\x12;\n" +
@@ -530,8 +521,7 @@ const file_internal_runtime_runtimepb_readiness_proto_rawDesc = "" +
 	"observedAt\x127\n" +
 	"\bcapacity\x18\x04 \x01(\v2\x1b.agentz.runtime.v1.CapacityR\bcapacity\x128\n" +
 	"\x18workflow_results_pending\x18\x05 \x01(\bR\x16workflowResultsPending\x120\n" +
-	"\x14step_results_pending\x18\x06 \x01(\bR\x12stepResultsPending\x12#\n" +
-	"\rupdate_notice\x18\a \x01(\tR\fupdateNotice\"K\n" +
+	"\x14step_results_pending\x18\x06 \x01(\bR\x12stepResultsPendingJ\x04\b\a\x10\b\"K\n" +
 	"\x05Check\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05ready\x18\x02 \x01(\bR\x05ready\x12\x18\n" +

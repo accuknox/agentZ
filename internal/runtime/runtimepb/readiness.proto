@@ -25,8 +25,7 @@ message Status {
   Capacity capacity = 4;
   bool workflow_results_pending = 5;
   bool step_results_pending = 6;
-  // update_notice explains an authorized update that has not been installed.
-  string update_notice = 7;
+  reserved 7;
 }
 
 message Check {

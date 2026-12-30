@@ -1,5 +1,5 @@
 import { Activity, Blocks, ChevronRight, CircleAlert, CircleX, Plug } from "lucide-react"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Status } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import {
@@ -93,13 +93,6 @@ export function ClusterConnection({ cluster }: { cluster: Cluster }) {
               <p key={message}>{message}</p>
             ))}
           </AlertDescription>
-        </Alert>
-      ) : null}
-      {connection.update_notice ? (
-        <Alert variant="info">
-          <CircleAlert aria-hidden />
-          {!connected ? <AlertTitle>Last reported update</AlertTitle> : null}
-          <AlertDescription>{connection.update_notice}</AlertDescription>
         </Alert>
       ) : null}
     </section>

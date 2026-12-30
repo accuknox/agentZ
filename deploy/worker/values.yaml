@@ -93,27 +93,6 @@ manager:
     openBaoAddr: http://openbao.openbao.svc.cluster.local:8200
     tenantSinjectorClusterIssuerName: selfsigned
 
-# Installs a release after you authorize it in the ConfigMap update. It
-# waits until every agent is asleep, and never rolls back. Its service account is
-# a cluster administrator, as you are when you upgrade by hand. AgentZ cannot
-# start an update, choose a release or use this account.
-updates:
-  enabled: false
-  # OCI repository that holds this chart, for example
-  # oci://registry.example.com/charts/agentz-worker.
-  chart: ""
-  # Uses plain HTTP to reach the repository.
-  insecure: false
-  # Docker registry Secret in the release namespace.
-  pullSecretName: ""
-  schedule: "0 3 * * *"
-  resources:
-    requests:
-      cpu: 10m
-      memory: 128Mi
-    limits:
-      memory: 512Mi
-
 # Runs the operations that AgentZ requests on this cluster.
 worker:
   # OpenBao role with the policy in openbao/runtime.hcl.

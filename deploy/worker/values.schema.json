@@ -99,32 +99,6 @@
         }
       }
     },
-    "updates": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "enabled": {
-          "type": "boolean"
-        },
-        "chart": {
-          "type": "string",
-          "pattern": "^(oci://[^@]+/agentz-worker)?$"
-        },
-        "insecure": {
-          "type": "boolean"
-        },
-        "pullSecretName": {
-          "type": "string"
-        },
-        "schedule": {
-          "type": "string",
-          "minLength": 1
-        },
-        "resources": {
-          "type": "object"
-        }
-      }
-    },
     "worker": {
       "type": "object",
       "additionalProperties": false,

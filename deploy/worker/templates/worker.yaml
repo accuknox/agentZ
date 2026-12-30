@@ -346,9 +346,6 @@ spec:
             - --prometheus-addr={{ . }}
             {{- end }}
             - --openbao-k8s-auth-role={{ .Values.worker.openBaoK8sAuthRole }}
-            {{- if .Values.updates.enabled }}
-            - --automatic-updates
-            {{- end }}
           env:
             - name: AGENTZ_SKILLS_S3_ACCESS_KEY_ID
               valueFrom:

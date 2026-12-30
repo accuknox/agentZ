@@ -784,7 +784,6 @@ export const zClusterConnection = z.object({
   last_contact_at: z.iso.datetime({ offset: true }).optional(),
   worker_version: z.string().optional(),
   guidance: z.string().optional(),
-  update_notice: z.string().optional(),
   readiness: zClusterReadiness,
   features: z.array(zClusterFeature),
 })

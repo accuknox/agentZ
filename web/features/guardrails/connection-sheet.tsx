@@ -216,12 +216,6 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
   }
   if (readOnly && !connection?.credentialsConfigured)
     credentialStatus = "No credentials configured."
-  if (!readOnly && scope.cluster) {
-    const sealing = `Your browser encrypts credentials for ${scope.cluster.name}.`
-    credentialStatus = connection?.credentialsConfigured
-      ? `${sealing} Leave them blank to keep the saved values. Changing where they are sent requires entering them again.`
-      : sealing
-  }
 
   function close() {
     if (credential) {
@@ -425,9 +419,6 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                   {!readOnly ? (
                     <FieldDescription>
                       Root URL without a path or query. Uses /request and /response.
-                      {scope.cluster
-                        ? ` Private addresses and services in ${scope.cluster.name} are allowed.`
-                        : null}
                     </FieldDescription>
                   ) : null}
                 </Field>
@@ -658,12 +649,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                 <div className="flex items-start justify-between gap-4">
                   <div className="min-w-0 space-y-1" role="status">
                     <CredentialProgress credential={credential} />
-                    <p className="text-sm text-muted-foreground">
-                      {credential.message}
-                      {credential.can_cancel && !credential.problem
-                        ? " You can close this form. Delivery continues."
-                        : null}
-                    </p>
+                    <p className="text-sm text-muted-foreground">{credential.message}</p>
                   </div>
                   {credential.can_cancel ? (
                     <Button

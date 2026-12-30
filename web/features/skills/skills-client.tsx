@@ -565,7 +565,7 @@ function Skills({
         <ConfirmedSummaries
           className="px-4 py-2 md:px-6"
           feature="Skills"
-          note="Showing the last confirmed skills. Agents there keep the skills they already have."
+          note="Showing the last confirmed skills."
           reason="This cluster cannot be reached."
           summaries={offline}
         >

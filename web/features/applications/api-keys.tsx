@@ -1,5 +1,6 @@
 "use client"
 
+import { useOnHide } from "@/hooks/use-on-hide"
 import { useMemo, useState, useTransition } from "react"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
 import { KeyRound, MoreHorizontal, RefreshCw, Trash2 } from "lucide-react"
@@ -82,8 +83,15 @@ export function APIKeys({
 
   const [details, setDetails] = useState<APIKey>()
   const [confirming, setConfirming] = useState<{ key: APIKey; action: "rotate" | "revoke" }>()
-  const [created, setCreated] = useState<{ key: string; models: APIKeyModel[] }>()
+  const [created, setCreated] = useState<CreatedAPIKey>()
   const [pending, startTransition] = useTransition()
+
+  useOnHide(() => {
+    setCreated(undefined)
+    setConfirming(undefined)
+    setDetails(undefined)
+  })
+
   const columns = useMemo<ColumnDef<AdminTableFeatures, APIKey>[]>(
     () => [
       {
@@ -323,12 +331,14 @@ export function APIKeys({
   )
 }
 
+export type CreatedAPIKey = { key: string; models: APIKeyModel[] }
+
 /** APIKeyCreated shows a new key once, with the base URL and model IDs a tool needs. */
 export function APIKeyCreated({
   created,
   onClose,
 }: {
-  created?: { key: string; models: APIKeyModel[] }
+  created?: CreatedAPIKey
   onClose: () => void
 }) {
   // created is set only in the browser, after a key is issued.

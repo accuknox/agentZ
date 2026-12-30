@@ -474,15 +474,12 @@ function CancelCredential({
   onClose: () => void
 }) {
   const router = useRouter()
-  const keeps = connection.revision
-    ? "The provider keeps the credentials it already uses."
-    : "The provider is not created."
   return (
     <ConfirmDeleteDialog
       open
       onOpenChange={(open) => open || onClose()}
       title={`Cancel the saved credentials for ${connection.displayName}?`}
-      description={`${keeps} If ${scope.cluster?.name} already uses the saved credentials, they stay in use.`}
+      description={connection.revision ? null : "The provider is not created."}
       action={async () => {
         const result = await cancelGuardrailCredentialAction(
           scope,

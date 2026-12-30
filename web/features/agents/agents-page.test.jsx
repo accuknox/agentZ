@@ -54,5 +54,5 @@ test("an unreachable cluster blocks authoring without promising to return", asyn
 
 test("an incompatible cluster keeps its guidance", async () => {
   const html = await render({ code: "cluster_incompatible", message: "Upgrade Oslo." })
-  expect(html).toContain("Upgrade Oslo. Agents already running there continue.")
+  expect(html).toContain("Upgrade Oslo.")
 })

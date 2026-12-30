@@ -277,10 +277,7 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
           <AlertTitle>
             {unavailable ? "Showing the last known selection" : "Waiting for the cluster"}
           </AlertTitle>
-          <AlertDescription>
-            {unavailable ??
-              "The last change is saved and will finish once the cluster confirms it. You can make another change after that."}
-          </AlertDescription>
+          {unavailable && <AlertDescription>{unavailable}</AlertDescription>}
         </Alert>
       ) : null}
       <AdminDataGrid

@@ -352,11 +352,6 @@ export function ProviderSheet({
               </FieldGroup>
             </SheetBody>
             <SheetFooter>
-              {scope.installationId && !isSubscription && !credential && (
-                <p className="text-sm text-muted-foreground">
-                  Your browser encrypts credentials for this cluster. Static headers are public.
-                </p>
-              )}
               {credential && (
                 <div className="flex items-center justify-between gap-2">
                   <CredentialProgress credential={credential} />

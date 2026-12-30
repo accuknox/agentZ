@@ -78,11 +78,6 @@ export function ProviderAdvanced({ field, byoc }: { field: EndpointField; byoc: 
   const http = baseURL?.toLowerCase().startsWith("http:")
   return (
     <Accordion type="single" collapsible className="rounded-lg border">
-      {http && (
-        <p role="status" className="px-4 pt-3 text-sm text-muted-foreground">
-          HTTP sends prompts, responses and any provider credentials without encryption.
-        </p>
-      )}
       <AccordionItem value="advanced" className="border-none">
         <AccordionTrigger className="px-4 py-3 hover:no-underline focus-visible:border-transparent focus-visible:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background data-[state=open]:rounded-b-none">
           Advanced

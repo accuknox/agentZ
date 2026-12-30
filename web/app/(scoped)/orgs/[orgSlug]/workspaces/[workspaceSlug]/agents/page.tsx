@@ -141,8 +141,8 @@ async function loadAgents({
       {blocker ? (
         <p className="text-sm text-muted-foreground">
           {blocker.code === "cluster_incompatible"
-            ? `${blocker.message} Agents already running there continue.`
-            : "This cluster cannot be reached. Agents already running there may continue. You can create and edit agents only while it is connected."}
+            ? blocker.message
+            : "This cluster cannot be reached."}
         </p>
       ) : null}
       <AgentTable

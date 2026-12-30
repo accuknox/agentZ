@@ -1,5 +1,6 @@
 "use client"
 
+import { useOnHide } from "@/hooks/use-on-hide"
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 
 import { useMemo, useState, useTransition } from "react"
@@ -217,6 +218,12 @@ export function Applications({
   const [confirmation, setConfirmation] = useState<
     { client: Application; operation: "delete" | "rotate" | "disable" } | "delegation"
   >()
+
+  useOnHide(() => {
+    setCredential(undefined)
+    setConfirmation(undefined)
+    setEditor(undefined)
+  })
 
   const columns = useMemo<ColumnDef<AdminTableFeatures, Application>[]>(
     () => [

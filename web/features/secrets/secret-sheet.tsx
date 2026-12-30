@@ -162,9 +162,7 @@ export function SecretSheet({
         <SheetHeader>
           <SheetTitle>New secret</SheetTitle>
           <SheetDescription>
-            {sealing
-              ? `Create a static secret for ${sealing.clusterName}. Your browser encrypts the value, and only that cluster can read it.`
-              : "Create a static secret. Its value becomes write-only after you save it."}
+            Create a static secret. Its value becomes write-only after you save it.
           </SheetDescription>
         </SheetHeader>
         <form onSubmit={onSubmit} className="flex min-h-0 flex-1 flex-col" noValidate>

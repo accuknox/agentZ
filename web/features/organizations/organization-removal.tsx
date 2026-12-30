@@ -23,10 +23,7 @@ export function OrganizationRemoval({ orgSlug, removal }: { orgSlug: string; rem
                 {unverified ? " Some cleanup could not be verified." : null}
               </p>
             ) : (
-              <p>
-                {problem ||
-                  "Members no longer have access. Superadmins can follow the cleanup here."}
-              </p>
+              <p>{problem || "Members no longer have access."}</p>
             )}
           </AlertDescription>
         </Alert>

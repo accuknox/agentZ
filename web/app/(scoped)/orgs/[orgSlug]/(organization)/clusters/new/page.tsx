@@ -1,3 +1,4 @@
+import { FormVisit } from "@/components/form-visit"
 import { Suspense } from "react"
 import type { Route } from "next"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
@@ -61,7 +62,9 @@ async function NewCluster({ params }: Props) {
     <>
       <RememberRoute />
       <RegistrationSteps />
-      <ClusterForm clustersHref={`/orgs/${orgSlug}/clusters` as Route} orgSlug={orgSlug} />
+      <FormVisit>
+        <ClusterForm clustersHref={`/orgs/${orgSlug}/clusters` as Route} orgSlug={orgSlug} />
+      </FormVisit>
     </>
   )
 }

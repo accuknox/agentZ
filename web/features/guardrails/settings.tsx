@@ -5,7 +5,7 @@ import { useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
 import { arrayMove, useSortable } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
-import { BrickWallShield, CircleAlert, GripVertical, Info, Save, Trash2 } from "lucide-react"
+import { BrickWallShield, CircleAlert, GripVertical, Save, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import type { GuardrailPolicy, GuardrailSettings } from "@/lib/gateway/client"
 import { saveGuardrailSettingsAction } from "@/features/guardrails/actions"
@@ -52,12 +52,6 @@ export function GuardrailOrganizationSettings(props: GuardrailOrganizationSettin
           Selected policies protect every managed request, including external applications and CLI
           agents. Workspaces cannot remove them.
         </FieldDescription>
-        <Alert>
-          <Info aria-hidden />
-          <AlertDescription>
-            The organization baseline applies only to hosted workspaces
-          </AlertDescription>
-        </Alert>
         <MultiSelectDropdown
           aria-label="Organization baseline policies"
           disabled={pending}

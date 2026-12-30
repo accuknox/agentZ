@@ -29,14 +29,9 @@ export function DeleteOrganization({ orgSlug }: { orgSlug: string }) {
       aria-labelledby="delete-organization"
       className="flex max-w-3xl flex-col gap-4 px-4 pb-6 md:px-6"
     >
-      <div>
-        <h2 className="text-lg font-medium" id="delete-organization">
-          Delete organization
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          This is a permanent action. Deleted organisations cannot be recovered.
-        </p>
-      </div>
+      <h2 className="text-lg font-medium" id="delete-organization">
+        Delete organization
+      </h2>
       <LoadingButton
         pending={pending}
         className="w-fit"

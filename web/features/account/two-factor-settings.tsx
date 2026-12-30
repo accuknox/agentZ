@@ -1,5 +1,6 @@
 "use client"
 
+import { useOnHide } from "@/hooks/use-on-hide"
 import { OtpInput } from "@/components/interior/otp-input"
 import { LoadingButton } from "@/components/interior/loading-button"
 import * as React from "react"
@@ -291,6 +292,10 @@ export function TwoFactorSettings({
     form.reset()
     form.clearErrors()
   }
+
+  useOnHide(() => {
+    if (open) close()
+  })
 
   return (
     <section className="flex flex-col gap-4 px-4 md:px-6">

@@ -105,12 +105,6 @@ async function DashboardContent({
   return (
     <>
       <RememberRoute />
-      {scope.workspace.installation_id && (
-        <p className="border-b px-6 py-2 text-sm text-muted-foreground">
-          Saved data stays available here. Agents need a connection to the control plane to update
-          dashboards or publish new data.
-        </p>
-      )}
       <Suspense fallback={<DashboardSkeleton dashboard={loaded.dashboard} />}>
         <DashboardData
           dashboard={loaded.dashboard}

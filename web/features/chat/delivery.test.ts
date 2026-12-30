@@ -160,10 +160,10 @@ test("disconnect distinguishes uncertain work, saved Stop and verified settlemen
   // An abandoned cluster is offline too, and it never returns.
   assert.doesNotMatch(remoteChatNotice(remote, true, true) ?? "", /reconnect/)
   const outdated = remoteChatNotice(remote, false, true, "This cluster is too old for chats.") ?? ""
-  assert.match(outdated, /^This cluster is too old for chats\. Your draft stays here\./)
+  assert.match(outdated, /^This cluster is too old for chats\. Last conversation update/)
   assert.doesNotMatch(outdated, /disconnected/)
   const connected = { ...remote, connected: true }
-  assert.match(remoteChatNotice(connected, true, false) ?? "", /Stopping/)
+  assert.equal(remoteChatNotice(connected, true, false), "Stopping.")
   const stopped = { ...connected, stopped_at: remote.last_updated }
   assert.equal(remoteChatNotice(stopped, false, false), undefined)
   assert.match(

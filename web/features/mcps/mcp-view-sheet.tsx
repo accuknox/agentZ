@@ -261,12 +261,13 @@ export function McpViewSheet({
     let saved = success ? "Credentials replaced." : ""
     if (sealing && bearer) {
       saved = ""
-      if (success && credential?.id === savedId && !credential.problem) {
-        saved =
-          credential.state === "active"
-            ? `${sealing.clusterName} now uses the new token.`
-            : `Encrypted token saved. The current one stays in use until ${sealing.clusterName} switches.`
-      }
+      if (
+        success &&
+        credential?.id === savedId &&
+        credential.state === "active" &&
+        !credential.problem
+      )
+        saved = `${sealing.clusterName} now uses the new token.`
     }
     let authentication: React.ReactNode = (
       <p className="text-sm text-muted-foreground">No authentication metadata.</p>

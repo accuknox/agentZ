@@ -316,11 +316,7 @@ export function McpSheet({
         >
           <SheetHeader>
             <SheetTitle>{title}</SheetTitle>
-            <SheetDescription className={sealing ? undefined : "sr-only"}>
-              {sealing
-                ? `Credentials stay in ${sealing.clusterName}. Your browser encrypts what you enter here for it.`
-                : title}
-            </SheetDescription>
+            <SheetDescription className="sr-only">{title}</SheetDescription>
           </SheetHeader>
           <form
             onSubmit={(event) => {

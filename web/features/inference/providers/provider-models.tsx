@@ -165,28 +165,21 @@ export function ProviderModels({
             : undefined}
         </FieldError>
       </Field>
-      {compatible &&
-        (!providerID ? (
-          <p className="text-sm text-muted-foreground">
-            Save this provider first to discover models from its endpoint.
-          </p>
-        ) : (
-          <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
-            <span>
-              {modelCatalog.isSuccess && !suggestions.length
-                ? "The saved endpoint returned an empty catalog."
-                : "Discovery uses the saved endpoint and credentials."}
-            </span>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={modelCatalog.isFetching}
-              onClick={() => void modelCatalog.refetch()}
-            >
-              Refresh models
-            </Button>
-          </div>
-        ))}
+      {compatible && providerID && (
+        <div className="flex items-center justify-end gap-2 text-sm text-muted-foreground">
+          {modelCatalog.isSuccess && !suggestions.length && (
+            <span className="mr-auto">The saved endpoint returned an empty catalog.</span>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            disabled={modelCatalog.isFetching}
+            onClick={() => void modelCatalog.refetch()}
+          >
+            Refresh models
+          </Button>
+        </div>
+      )}
       {modelCatalog.isFetching && !subscriptionModels && (
         <p aria-live="polite" className="flex items-center gap-2 text-sm text-muted-foreground">
           <Spinner />

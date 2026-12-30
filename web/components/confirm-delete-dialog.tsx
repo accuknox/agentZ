@@ -60,10 +60,10 @@ export function ConfirmDeleteDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent {...(description == null && { "aria-describedby": undefined })}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
+          {description != null && <DialogDescription>{description}</DialogDescription>}
         </DialogHeader>
         {state.error ? (
           <Alert variant="destructive">

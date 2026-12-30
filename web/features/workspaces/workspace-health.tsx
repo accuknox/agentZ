@@ -101,10 +101,7 @@ export function HealthNotice({ health }: { health: WatchWorkspaceHealthEvent }) 
           <CircleAlert aria-hidden="true" />
           <AlertTitle>{placement} is unavailable</AlertTitle>
           <AlertDescription>
-            <p>
-              {availability.message}
-              {availability.code === "offline" ? " Work already running there can continue." : null}
-            </p>
+            <p>{availability.message}</p>
             {confirmed_at ? (
               <p>
                 Last confirmed <RelativeDateTime value={confirmed_at} />

@@ -1,6 +1,6 @@
 import { ScopedResourcePage, type ScopeParams } from "@/components/scoped-resource-page"
 import type { UrlObject } from "node:url"
-import { Suspense } from "react"
+import { FormVisit } from "@/components/form-visit"
 import type { SandboxActionScope } from "./actions"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { listMcpConnectionsCachedQuery } from "@/data/mcp.queries"
@@ -26,9 +26,9 @@ async function SandboxEditorPage({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-6 pb-4 sm:pb-6">
       <AdministrationPageHeader title={name ? "Update sandbox" : "New sandbox"} />
-      <Suspense fallback={<SandboxWizardSkeleton mode={name ? "update" : "create"} />}>
+      <FormVisit>
         <SandboxEditor {...props} name={name} />
-      </Suspense>
+      </FormVisit>
     </div>
   )
 }

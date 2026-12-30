@@ -361,7 +361,7 @@ function WorkspaceBody({
         {unsupported ? (
           <Alert variant="info" className="shrink-0 rounded-none border-x-0 px-3 py-2">
             <Info aria-hidden="true" />
-            <AlertDescription>{unsupported} You can still browse files.</AlertDescription>
+            <AlertDescription>{unsupported}</AlertDescription>
           </Alert>
         ) : null}
         {moveOperation ? (

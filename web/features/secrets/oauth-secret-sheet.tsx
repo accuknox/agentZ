@@ -440,9 +440,7 @@ export function OAuthSecretSheet({
       >
         <SheetHeader>
           <SheetTitle>New OAuth secret</SheetTitle>
-          <SheetDescription className={sealing ? undefined : "sr-only"}>
-            {sealing ? `Tokens stay in ${sealing.clusterName}.` : "New OAuth secret"}
-          </SheetDescription>
+          <SheetDescription className="sr-only">New OAuth secret</SheetDescription>
         </SheetHeader>
         <form onSubmit={onSubmit} className="flex min-h-0 flex-1 flex-col" noValidate>
           <SheetBody className="flex flex-col gap-5">

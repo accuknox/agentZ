@@ -129,14 +129,15 @@ export function ConfirmedSummaries({
   children?: ReactNode
   className?: string
   feature: Feature
-  note: string
+  note?: string
   reason: ReactNode
   summaries: { name: string; confirmed_at: string; state?: ReactNode }[]
 }) {
   return (
     <section className={cn("flex flex-col gap-4", className)}>
       <p className="text-sm text-muted-foreground" role="status">
-        <UnsupportedReason feature={feature}>{reason}</UnsupportedReason> {note}
+        <UnsupportedReason feature={feature}>{reason}</UnsupportedReason>
+        {note && ` ${note}`}
       </p>
       <ul className="divide-y">
         {summaries.map((item) => (
@@ -171,7 +172,6 @@ export function FeaturesNotice({
               <li key={feature.name}>{explain(feature)}</li>
             ))}
           </ul>
-          <p className="mt-2">Everything else keeps working.</p>
         </AlertDescription>
       </Alert>
     </div>

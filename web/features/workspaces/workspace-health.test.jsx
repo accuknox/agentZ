@@ -30,7 +30,7 @@ test("an offline cluster shows its cause and last confirmation", () => {
   }
   const html = render(<HealthNotice health={{ ...healthy, availability }} />)
   expect(html).toContain("Berlin is unavailable")
-  expect(html).toContain("This cluster is offline. Work already running there can continue.")
+  expect(html).toContain("This cluster is offline.")
   expect(html).toContain('dateTime="2026-12-23T06:00:00.000Z"')
 })
 
@@ -44,14 +44,14 @@ test("an abandoned cluster warns about what may remain and promises nothing", ()
   expect(html).not.toMatch(/reconnect|can continue/)
 })
 
-test("an unsupported feature leaves the cluster usable and hides its identifier", () => {
+test("unsupported features show guidance or a fallback without internal identifiers", () => {
   const unavailable_features = [
     { name: "AgentFiles", label: "agent files", state: "incompatible", guidance: "Upgrade it." },
     { name: "FutureService", label: "this feature", state: "incompatible" },
   ]
   const html = render(<HealthNotice health={{ ...healthy, unavailable_features }} />)
   expect(html).toContain("Upgrade it.")
-  expect(html).toContain("Everything else keeps working.")
+  expect(html).toContain("This worker version does not support this feature.")
   expect(html).not.toMatch(/AgentFiles|FutureService/)
 })
 

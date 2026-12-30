@@ -3,28 +3,32 @@
 import { useState } from "react"
 import type { Route } from "next"
 import { useRouter } from "next/navigation"
-import { CircleAlert, Trash2, Unlink } from "lucide-react"
+import { Blocks, Bot, CircleAlert, Clock, KeyRound, ListTodo, Trash2, Unlink } from "lucide-react"
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import { RelativeDateTime } from "@/components/ui/table"
+import {
+  RelativeDateTime,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table"
 import { abandonClusterAction, deleteClusterAction } from "@/features/clusters/actions"
 import { cn } from "@/lib/utils"
-import type { Cluster, ClusterDependencies } from "@/lib/gateway/client"
+import type { Cluster } from "@/lib/gateway/client"
 import { DisconnectCluster } from "./cluster-enrollment"
 
 // In the order a person resolves them.
-const dependencyLabels: [keyof ClusterDependencies, one: string, many: string][] = [
-  ["workspaces", "workspace", "workspaces"],
-  ["deleting_workspaces", "workspace still being deleted", "workspaces still being deleted"],
-  ["agents", "agent", "agents"],
-  [
-    "pending_credentials",
-    "credential waiting for the cluster",
-    "credentials waiting for the cluster",
-  ],
-  ["pending_changes", "change waiting for the cluster", "changes waiting for the cluster"],
-]
+const dependencyRows = [
+  ["workspaces", "Workspaces", Blocks],
+  ["deleting_workspaces", "Workspaces being deleted", Clock],
+  ["agents", "Agents", Bot],
+  ["pending_credentials", "Pending credentials", KeyRound],
+  ["pending_changes", "Pending changes", ListTodo],
+] as const
 
 /** Deletes a cluster, or gives up on one whose cleanup cannot be confirmed. */
 export function ClusterRemoval({ cluster, orgSlug }: { cluster: Cluster; orgSlug: string }) {
@@ -39,29 +43,63 @@ export function ClusterRemoval({ cluster, orgSlug }: { cluster: Cluster; orgSlug
   ) : null
   const pending = removal?.state === "pending"
   const inUse = (cluster.dependencies?.workspaces ?? 0) > 0
-  const remaining = dependencyLabels.flatMap(([key, one, many]) => {
+  const remaining = dependencyRows.flatMap(([key, label, Icon]) => {
     const count = cluster.dependencies?.[key] ?? 0
-    return count > 0 ? [`${count} ${count === 1 ? one : many}`] : []
+    return count > 0 ? [{ key, label, Icon, count }] : []
   })
   let effect = "Deleting this registration cancels any unused invitation."
   if (joined) {
     effect = "Deleting removes the organization’s resources. The worker stays installed."
   }
   if (inUse) {
-    effect = "Delete its workspaces first."
+    effect = "Delete this cluster’s workspaces first."
   }
 
   return (
     <section
       aria-labelledby="cluster-removal"
-      className={cn("flex flex-col gap-3 px-4 py-5", removal && "border-t md:px-6")}
+      className={cn("flex flex-col gap-4 py-5", removal && "border-t")}
     >
-      <h2 className="flex items-center gap-2 text-sm font-medium" id="cluster-removal">
-        <Trash2 aria-hidden className="size-4 text-muted-foreground" />
-        Removal
-      </h2>
+      <div className={cn("flex flex-wrap items-center gap-3 px-4", removal && "md:px-6")}>
+        <div className="min-w-0 flex-1 basis-40 space-y-1">
+          <h2 className="flex items-center gap-2 text-sm font-medium" id="cluster-removal">
+            <Trash2 aria-hidden className="size-4 text-muted-foreground" />
+            Removal
+          </h2>
+          {!removal ? <p className="text-sm text-muted-foreground">{effect}</p> : null}
+          {pending ? (
+            <p className="text-sm" role="status">
+              {removal.message ?? "Deletion requested."}
+            </p>
+          ) : null}
+        </div>
+        {!removal || pending ? (
+          <div className="ml-auto flex flex-wrap justify-end gap-2 empty:hidden">
+            {pending && cluster.enrollment?.state === "active" ? (
+              <DisconnectCluster cluster={cluster} orgSlug={orgSlug} />
+            ) : null}
+            {removal ? null : (
+              <Button
+                disabled={inUse}
+                onClick={() => setConfirming("delete")}
+                type="button"
+                variant="destructive"
+              >
+                <Trash2 data-icon="inline-start" />
+                Delete cluster
+              </Button>
+            )}
+            {joined && cluster.connection.state !== "connected" ? (
+              <Button onClick={() => setConfirming("abandon")} type="button" variant="outline">
+                <Unlink data-icon="inline-start" />
+                Abandon
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
       {removal?.state === "abandoned" ? (
-        <Alert variant="warning">
+        <Alert variant="warning" className="mx-4 w-auto md:mx-6">
           <CircleAlert aria-hidden="true" />
           <AlertTitle>Cleanup was not verified</AlertTitle>
           <AlertDescription>
@@ -71,42 +109,28 @@ export function ClusterRemoval({ cluster, orgSlug }: { cluster: Cluster; orgSlug
           </AlertDescription>
         </Alert>
       ) : null}
-      {pending ? (
-        <p className="text-sm" role="status">
-          {removal.message ?? "Deletion requested."}
-        </p>
-      ) : null}
-      {removal ? null : <p className="text-sm text-muted-foreground">{effect}</p>}
       {remaining.length > 0 && (!removal || pending) ? (
-        <ul className="space-y-1 text-sm font-medium">
-          {remaining.map((dependency) => (
-            <li key={dependency}>{dependency}</li>
-          ))}
-        </ul>
-      ) : null}
-      {!removal || pending ? (
-        <div className="flex flex-wrap gap-2">
-          {pending && cluster.enrollment?.state === "active" ? (
-            <DisconnectCluster cluster={cluster} orgSlug={orgSlug} />
-          ) : null}
-          {removal ? null : (
-            <Button
-              disabled={inUse}
-              onClick={() => setConfirming("delete")}
-              type="button"
-              variant="destructive"
-            >
-              <Trash2 data-icon="inline-start" />
-              Delete cluster
-            </Button>
-          )}
-          {joined && cluster.connection.state !== "connected" ? (
-            <Button onClick={() => setConfirming("abandon")} type="button" variant="outline">
-              <Unlink data-icon="inline-start" />
-              Abandon
-            </Button>
-          ) : null}
-        </div>
+        <Table aria-labelledby="cluster-removal" className="w-full" pageGutters={pending}>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Resource</TableHead>
+              <TableHead className="text-right">Count</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {remaining.map(({ key, label, Icon, count }) => (
+              <TableRow key={key}>
+                <TableCell className="whitespace-normal">
+                  <span className="flex items-center gap-2">
+                    <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                    {label}
+                  </span>
+                </TableCell>
+                <TableCell className="text-right font-medium tabular-nums">{count}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       ) : null}
       <DeleteClusterDialog
         cluster={cluster}

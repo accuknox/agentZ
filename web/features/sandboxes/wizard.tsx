@@ -68,7 +68,7 @@ export function SandboxWizardSkeleton({ mode }: { mode: SandboxWizardMode }) {
       canVisitStepAction={() => false}
       currentIndex={0}
       currentStepId="identity"
-      direction={1}
+      direction={0}
       onStepSelectAction={() => {}}
       steps={steps}
     >
@@ -113,7 +113,7 @@ export function SandboxWizard({
   providersHref,
   scope,
 }: SandboxWizardProps) {
-  const [direction, setDirection] = useState(1)
+  const [direction, setDirection] = useState(0)
   // A refresh may bring in a newer revision while this draft is still open.
   const [revision] = useState(scope.revision)
   const pendingNavigationRef = useRef<NavigationRequest | undefined>(undefined)

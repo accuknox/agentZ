@@ -52,11 +52,7 @@ export default function GeneralPage(props: Props) {
               </div>
             </div>
             <div className="flex max-w-3xl flex-col gap-4 px-4 pb-6 md:px-6">
-              <div className="flex flex-col">
-                <Skeleton className="my-1 h-5 w-44" />
-                <Skeleton className="my-0.75 h-3.5 w-full" />
-                <Skeleton className="my-0.75 h-3.5 w-1/2 @3xl:hidden" />
-              </div>
+              <Skeleton className="my-1 h-5 w-44" />
               <Skeleton className="h-8 w-40" />
             </div>
           </>

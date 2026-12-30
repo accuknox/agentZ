@@ -15,14 +15,13 @@ export function remoteChatNotice(
   unsupported?: string
 ) {
   if (offline && stopSaved) return "Stop is saved. Work may continue until the cluster confirms it."
-  if (stopSaved && remote)
-    return "Stopping. Checking for background work and any tasks that resumed after a restart."
+  if (stopSaved && remote) return "Stopping."
   if (offline) {
     const asOf = remote?.last_updated
       ? " Last conversation update " + new Date(remote.last_updated).toLocaleString() + "."
       : ""
     const cause = unsupported ?? "Cluster disconnected. Live history and files are unavailable."
-    return cause + " Your draft stays here." + asOf
+    return cause + asOf
   }
   if (remote?.stopped_at && !remote.active)
     return (

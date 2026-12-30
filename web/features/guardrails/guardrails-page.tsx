@@ -240,7 +240,6 @@ async function GuardrailResources(props: ResourceProps & { section: string }) {
       <ConfirmedSummaries
         className="px-4 md:px-6"
         feature="Guardrails"
-        note="It keeps enforcing its own policies. This is the status it last confirmed."
         reason={`${clusterName} cannot be reached.`}
         summaries={summaries}
       />
@@ -304,12 +303,6 @@ async function GuardrailResources(props: ResourceProps & { section: string }) {
           </div>
         </div>
       ) : null}
-      {clusterName === undefined || section === "settings" ? null : (
-        <p className="px-4 text-sm text-muted-foreground md:px-6">
-          {clusterName} enforces the policies assigned to its sandboxes. The organization baseline
-          applies only to hosted workspaces.
-        </p>
-      )}
       <GuardrailRolloutRefresh
         pendingConnections={pendingKeys(connections)}
         pendingPolicies={pendingKeys(policies)}

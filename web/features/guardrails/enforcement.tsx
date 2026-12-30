@@ -50,11 +50,7 @@ export function GuardrailEnforcement({ sandbox, scope }: { sandbox: string; scop
         {data.applied ? (
           <Status status="succeeded" label="Enforced" />
         ) : (
-          <Status
-            status="pending"
-            label="Not applied yet"
-            message="These checks apply after an agent uses this sandbox. Model requests are refused until then."
-          />
+          <Status status="pending" label="Not applied yet" />
         )}
       </div>
       <ol className="divide-y text-sm">

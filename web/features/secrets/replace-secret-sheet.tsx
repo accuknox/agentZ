@@ -13,7 +13,6 @@ import {
   Sheet,
   SheetBody,
   SheetContent,
-  SheetDescription,
   SheetFooter,
   SheetHeader,
   SheetTitle,
@@ -79,13 +78,9 @@ export function ReplaceSecretSheet({
 
   return (
     <Sheet open onOpenChange={(open) => open || onClose()}>
-      <SheetContent size="half">
+      <SheetContent size="half" aria-describedby={undefined}>
         <SheetHeader>
           <SheetTitle>Replace {item.key}</SheetTitle>
-          <SheetDescription>
-            Your browser encrypts the new value for {sealing.clusterName}. The current value stays
-            in use until the cluster switches, even if it is disconnected now.
-          </SheetDescription>
         </SheetHeader>
         <form
           className="flex min-h-0 flex-1 flex-col"

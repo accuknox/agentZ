@@ -44,6 +44,7 @@ test("only a joined cluster needs to confirm deletion", () => {
   for (const joined of [true, false]) {
     dialog.mockClear()
     const html = render({ joined, connection: joined ? "disconnected" : "never_connected" })
+    expect(html).not.toContain("<table")
     const [confirm] = dialog.mock.calls.find(([props]) => props.title === "Delete Oslo?")
     if (joined) {
       expect(html).toContain("removes the organization’s resources")
@@ -55,11 +56,14 @@ test("only a joined cluster needs to confirm deletion", () => {
   }
 })
 
-test("a cluster in use explains what comes first", () => {
-  const html = render({ dependencies: { ...none, workspaces: 1, pending_credentials: 2 } })
-  expect(html).toContain("Delete its workspaces first")
-  expect(html).toContain("1 workspace<")
-  expect(html).toContain("2 credentials waiting for the cluster")
+test("a cluster in use lists nonzero resource counts and blocks deletion", () => {
+  const html = render({
+    dependencies: { ...none, workspaces: 1, agents: 3, pending_credentials: 2 },
+  })
+  const text = html.replace(/<[^>]+>/g, " ").replace(/ +/g, " ")
+  expect(text).toContain("Delete this cluster’s workspaces first")
+  expect(text).toContain("Resource Count Workspaces 1 Agents 3 Pending credentials 2")
+  expect(text).not.toContain("Pending changes")
   expect(html).toMatch(/disabled=""[^>]*>.*Delete cluster/)
 })
 
@@ -71,8 +75,11 @@ test("abandoning is offered only for a cluster that joined and is not connected"
 
 test("a pending deletion shows what it waits for", () => {
   const removal = { state: "pending", requested_at: at, message: "Rejoin this cluster." }
-  const html = render({ connection: "disconnected", removal })
+  const dependencies = { ...none, deleting_workspaces: 1, pending_changes: 4 }
+  const html = render({ connection: "disconnected", removal, dependencies })
   expect(html).toContain("Rejoin this cluster.")
+  const text = html.replace(/<[^>]+>/g, " ").replace(/ +/g, " ")
+  expect(text).toContain("Workspaces being deleted 1 Pending changes 4")
   expect(html).not.toContain("Delete cluster")
   expect(html).toContain("Abandon")
 })
@@ -88,8 +95,10 @@ test("deleting from the cluster's settings returns to the cluster list", async (
 test("an abandoned cluster says its cleanup was not verified", () => {
   const abandoned = render({
     connection: "disconnected",
+    dependencies: { ...none, workspaces: 1 },
     removal: { state: "abandoned", requested_at: at, finished_at: at },
   })
   expect(abandoned).toContain("not verified")
+  expect(abandoned).not.toContain("<table")
   expect(abandoned).not.toContain("<button")
 })

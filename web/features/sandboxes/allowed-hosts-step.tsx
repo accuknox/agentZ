@@ -194,13 +194,6 @@ export function AllowedHostsStep({
             To let agents reach any public site, add <code>0.0.0.0/0</code> for IPv4 or{" "}
             <code>::/0</code> for IPv6.
           </span>
-          {scope.privateHosts ? (
-            <span>
-              This cluster can also reach private names like <code>llm.corp.internal</code>, ranges
-              like <code>10.20.0.0/16</code>, and services in the cluster like{" "}
-              <code>api.team.svc.cluster.local</code>.
-            </span>
-          ) : null}
         </FieldDescription>
         <FieldGroup>
           <Field data-invalid={hostFieldInvalid}>

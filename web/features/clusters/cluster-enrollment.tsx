@@ -1,6 +1,7 @@
 "use client"
 
-import { useEffect, useState, useTransition } from "react"
+import { useOnHide } from "@/hooks/use-on-hide"
+import { useState, useTransition } from "react"
 import { CircleAlert, Clock, EyeOff, KeyRound, Unplug } from "lucide-react"
 import { CopyButton } from "@/components/interior/copy-button"
 import { LoadingButton } from "@/components/interior/loading-button"
@@ -52,8 +53,10 @@ export function ClusterEnrollment({
   const invitation = invitationStatus(invite, enrollment?.id)
   const confirming = invitation === "confirming"
   const shown = waiting && invitation === "current" ? invite.invitation : undefined
-  // Next.js keeps a page's state after navigation, and the invitation must not outlive the visit.
-  useEffect(() => () => setInvite({}), [])
+
+  useOnHide(() => {
+    if (invite.invitation || invite.error) setInvite({})
+  })
 
   const createInvitation = () => {
     setInvite({})

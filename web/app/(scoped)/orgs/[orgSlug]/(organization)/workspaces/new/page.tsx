@@ -1,3 +1,4 @@
+import { FormVisit } from "@/components/form-visit"
 import { Skeleton } from "@/components/ui/skeleton"
 import { RequestError } from "@/components/request-error"
 import { RememberRoute } from "@/data/route-memory"
@@ -63,12 +64,14 @@ async function NewWorkspaceContent({ params }: PageProps<"/orgs/[orgSlug]/worksp
   return (
     <>
       <RememberRoute />
-      <WorkspaceForm
-        candidates={result.candidates}
-        placements={result.placements}
-        orgSlug={result.scope.organization.slug}
-        resources={result.resources}
-      />
+      <FormVisit>
+        <WorkspaceForm
+          candidates={result.candidates}
+          placements={result.placements}
+          orgSlug={result.scope.organization.slug}
+          resources={result.resources}
+        />
+      </FormVisit>
     </>
   )
 }

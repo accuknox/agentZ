@@ -1,3 +1,4 @@
+import { FormVisit } from "@/components/form-visit"
 import { TeamFormSkeleton } from "@/features/teams/team-form-skeleton"
 import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
@@ -25,7 +26,9 @@ async function NewTeamContent({ params }: PageProps<"/orgs/[orgSlug]/teams/new">
   return (
     <>
       <RememberRoute />
-      <TeamForm embedded data={data} orgSlug={orgSlug} />
+      <FormVisit>
+        <TeamForm embedded data={data} orgSlug={orgSlug} />
+      </FormVisit>
     </>
   )
 }

@@ -103,7 +103,7 @@ func newKubeClients(ctx context.Context, target string) (kubeClients, ctrlcache.
 	}
 	uncached := []ctrlclient.Object{
 		&corev1.Secret{}, &corev1.ConfigMap{}, &corev1.Pod{}, &wfv1.Workflow{}, &wfv1.WorkflowTemplate{},
-		&agentzv1alpha1.Secret{}, &agentzv1alpha1.StepRun{}, &agentzv1alpha1.WorkflowRun{}, &agentzv1alpha1.WorkflowSchedule{},
+		&agentzv1alpha1.Secret{}, &agentzv1alpha1.StepRun{}, &agentzv1alpha1.Workflow{}, &agentzv1alpha1.WorkflowRun{}, &agentzv1alpha1.WorkflowSchedule{},
 		&kueue.LocalQueue{}, &kueue.ClusterQueue{}, &ciliumv2.CiliumNetworkPolicy{},
 		&esv1.ExternalSecret{}, &gwv1.Gateway{}, &agw.AgentgatewayParameters{},
 	}

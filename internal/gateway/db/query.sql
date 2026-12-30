@@ -5352,14 +5352,21 @@ WHERE operation_id = @operation_id AND tenant_namespace = @tenant_namespace
   AND agent_name = @agent_name AND workflow_name = @workflow_name;
 
 -- name: GatewayActivateWorkflowRevision :one
-UPDATE workflow_publications p
-SET active_id = r.operation_id, active_etag = @active_etag, active_at = now(),
-    title = r.definition->>'title', summary = r.definition->>'summary',
-    input_schema = jsonb_build_object('inputs', r.definition->'inputs', 'arbitrary_json', r.definition->'arbitrary_json')
-FROM workflow_revisions r
-WHERE p.tenant_namespace = @tenant_namespace AND p.agent_name = @agent_name AND p.workflow_name = @workflow_name
-  AND p.latest_id = @operation_id AND r.operation_id = p.latest_id
-RETURNING p.workflow_name;
+WITH published AS (
+  UPDATE workflow_publications p
+  SET active_id = r.operation_id, active_etag = @active_etag, active_at = now(),
+      title = r.definition->>'title', summary = r.definition->>'summary',
+      input_schema = jsonb_build_object('inputs', r.definition->'inputs', 'arbitrary_json', r.definition->'arbitrary_json')
+  FROM workflow_revisions r
+  WHERE p.tenant_namespace = @tenant_namespace AND p.agent_name = @agent_name AND p.workflow_name = @workflow_name
+    AND p.latest_id = @operation_id AND r.operation_id = p.latest_id
+  RETURNING p.active_id, p.created_at, p.active_at, p.lock_state
+)
+UPDATE workflow_revisions r
+SET definition = r.definition || jsonb_build_object(
+  'created_at', p.created_at, 'updated_at', p.active_at, 'lock', p.lock_state)
+FROM published p WHERE r.operation_id = p.active_id
+RETURNING r.workflow_name;
 
 -- name: GatewayCloseWorkflowRevision :exec
 UPDATE workflow_publications SET active_etag = @closed_etag

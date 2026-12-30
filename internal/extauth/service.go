@@ -301,7 +301,7 @@ func Serve(ctx context.Context, cfg Config) error {
 	healthpb.RegisterHealthServer(srv, healthSrv)
 	healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
 	mcpHelper := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "agentz-extauth", Version: "v0.0.1"}, nil)
-	mcpHandler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return mcpHelper }, nil)
+	mcpHandler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return mcpHelper }, &mcpsdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	mcpServer := &http.Server{
 		Addr:              mcpAddr,
 		Handler:           mcpHandler,

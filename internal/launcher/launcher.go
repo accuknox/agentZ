@@ -170,21 +170,24 @@ func (p *profile) launch(ctx context.Context, command *cli.Command, args []strin
 
 // checkVersion requires a native CLI recent enough for the relay's protocols.
 func (p *profile) checkVersion(ctx context.Context) error {
-	var binary string
 	var minimum semver.Version
 	switch p.Provider {
 	case providerClaude:
-		binary, minimum = "claude", semver.Version{Major: 2, Minor: 1, Patch: 299}
+		minimum = semver.Version{Major: 2, Minor: 1, Patch: 299}
 	case providerCodex, providerChatGPTDesktop:
-		binary, minimum = "codex", semver.Version{Minor: 162, Patch: 1}
+		minimum = semver.Version{Minor: 162, Patch: 1}
 	case providerCopilot:
-		binary, minimum = "copilot", semver.Version{Major: 1, Patch: 106}
+		minimum = semver.Version{Major: 1, Patch: 106}
 	default:
 		return nil
 	}
 
+	binary := p.cliExecutable
 	if _, err := exec.LookPath(binary); err != nil {
-		return fmt.Errorf("install %s before launching it: %w", binary, err)
+		if p.Provider == providerChatGPTDesktop {
+			return fmt.Errorf("install codex on PATH for ChatGPT Desktop: %w", err)
+		}
+		return fmt.Errorf("install %s or set executable in this profile: %w", binary, err)
 	}
 	output, err := exec.CommandContext(ctx, binary, "--version").Output()
 	if err != nil {

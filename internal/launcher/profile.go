@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -38,20 +39,24 @@ type externalAgent struct {
 	Provider          string `yaml:"provider"`
 	ServerURL         string `yaml:"serverUrl,omitempty"`
 	ClientID          string `yaml:"clientID"`
+	Executable        string `yaml:"executable,omitempty"`
 	DesktopExecutable string `yaml:"desktopExecutable,omitempty"`
 }
 
 // profile is a configured external agent together with its local state
 // directory and the identity of the relay that serves it.
 type profile struct {
-	externalAgent
-	name       string
-	configPath string
-	dir        string
-	address    string
-	ownerKey   string
-	clientKey  string
-	upstream   *url.URL
+	Provider          string
+	ClientID          string
+	cliExecutable     string
+	desktopExecutable string
+	name              string
+	configPath        string
+	dir               string
+	address           string
+	ownerKey          string
+	clientKey         string
+	upstream          *url.URL
 }
 
 // loadProfile selects an agent by profile name, by provider, or as the first
@@ -102,16 +107,30 @@ func loadProfile(ctx context.Context, configPath, name, provider string) (*profi
 		return nil, err
 	}
 
-	return &profile{
-		externalAgent: agent,
-		name:          name,
-		configPath:    configPath,
-		dir:           dir,
-		address:       "http://127.0.0.1:" + strconv.Itoa(port),
-		ownerKey:      string(ownerKey),
-		clientKey:     clientKey(ownerKey),
-		upstream:      upstream,
-	}, nil
+	p := &profile{
+		Provider:   agent.Provider,
+		ClientID:   agent.ClientID,
+		name:       name,
+		configPath: configPath,
+		dir:        dir,
+		address:    "http://127.0.0.1:" + strconv.Itoa(port),
+		ownerKey:   string(ownerKey),
+		clientKey:  clientKey(ownerKey),
+		upstream:   upstream,
+	}
+	switch agent.Provider {
+	case providerClaude, providerCodex:
+		p.cliExecutable = cmp.Or(agent.Executable, agent.Provider)
+	case providerCopilot:
+		p.cliExecutable = cmp.Or(agent.Executable, "copilot")
+	default:
+		p.desktopExecutable = cmp.Or(agent.Executable, agent.DesktopExecutable)
+		if agent.Provider == providerChatGPTDesktop {
+			// ChatGPT Desktop uses a separate Codex CLI for sign-in and model discovery.
+			p.cliExecutable = "codex"
+		}
+	}
+	return p, nil
 }
 
 func readConfiguration(path string) (configuration, error) {

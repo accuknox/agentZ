@@ -32,7 +32,7 @@ func (p *profile) claude(ctx context.Context, command *cli.Command, args []strin
 		return strings.HasPrefix(name, "ANTHROPIC_")
 	})
 
-	child := exec.CommandContext(ctx, "claude", args...)
+	child := exec.CommandContext(ctx, p.cliExecutable, args...)
 	child.Env = append(environment,
 		"CLAUDE_CONFIG_DIR="+home,
 		"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1",

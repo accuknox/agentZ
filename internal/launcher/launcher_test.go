@@ -20,8 +20,14 @@ func TestDesktopDataDirectoryStaysManaged(t *testing.T) {
 	config := writeConfig(t, agents)
 	cases := []launchCase{
 		{name: "launcher profile", args: "launch --profile desk --user-data-dir=/x"},
-		{name: "after the separator", args: "launch claude-desktop -- --profile missing --user-data-dir /x"},
-		{name: "after a native flag", args: "launch claude-desktop --native --profile missing --user-data-dir"},
+		{
+			name: "after the separator",
+			args: "launch claude-desktop -- --profile missing --user-data-dir /x",
+		},
+		{
+			name: "after a native flag",
+			args: "launch claude-desktop --native --profile missing --user-data-dir",
+		},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {

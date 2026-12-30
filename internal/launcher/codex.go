@@ -116,7 +116,8 @@ func (p *profile) codex(ctx context.Context, command *cli.Command, args []string
 	}
 
 	if !chatGPT || mcp {
-		child := exec.CommandContext(ctx, "codex", append(codexFlags(overrides), args...)...)
+		args = append(codexFlags(overrides), args...)
+		child := exec.CommandContext(ctx, p.cliExecutable, args...)
 		child.Env = environment
 		return p.runNative(ctx, command, child, "Codex exited.")
 	}
@@ -124,7 +125,7 @@ func (p *profile) codex(ctx context.Context, command *cli.Command, args []string
 	if err := writeCodexConfig(filepath.Join(home, "config.toml"), overrides); err != nil {
 		return err
 	}
-	binary := p.DesktopExecutable
+	binary := p.desktopExecutable
 	if binary == "" {
 		binary = "chatgpt"
 		if runtime.GOOS == "darwin" {
@@ -133,7 +134,7 @@ func (p *profile) codex(ctx context.Context, command *cli.Command, args []string
 	}
 	executable, err := exec.LookPath(binary)
 	if err != nil {
-		return fmt.Errorf("install ChatGPT Desktop or set desktopExecutable in this profile: %w", err)
+		return fmt.Errorf("install ChatGPT Desktop or set executable in this profile: %w", err)
 	}
 
 	args = append([]string{"--user-data-dir=" + filepath.Join(p.dir, "chatgpt")}, args...)
@@ -218,7 +219,7 @@ func (p *profile) approvedCodexModels(ctx context.Context, command *cli.Command,
 		return approved, fmt.Errorf("read approved models: %w", err)
 	}
 	if err != nil || command.Name == "login" {
-		if err := codexLogin(ctx, command, overrides, environment); err != nil {
+		if err := p.codexLogin(ctx, command, overrides, environment); err != nil {
 			return approved, err
 		}
 		data, err = os.ReadFile(cache)
@@ -234,14 +235,14 @@ func (p *profile) approvedCodexModels(ctx context.Context, command *cli.Command,
 }
 
 // codexLogin drives Codex's own OAuth flow through its app server.
-func codexLogin(ctx context.Context, command *cli.Command, overrides, environment []string) error {
+func (p *profile) codexLogin(ctx context.Context, command *cli.Command, overrides, environment []string) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
 	args := append([]string{"app-server", "--strict-config"}, codexFlags(overrides)...)
-	child := exec.CommandContext(ctx, "codex", args...)
+	child := exec.CommandContext(ctx, p.cliExecutable, args...)
 	child.Env, child.Stderr = environment, command.ErrWriter
 	input, err := child.StdinPipe()
 	if err != nil {
@@ -317,7 +318,7 @@ func codexLogin(ctx context.Context, command *cli.Command, overrides, environmen
 // writeCodexModels writes a catalog of the approved models that Codex can use
 // and returns the ID of the first one.
 func (p *profile) writeCodexModels(ctx context.Context, approved gatewayapi.DelegationCatalog, path string, environment []string) (string, error) {
-	child := exec.CommandContext(ctx, "codex", "debug", "models", "--bundled")
+	child := exec.CommandContext(ctx, p.cliExecutable, "debug", "models", "--bundled")
 	child.Env = environment
 	data, err := child.Output()
 	if err != nil {

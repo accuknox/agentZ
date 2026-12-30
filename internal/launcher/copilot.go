@@ -218,10 +218,10 @@ func (p *profile) copilot(ctx context.Context, command *cli.Command, args []stri
 	desktop := p.Provider == providerCopilotDesktop
 	home := filepath.Join(p.dir, "copilot")
 	providersPath := filepath.Join(home, "providers.json")
-	binary := "copilot"
+	binary := p.cliExecutable
 	if desktop {
 		providersPath = filepath.Join(p.dir, "desktop-connection.json")
-		binary = p.DesktopExecutable
+		binary = p.desktopExecutable
 		if binary == "" {
 			switch runtime.GOOS {
 			case "darwin":
@@ -233,7 +233,7 @@ func (p *profile) copilot(ctx context.Context, command *cli.Command, args []stri
 			}
 		}
 		if _, err := exec.LookPath(binary); err != nil {
-			return fmt.Errorf("install GitHub Copilot Desktop or set desktopExecutable in this profile: %w", err)
+			return fmt.Errorf("install GitHub Copilot Desktop or set executable in this profile: %w", err)
 		}
 		lock, err := p.lockCopilotDesktop(ctx)
 		if err != nil {
@@ -283,7 +283,7 @@ func (p *profile) copilot(ctx context.Context, command *cli.Command, args []stri
 	if !desktop {
 		environment = append(environment, "COPILOT_PROVIDERS_CONFIG="+providersPath)
 		if len(registry.Models) > 0 {
-			model, err := copilotModelOverride(ctx, registry, environment)
+			model, err := copilotModelOverride(ctx, binary, registry, environment)
 			if err != nil {
 				return err
 			}
@@ -415,8 +415,8 @@ func (p *profile) copilotEnvironment(home string) []string {
 // copilotModelOverride returns the first approved model, or nothing when the
 // user's saved selection is still approved. It asks the native settings
 // command, so JSONC and future settings changes stay Copilot's responsibility.
-func copilotModelOverride(ctx context.Context, registry copilotRegistry, environment []string) (string, error) {
-	child := exec.CommandContext(ctx, "copilot", "config", "model")
+func copilotModelOverride(ctx context.Context, binary string, registry copilotRegistry, environment []string) (string, error) {
+	child := exec.CommandContext(ctx, binary, "config", "model")
 	child.Env = environment
 	data, err := child.Output()
 	if err != nil {
@@ -489,7 +489,11 @@ func (p *profile) copilotModels(ctx context.Context) (copilotRegistry, error) {
 			MaxContextWindowTokens: limits.Context,
 			MaxOutputTokens:        limits.Output,
 			Capabilities: copilotCapabilities{
-				Limits:   copilotLimits{Prompt: limits.Input, Context: limits.Context, Output: limits.Output},
+				Limits: copilotLimits{
+					Prompt:  limits.Input,
+					Context: limits.Context,
+					Output:  limits.Output,
+				},
 				Supports: copilotSupport{Vision: vision, ToolCalls: true, Streaming: true},
 			},
 		})

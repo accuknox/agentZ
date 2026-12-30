@@ -336,8 +336,8 @@ func (s *Service) localCatalog(ctx context.Context, query *pb.DelegationQuery) (
 					}
 				}
 				for _, model := range provider.Spec.Models {
-					target, err := inference.RenderProviderTarget(&provider, model.ID)
-					if err != nil || target.Policies.TLS == nil || target.Policies.TLS.InsecureSkipVerify != nil {
+					err := inference.ValidateDelegatedTarget(&provider, model.ID, s.delegation.destinations)
+					if err != nil {
 						continue
 					}
 					compatibility := delegatedModelCompatibility(provider.Spec, model)
@@ -526,7 +526,8 @@ func (s *Service) grantedResources(ctx context.Context, a *pb.DelegationAccess, 
 		if !configuration.Live(provider) || model.Id != id || !currentModel {
 			return nil, errors.New("model delegation is no longer allowed")
 		}
-		if err := inference.ValidateDelegatedTarget(provider, model.Model); err != nil {
+		err = inference.ValidateDelegatedTarget(provider, model.Model, s.delegation.destinations)
+		if err != nil {
 			return nil, err
 		}
 		resources.providers[model.Id] = provider

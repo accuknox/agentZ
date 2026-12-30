@@ -49,6 +49,7 @@ import (
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
+	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -740,6 +741,60 @@ func TestDelegatedAccessAcceptsAPIKeysOnlyFromHeaders(t *testing.T) {
 				t.Fatalf("status %d, want %d: %s", response.Code, test.want, response.Body.String())
 			}
 		})
+	}
+}
+
+// TestPrivateInferenceDelegationCatalog checks that a ready HTTP provider
+// appears in the worker's authorization picker only.
+func TestPrivateInferenceDelegationCatalog(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	service := sandboxTestService(t, &delegationQueries{})
+	namespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, testWorkspaceID)
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   namespace,
+			Labels: map[string]string{agentzv1alpha1.WorkspaceNameLabel: namespace},
+		},
+	}
+	if err := service.kube.client.Create(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	provider := &agentzv1alpha1.InferenceProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "ollama", Namespace: namespace, UID: "ollama"},
+		Spec: agentzv1alpha1.InferenceProviderSpec{
+			Kind: agentzv1alpha1.InferenceProviderKindOpenAICompatible,
+			OpenAICompatible: &agentzv1alpha1.CompatibleProviderConfig{
+				BaseURL:              "http://100.64.0.1:11434/v1",
+				AllowPrivateEndpoint: true,
+				AuthMode:             agentzv1alpha1.CompatibleProviderAuthModeNone,
+			},
+			Models: []agentzv1alpha1.InferenceModel{{ID: "model"}},
+		},
+		Status: agentzv1alpha1.InferenceProviderStatus{
+			State: agentzv1alpha1.InferenceProviderStateReady,
+		},
+	}
+	if err := service.kube.client.Create(ctx, provider); err != nil {
+		t.Fatal(err)
+	}
+
+	query := &pb.DelegationQuery{
+		Inference: true,
+		Workspace: &pb.WorkspaceRef{
+			WorkspaceId:    testWorkspaceID,
+			OrganizationId: testOrganizationID,
+		},
+	}
+	catalog, err := service.localCatalog(ctx, query)
+	if err != nil || len(catalog.Models) != 0 {
+		t.Fatalf("hosted catalog: %v, %v", catalog.Models, err)
+	}
+	service.delegation.destinations.Private = true
+	query.Workspace.InstallationId = "worker"
+	catalog, err = service.localCatalog(ctx, query)
+	if err != nil || len(catalog.Models) != 1 || catalog.Models[0].Provider != provider.Name {
+		t.Fatalf("worker catalog: %v, %v", catalog.Models, err)
 	}
 }
 

@@ -382,13 +382,14 @@ safe. If you lose the root key, you may have to re-enroll every customer cluster
    [AgentZ Helm command](#install-agentz).
 
 ```yaml
-clusters:
-  enabled: true
-  publicAddr: clusters.agentz.example.com:443
-  service:
-    type: ClusterIP
-  spire:
-    publicAddr: spire.agentz.example.com:443
+gateway:
+  clusters:
+    enabled: true
+    publicAddr: clusters.${AGENTZ_HOST}:443 # fill me
+    service:
+      type: ClusterIP
+    spire:
+      publicAddr: spire.${AGENTZ_HOST}:443 # fill me
 ```
 
 5. Route both hosts through Traefik. Each side checks the other's certificate, so nothing in between

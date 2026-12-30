@@ -20,6 +20,7 @@ import (
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -239,16 +240,22 @@ func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model stri
 	return target, nil
 }
 
-// ValidateDelegatedTarget checks the upstream without building proxy routing tables.
-func ValidateDelegatedTarget(provider *agentzv1alpha1.InferenceProvider, model string) error {
+// ValidateDelegatedTarget requires verified TLS unless the cluster and the
+// compatible provider both allow private endpoints.
+func ValidateDelegatedTarget(provider *agentzv1alpha1.InferenceProvider, model string, destinations networkpolicy.Destinations) error {
 	target, err := providerTarget(provider, model)
 	if err != nil {
 		return err
 	}
-	if target.Policies.TLS == nil || target.Policies.TLS.InsecureSkipVerify != nil {
-		return errors.New("delegated inference requires verified upstream TLS")
+	tls := target.Policies.TLS
+	if tls != nil && tls.InsecureSkipVerify == nil {
+		return nil
 	}
-	return nil
+	cfg := Compatible(provider.Spec)
+	if destinations.Private && cfg != nil && cfg.AllowPrivateEndpoint {
+		return nil
+	}
+	return errors.New("delegated inference requires verified upstream TLS")
 }
 
 func providerTarget(provider *agentzv1alpha1.InferenceProvider, model string) (ProviderTarget, error) {
@@ -444,10 +451,7 @@ func providerTarget(provider *agentzv1alpha1.InferenceProvider, model string) (P
 		}
 	case agentzv1alpha1.InferenceProviderKindOpenAICompatible,
 		agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
-		custom := provider.Spec.OpenAICompatible
-		if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindAnthropicCompatible {
-			custom = provider.Spec.AnthropicCompatible
-		}
+		custom := Compatible(provider.Spec)
 		target.LLM.Custom = &agentgatewayv1alpha1.CustomProvider{
 			Formats: Formats(provider.Spec),
 			Model:   modelRef,

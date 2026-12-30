@@ -34,8 +34,7 @@ export function DeleteOrganization({ orgSlug }: { orgSlug: string }) {
           Delete organization
         </h2>
         <p className="text-sm text-muted-foreground">
-          Deletes every workspace, on Hosted and on your clusters. A disconnected cluster must
-          rejoin to finish, or you can abandon it.
+          This is a permanent action. Deleted organisations cannot be recovered.
         </p>
       </div>
       <LoadingButton

@@ -75,3 +75,42 @@ func TestLoadProfileIdentity(t *testing.T) {
 		t.Fatalf("client key = %s", got)
 	}
 }
+
+type executableCase struct {
+	name    string
+	cli     string
+	desktop string
+}
+
+// TestProfileExecutables keeps desktop overrides separate from CLI commands,
+// including the Codex helper used by ChatGPT Desktop.
+func TestProfileExecutables(t *testing.T) {
+	config := writeConfig(t, `serverURL: https://agentz.example.invalid
+externalAgents:
+  - claude: {provider: claude, clientID: a, executable: /custom/Claude Code}
+  - codex: {provider: codex, clientID: b, executable: /custom/codex}
+  - copilot: {provider: github-copilot-cli, clientID: c, executable: custom-copilot}
+  - alias: {provider: copilot, clientID: d, desktopExecutable: ignored}
+  - legacy: {provider: claude-desktop, clientID: e, desktopExecutable: old}
+  - desktop: {provider: github-copilot-desktop, clientID: f, executable: new, desktopExecutable: old}
+  - chatgpt: {provider: chatgpt-desktop, clientID: g, executable: /custom/ChatGPT}
+`)
+	cases := []executableCase{
+		{name: "claude", cli: "/custom/Claude Code"},
+		{name: "codex", cli: "/custom/codex"},
+		{name: "copilot", cli: "custom-copilot"},
+		{name: "alias", cli: "copilot"},
+		{name: "legacy", desktop: "old"},
+		{name: "desktop", desktop: "new"},
+		{name: "chatgpt", cli: "codex", desktop: "/custom/ChatGPT"},
+	}
+	for _, test := range cases {
+		p, err := loadProfile(t.Context(), config, test.name, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.cliExecutable != test.cli || p.desktopExecutable != test.desktop {
+			t.Errorf("%s: CLI %q, desktop %q, want %q and %q", test.name, p.cliExecutable, p.desktopExecutable, test.cli, test.desktop)
+		}
+	}
+}

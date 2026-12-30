@@ -134,7 +134,7 @@ func (p *profile) claudeDesktop(ctx context.Context, command *cli.Command, args 
 		return err
 	}
 
-	binary := p.DesktopExecutable
+	binary := p.desktopExecutable
 	if binary == "" {
 		switch runtime.GOOS {
 		case "darwin":
@@ -147,7 +147,7 @@ func (p *profile) claudeDesktop(ctx context.Context, command *cli.Command, args 
 	}
 	executable, err := exec.LookPath(binary)
 	if err != nil {
-		return fmt.Errorf("install Claude Desktop or set desktopExecutable in this profile: %w", err)
+		return fmt.Errorf("install Claude Desktop or set executable in this profile: %w", err)
 	}
 
 	args = append([]string{"--user-data-dir=" + filepath.Join(p.dir, "claude")}, args...)

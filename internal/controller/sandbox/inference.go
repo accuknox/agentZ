@@ -489,6 +489,10 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, reader clien
 		if err != nil {
 			return fmt.Errorf("get inference policy provider: %w", err)
 		}
+		issues := inference.ValidateProviderEndpoint(provider.Spec, r.Destinations)
+		if len(issues) != 0 {
+			continue
+		}
 		if providerExtAuth(provider) && provider.Namespace != namespace {
 			extAuthNamespaces = append(extAuthNamespaces, provider.Namespace)
 		}
@@ -539,7 +543,7 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, reader clien
 		policy.Spec = gatewayNetworkPolicySpec(namespace, inference.GatewayName, r.TraceBackend)
 		policy.Spec.Ingress = ingress
 		policy.Spec.Egress = append(policy.Spec.Egress, tenantEgress...)
-		policy.Spec.EgressDeny = r.Destinations.EgressDeny()
+		policy.Spec.EgressDeny = r.Destinations.InferenceEgressDeny()
 		for _, authNamespace := range extAuthNamespaces {
 			egress := networkpolicy.ServiceEgress(authNamespace, mcp.ExtAuthServiceName, mcp.ExtAuthPort)
 			policy.Spec.Egress = append(policy.Spec.Egress, egress...)

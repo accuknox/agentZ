@@ -9,6 +9,7 @@ import {
   useFormState,
   useWatch,
   type FieldPath,
+  useController,
 } from "react-hook-form"
 import * as z from "zod"
 import {
@@ -64,18 +65,24 @@ export function TextField({
   )
 }
 
-export function ProviderAdvanced({
-  compatibleField,
-  override,
-}: {
-  compatibleField?: "openai_compatible" | "anthropic_compatible"
-  override?: FieldPath<InferenceProviderWriteDiscriminatorWritable>
-}) {
+type EndpointField =
+  "openai" | "anthropic" | "gemini" | "openai_compatible" | "anthropic_compatible"
+
+export function ProviderAdvanced({ field, byoc }: { field: EndpointField; byoc: boolean }) {
+  const compatibleField =
+    field === "openai_compatible" || field === "anthropic_compatible" ? field : undefined
   const form = useFormContext<InferenceProviderWriteDiscriminatorWritable>()
   const formState = useFormState({ control: form.control })
   const { getFieldState } = form
+  const baseURL = useWatch({ control: form.control, name: `${field}.base_url` })
+  const http = baseURL?.toLowerCase().startsWith("http:")
   return (
     <Accordion type="single" collapsible className="rounded-lg border">
+      {http && (
+        <p role="status" className="px-4 pt-3 text-sm text-muted-foreground">
+          HTTP sends prompts, responses and any provider credentials without encryption.
+        </p>
+      )}
       <AccordionItem value="advanced" className="border-none">
         <AccordionTrigger className="px-4 py-3 hover:no-underline focus-visible:border-transparent focus-visible:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background data-[state=open]:rounded-b-none">
           Advanced
@@ -154,14 +161,57 @@ export function ProviderAdvanced({
                 }}
               />
             )}
-            {override && (
-              <TextField name={override} label="Base URL override" type="url" optional />
+            {compatibleField ? (
+              <CompatibleOptions field={compatibleField} />
+            ) : (
+              <TextField name={`${field}.base_url`} label="Base URL override" type="url" optional />
             )}
-            {compatibleField && <CompatibleOptions field={compatibleField} />}
+            {byoc && (
+              <EndpointSwitch
+                name={`${field}.allow_private_endpoint`}
+                label="Allow private endpoints"
+                description="Allow the provider URL to resolve to a private IP address."
+              />
+            )}
+            {!http && (
+              <EndpointSwitch
+                name={`${field}.skip_tls_verify`}
+                label="Skip TLS verification"
+                description="Disable certificate verification for this provider."
+              />
+            )}
           </FieldGroup>
         </AccordionContent>
       </AccordionItem>
     </Accordion>
+  )
+}
+
+function EndpointSwitch({
+  name,
+  label,
+  description,
+}: {
+  name: `${EndpointField}.allow_private_endpoint` | `${EndpointField}.skip_tls_verify`
+  label: string
+  description: string
+}) {
+  const { control } = useFormContext<InferenceProviderWriteDiscriminatorWritable>()
+  const { field, fieldState } = useController({ control, name, defaultValue: false })
+  return (
+    <Field orientation="horizontal">
+      <div>
+        <FieldLabel htmlFor={name}>{label}</FieldLabel>
+        <FieldDescription>{description}</FieldDescription>
+        <FieldError errors={[fieldState.error]} />
+      </div>
+      <Switch
+        id={name}
+        checked={field.value ?? false}
+        aria-invalid={fieldState.invalid}
+        onCheckedChange={field.onChange}
+      />
+    </Field>
   )
 }
 
@@ -267,44 +317,6 @@ function CompatibleOptions({
           <FieldError errors={[getFieldState(`${compatibleField}.headers`, formState).error]} />
         </div>
       </Field>
-
-      {(
-        [
-          [
-            "allow_private_endpoint",
-            "Allow private endpoints",
-            "Allow the provider URL to resolve to a private IP address.",
-          ],
-          [
-            "skip_tls_verify",
-            "Skip TLS verification",
-            "Disable certificate verification for this provider.",
-          ],
-        ] as const
-      ).map(([key, label, description]) => (
-        <Controller
-          key={key}
-          control={form.control}
-          name={`${compatibleField}.${key}`}
-          defaultValue={false}
-          render={({ field, fieldState }) => (
-            <>
-              <Field orientation="horizontal">
-                <div>
-                  <FieldLabel>{label}</FieldLabel>
-                  <FieldDescription>{description}</FieldDescription>
-                </div>
-                <Switch
-                  checked={field.value ?? false}
-                  aria-invalid={fieldState.invalid}
-                  onCheckedChange={field.onChange}
-                />
-              </Field>
-              <FieldError errors={[fieldState.error]} />
-            </>
-          )}
-        />
-      ))}
     </>
   )
 }

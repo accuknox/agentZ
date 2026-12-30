@@ -15888,18 +15888,24 @@ components:
       additionalProperties: false
       properties:
         base_url: {type: string, format: uri, maxLength: 2048}
+        allow_private_endpoint: {type: boolean, default: false}
+        skip_tls_verify: {type: boolean, default: false}
 
     AnthropicProviderConfig:
       type: object
       additionalProperties: false
       properties:
         base_url: {type: string, format: uri, maxLength: 2048}
+        allow_private_endpoint: {type: boolean, default: false}
+        skip_tls_verify: {type: boolean, default: false}
 
     GeminiProviderConfig:
       type: object
       additionalProperties: false
       properties:
         base_url: {type: string, format: uri, maxLength: 2048}
+        allow_private_endpoint: {type: boolean, default: false}
+        skip_tls_verify: {type: boolean, default: false}
 
     VertexAIProviderConfig:
       type: object

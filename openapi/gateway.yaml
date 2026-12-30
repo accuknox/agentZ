@@ -1331,10 +1331,16 @@ components:
     AnthropicProviderConfig:
       additionalProperties: false
       properties:
+        allow_private_endpoint:
+          default: false
+          type: boolean
         base_url:
           format: uri
           maxLength: 2048
           type: string
+        skip_tls_verify:
+          default: false
+          type: boolean
       type: object
     AppMCPGraphResponse:
       additionalProperties: false
@@ -5984,10 +5990,16 @@ components:
     GeminiProviderConfig:
       additionalProperties: false
       properties:
+        allow_private_endpoint:
+          default: false
+          type: boolean
         base_url:
           format: uri
           maxLength: 2048
           type: string
+        skip_tls_verify:
+          default: false
+          type: boolean
       type: object
     GetStepsResponse:
       additionalProperties: false
@@ -8935,10 +8947,16 @@ components:
     OpenAIProviderConfig:
       additionalProperties: false
       properties:
+        allow_private_endpoint:
+          default: false
+          type: boolean
         base_url:
           format: uri
           maxLength: 2048
           type: string
+        skip_tls_verify:
+          default: false
+          type: boolean
       type: object
     OpencodeAbsolutePath:
       type: string

@@ -79,8 +79,10 @@ func (s *Service) probeModels(ctx context.Context, p *api.InferenceProvider) *ap
 	if cfg == nil || len(inference.ValidateProviderOnTarget(p.Spec, s.destinations)) != 0 {
 		return result
 	}
+	allowed := s.destinations
+	allowed.Private = allowed.Private && cfg.AllowPrivateEndpoint
 	endpoint, err := url.Parse(cfg.BaseURL)
-	if err != nil || s.destinations.CheckHost(endpoint.Hostname()) != nil {
+	if err != nil {
 		return result
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.probeTimeout)
@@ -98,7 +100,7 @@ func (s *Service) probeModels(ctx context.Context, p *api.InferenceProvider) *ap
 	}
 	transport := &http.Transport{
 		DisableKeepAlives: true,
-		DialContext:       s.dialer(endpoint.Hostname()).DialContext,
+		DialContext:       dialer(endpoint.Hostname(), allowed).DialContext,
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: cfg.SkipTLSVerify},
 	}
 	models, err := inference.Discover(ctx, transport, p.Spec, data, s.destinations)

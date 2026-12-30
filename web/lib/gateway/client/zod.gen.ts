@@ -3349,14 +3349,20 @@ export const zInferenceProviderFormats = z.array(zInferenceProviderFormat).min(1
 
 export const zOpenAiProviderConfig = z.object({
   base_url: z.url().max(2048).optional(),
+  allow_private_endpoint: z.boolean().optional().default(false),
+  skip_tls_verify: z.boolean().optional().default(false),
 })
 
 export const zAnthropicProviderConfig = z.object({
   base_url: z.url().max(2048).optional(),
+  allow_private_endpoint: z.boolean().optional().default(false),
+  skip_tls_verify: z.boolean().optional().default(false),
 })
 
 export const zGeminiProviderConfig = z.object({
   base_url: z.url().max(2048).optional(),
+  allow_private_endpoint: z.boolean().optional().default(false),
+  skip_tls_verify: z.boolean().optional().default(false),
 })
 
 export const zVertexAiProviderConfig = z.object({

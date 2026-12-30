@@ -744,9 +744,9 @@ func TestDelegatedAccessAcceptsAPIKeysOnlyFromHeaders(t *testing.T) {
 	}
 }
 
-// TestPrivateInferenceDelegationCatalog checks that a ready HTTP provider
-// appears in the worker's authorization picker only.
-func TestPrivateInferenceDelegationCatalog(t *testing.T) {
+// TestInferenceDelegationCatalog checks that transport settings never hide
+// public providers and that hosted workspaces exclude private destinations.
+func TestInferenceDelegationCatalog(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	service := sandboxTestService(t, &delegationQueries{})
@@ -760,23 +760,27 @@ func TestPrivateInferenceDelegationCatalog(t *testing.T) {
 	if err := service.kube.client.Create(ctx, ns); err != nil {
 		t.Fatal(err)
 	}
-	provider := &agentzv1alpha1.InferenceProvider{
-		ObjectMeta: metav1.ObjectMeta{Name: "ollama", Namespace: namespace, UID: "ollama"},
-		Spec: agentzv1alpha1.InferenceProviderSpec{
-			Kind: agentzv1alpha1.InferenceProviderKindOpenAICompatible,
-			OpenAICompatible: &agentzv1alpha1.CompatibleProviderConfig{
-				BaseURL:              "http://100.64.0.1:11434/v1",
-				AllowPrivateEndpoint: true,
-				AuthMode:             agentzv1alpha1.CompatibleProviderAuthModeNone,
-			},
-			Models: []agentzv1alpha1.InferenceModel{{ID: "model"}},
-		},
-		Status: agentzv1alpha1.InferenceProviderStatus{
-			State: agentzv1alpha1.InferenceProviderStateReady,
-		},
+	endpoints := map[string]agentzv1alpha1.CompatibleProviderConfig{
+		"ollama":       {BaseURL: "http://100.64.0.1:11434/v1", AllowPrivateEndpoint: true},
+		"public-http":  {BaseURL: "http://203.0.113.8/v1"},
+		"public-https": {BaseURL: "https://llm.example.com/v1", SkipTLSVerify: true},
 	}
-	if err := service.kube.client.Create(ctx, provider); err != nil {
-		t.Fatal(err)
+	for name, cfg := range endpoints {
+		cfg.AuthMode = agentzv1alpha1.CompatibleProviderAuthModeNone
+		provider := &agentzv1alpha1.InferenceProvider{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, UID: types.UID(name)},
+			Spec: agentzv1alpha1.InferenceProviderSpec{
+				Kind:             agentzv1alpha1.InferenceProviderKindOpenAICompatible,
+				OpenAICompatible: &cfg,
+				Models:           []agentzv1alpha1.InferenceModel{{ID: "model"}},
+			},
+			Status: agentzv1alpha1.InferenceProviderStatus{
+				State: agentzv1alpha1.InferenceProviderStateReady,
+			},
+		}
+		if err := service.kube.client.Create(ctx, provider); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	query := &pb.DelegationQuery{
@@ -787,13 +791,18 @@ func TestPrivateInferenceDelegationCatalog(t *testing.T) {
 		},
 	}
 	catalog, err := service.localCatalog(ctx, query)
-	if err != nil || len(catalog.Models) != 0 {
+	if err != nil || len(catalog.Models) != 2 {
 		t.Fatalf("hosted catalog: %v, %v", catalog.Models, err)
+	}
+	for _, model := range catalog.Models {
+		if model.Provider == "ollama" {
+			t.Fatal("hosted catalog included a private endpoint")
+		}
 	}
 	service.delegation.destinations.Private = true
 	query.Workspace.InstallationId = "worker"
 	catalog, err = service.localCatalog(ctx, query)
-	if err != nil || len(catalog.Models) != 1 || catalog.Models[0].Provider != provider.Name {
+	if err != nil || len(catalog.Models) != 3 {
 		t.Fatalf("worker catalog: %v, %v", catalog.Models, err)
 	}
 }

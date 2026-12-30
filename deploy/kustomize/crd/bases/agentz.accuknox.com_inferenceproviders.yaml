@@ -60,17 +60,23 @@ spec:
               anthropic:
                 description: Anthropic configures native Anthropic.
                 properties:
+                  allowPrivateEndpoint:
+                    description: AllowPrivateEndpoint permits private destinations on a customer cluster.
+                    type: boolean
                   baseURL:
                     description: BaseURL overrides the native Anthropic endpoint when set.
                     format: uri
                     maxLength: 2048
                     type: string
+                  skipTLSVerify:
+                    description: SkipTLSVerify explicitly disables upstream TLS certificate verification.
+                    type: boolean
                 type: object
               anthropicCompatible:
                 description: AnthropicCompatible configures a custom Anthropic-compatible endpoint.
                 properties:
                   allowPrivateEndpoint:
-                    description: AllowPrivateEndpoint explicitly permits private endpoints or plain HTTP.
+                    description: AllowPrivateEndpoint permits private destinations on a customer cluster.
                     type: boolean
                   authHeader:
                     description: AuthHeader is the lowercase destination header for the API key.
@@ -259,11 +265,17 @@ spec:
               gemini:
                 description: Gemini configures native Gemini.
                 properties:
+                  allowPrivateEndpoint:
+                    description: AllowPrivateEndpoint permits private destinations on a customer cluster.
+                    type: boolean
                   baseURL:
                     description: BaseURL overrides the native Gemini endpoint when set.
                     format: uri
                     maxLength: 2048
                     type: string
+                  skipTLSVerify:
+                    description: SkipTLSVerify explicitly disables upstream TLS certificate verification.
+                    type: boolean
                 type: object
               kind:
                 description: Kind selects the immutable provider configuration arm.
@@ -446,17 +458,23 @@ spec:
               openAI:
                 description: OpenAI configures native OpenAI.
                 properties:
+                  allowPrivateEndpoint:
+                    description: AllowPrivateEndpoint permits private destinations on a customer cluster.
+                    type: boolean
                   baseURL:
                     description: BaseURL overrides the native OpenAI endpoint when set.
                     format: uri
                     maxLength: 2048
                     type: string
+                  skipTLSVerify:
+                    description: SkipTLSVerify explicitly disables upstream TLS certificate verification.
+                    type: boolean
                 type: object
               openAICompatible:
                 description: OpenAICompatible configures a custom OpenAI-compatible endpoint.
                 properties:
                   allowPrivateEndpoint:
-                    description: AllowPrivateEndpoint explicitly permits private endpoints or plain HTTP.
+                    description: AllowPrivateEndpoint permits private destinations on a customer cluster.
                     type: boolean
                   authHeader:
                     description: AuthHeader is the lowercase destination header for the API key.

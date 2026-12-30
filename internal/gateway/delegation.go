@@ -335,11 +335,11 @@ func (s *Service) localCatalog(ctx context.Context, query *pb.DelegationQuery) (
 						continue
 					}
 				}
+				issues := inference.ValidateProviderEndpoint(provider.Spec, s.delegation.destinations)
+				if len(issues) != 0 {
+					continue
+				}
 				for _, model := range provider.Spec.Models {
-					err := inference.ValidateDelegatedTarget(&provider, model.ID, s.delegation.destinations)
-					if err != nil {
-						continue
-					}
 					compatibility := delegatedModelCompatibility(provider.Spec, model)
 					metadata := modelsToAPI([]agentzv1alpha1.InferenceModel{model})[0]
 					catalog.Models = append(catalog.Models, gatewayapi.DelegationModel{
@@ -512,6 +512,10 @@ func (s *Service) grantedResources(ctx context.Context, a *pb.DelegationAccess, 
 					return nil, err
 				}
 			}
+			issues := inference.ValidateProviderEndpoint(provider.Spec, s.delegation.destinations)
+			if len(issues) != 0 {
+				return nil, errors.New(issues[0].Message)
+			}
 			providers[key] = provider
 		}
 		claude := provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription
@@ -525,10 +529,6 @@ func (s *Service) grantedResources(ctx context.Context, a *pb.DelegationAccess, 
 		id := delegationModelID(model.WorkspaceId, delegationOwner(refs[model.WorkspaceId], provider), model.Model)
 		if !configuration.Live(provider) || model.Id != id || !currentModel {
 			return nil, errors.New("model delegation is no longer allowed")
-		}
-		err = inference.ValidateDelegatedTarget(provider, model.Model, s.delegation.destinations)
-		if err != nil {
-			return nil, err
 		}
 		resources.providers[model.Id] = provider
 	}

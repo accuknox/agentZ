@@ -370,8 +370,9 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 			if !slices.Equal(gotRules, wantRules) {
 				t.Fatalf("inference gateway egress:\n%s\nwant:\n%s", strings.Join(gotRules, "\n"), strings.Join(wantRules, "\n"))
 			}
-			if !reflect.DeepEqual(policy.Spec.EgressDeny, networkpolicy.MetadataEgressDeny()) {
-				t.Fatalf("inference CiliumNetworkPolicy egress deny = %+v, want metadata denied", policy.Spec.EgressDeny)
+			wantDeny := networkpolicy.Destinations{}.InferenceEgressDeny()
+			if !reflect.DeepEqual(policy.Spec.EgressDeny, wantDeny) {
+				t.Fatalf("unexpected hosted inference egress deny rules: %+v", policy.Spec.EgressDeny)
 			}
 		})
 	}

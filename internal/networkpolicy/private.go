@@ -175,6 +175,15 @@ func (d Destinations) EgressDeny() []ciliumapi.EgressDenyRule {
 	})
 }
 
+// InferenceEgressDeny blocks private addresses on hosted gateways even when
+// a public provider hostname resolves to one after admission.
+func (d Destinations) InferenceEgressDeny() []ciliumapi.EgressDenyRule {
+	if d.Private {
+		return d.EgressDeny()
+	}
+	return denyCIDRs(hostedInferenceDenyPrefixes)
+}
+
 // Args passes d to a sinjector or extauth container. It reads the API server
 // addresses on every call so a moved endpoint stays protected.
 func (d Destinations) Args(ctx context.Context, c client.Reader) ([]string, error) {

@@ -1,14 +1,23 @@
 import type {
   CompatibleProviderConfig,
+  OpenAiProviderConfig,
   InferenceProvider,
   InferenceProviderWriteDiscriminatorWritable,
 } from "@/lib/gateway/client"
 
 type Provider = Extract<InferenceProviderWriteDiscriminatorWritable, { credentials: unknown }>
 
+function endpoint(c: OpenAiProviderConfig) {
+  return {
+    baseURL: c.base_url || undefined,
+    allowPrivateEndpoint: c.allow_private_endpoint || undefined,
+    skipTLSVerify: c.skip_tls_verify || undefined,
+  }
+}
+
 function compatible(c: CompatibleProviderConfig) {
   return {
-    baseURL: c.base_url,
+    ...endpoint(c),
     path: c.path || undefined,
     pathPrefix: c.path_prefix || undefined,
     formats: c.formats?.length ? c.formats : undefined,
@@ -16,8 +25,6 @@ function compatible(c: CompatibleProviderConfig) {
     authHeader: c.auth_header || undefined,
     authPrefix: c.auth_prefix || undefined,
     headers: c.headers?.length ? c.headers : undefined,
-    allowPrivateEndpoint: c.allow_private_endpoint || undefined,
-    skipTLSVerify: c.skip_tls_verify || undefined,
   }
 }
 
@@ -28,11 +35,11 @@ function destination(p: Provider) {
     case "AnthropicCompatible":
       return { anthropicCompatible: compatible(p.anthropic_compatible) }
     case "OpenAI":
-      return { openAI: { baseURL: p.openai.base_url || undefined } }
+      return { openAI: endpoint(p.openai) }
     case "Anthropic":
-      return { anthropic: { baseURL: p.anthropic.base_url || undefined } }
+      return { anthropic: endpoint(p.anthropic) }
     case "Gemini":
-      return { gemini: { baseURL: p.gemini.base_url || undefined } }
+      return { gemini: endpoint(p.gemini) }
     case "VertexAI":
       return { vertexAI: p.vertex_ai }
     case "Bedrock":

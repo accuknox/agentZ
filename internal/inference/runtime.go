@@ -1,10 +1,10 @@
 package inference
 
 import (
+	"cmp"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -20,7 +20,6 @@ import (
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/accuknox/agentz/internal/mcp"
-	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -232,33 +231,6 @@ func RenderInferenceAuthPolicy(namespace, backend string, section *gwv1.SectionN
 // RenderProviderTarget converts an admitted provider into one reusable target.
 // The optional model override binds a Pool member to its real upstream model.
 func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model string) (ProviderTarget, error) {
-	target, err := providerTarget(provider, model)
-	if err != nil {
-		return ProviderTarget{}, err
-	}
-	target.Policies.AI.Routes = BackendRoutes(ProviderOperations(provider.Spec))
-	return target, nil
-}
-
-// ValidateDelegatedTarget requires verified TLS unless the cluster and the
-// compatible provider both allow private endpoints.
-func ValidateDelegatedTarget(provider *agentzv1alpha1.InferenceProvider, model string, destinations networkpolicy.Destinations) error {
-	target, err := providerTarget(provider, model)
-	if err != nil {
-		return err
-	}
-	tls := target.Policies.TLS
-	if tls != nil && tls.InsecureSkipVerify == nil {
-		return nil
-	}
-	cfg := Compatible(provider.Spec)
-	if destinations.Private && cfg != nil && cfg.AllowPrivateEndpoint {
-		return nil
-	}
-	return errors.New("delegated inference requires verified upstream TLS")
-}
-
-func providerTarget(provider *agentzv1alpha1.InferenceProvider, model string) (ProviderTarget, error) {
 	target := ProviderTarget{
 		Policies:   &agentgatewayv1alpha1.BackendWithAI{},
 		secretKeys: map[string]string{},
@@ -300,7 +272,7 @@ func providerTarget(provider *agentzv1alpha1.InferenceProvider, model string) (P
 			},
 			Model: modelRef,
 		}
-		err := applyEndpoint(&target.LLM, target.Policies, "https://chatgpt.com", "", "", false)
+		err := target.applyEndpoint("https://chatgpt.com", "", "", false)
 		if err != nil {
 			return ProviderTarget{}, err
 		}
@@ -308,52 +280,37 @@ func providerTarget(provider *agentzv1alpha1.InferenceProvider, model string) (P
 		target.LLM.OpenAI = &agentgatewayv1alpha1.OpenAIConfig{Model: modelRef}
 		target.secretKeys[secretAuthorization] = credentialAPIKey
 		auth.SecretRef = secretRef
-		target.LLM.Host = "api.openai.com"
-		target.LLM.Port = 443
-		target.Policies.TLS = &agentgatewayv1alpha1.BackendTLS{}
-		if provider.Spec.OpenAI.BaseURL != "" {
-			err := applyEndpoint(&target.LLM, target.Policies, provider.Spec.OpenAI.BaseURL, "", "", false)
-			if err != nil {
-				return ProviderTarget{}, err
-			}
+		cfg := provider.Spec.OpenAI
+		endpoint := cmp.Or(cfg.BaseURL, "https://api.openai.com")
+		err := target.applyEndpoint(endpoint, "", "", cfg.SkipTLSVerify)
+		if err != nil {
+			return ProviderTarget{}, err
 		}
-		if target.LLM.PathPrefix == "" {
-			target.LLM.PathPrefix = "/v1"
-		}
+		target.LLM.PathPrefix = cmp.Or(target.LLM.PathPrefix, "/v1")
 	case agentzv1alpha1.InferenceProviderKindAnthropic:
 		target.LLM.Anthropic = &agentgatewayv1alpha1.AnthropicConfig{Model: modelRef}
 		target.secretKeys[secretAuthorization] = credentialAPIKey
 		auth.SecretRef = secretRef
 		auth.Location = headerLocation("x-api-key", "")
-		target.LLM.Host = "api.anthropic.com"
-		target.LLM.Port = 443
-		target.Policies.TLS = &agentgatewayv1alpha1.BackendTLS{}
-		if provider.Spec.Anthropic.BaseURL != "" {
-			err := applyEndpoint(&target.LLM, target.Policies, provider.Spec.Anthropic.BaseURL, "", "", false)
-			if err != nil {
-				return ProviderTarget{}, err
-			}
+		cfg := provider.Spec.Anthropic
+		endpoint := cmp.Or(cfg.BaseURL, "https://api.anthropic.com")
+		err := target.applyEndpoint(endpoint, "", "", cfg.SkipTLSVerify)
+		if err != nil {
+			return ProviderTarget{}, err
 		}
-		if target.LLM.PathPrefix == "" {
-			target.LLM.PathPrefix = "/v1"
-		}
+		target.LLM.PathPrefix = cmp.Or(target.LLM.PathPrefix, "/v1")
 	case agentzv1alpha1.InferenceProviderKindGemini:
 		target.LLM.Gemini = &agentgatewayv1alpha1.GeminiConfig{Model: modelRef}
 		target.secretKeys[secretAuthorization] = credentialAPIKey
 		auth.SecretRef = secretRef
 		auth.Location = headerLocation("x-goog-api-key", "")
-		target.LLM.Host = "generativelanguage.googleapis.com"
-		target.LLM.Port = 443
-		target.Policies.TLS = &agentgatewayv1alpha1.BackendTLS{}
-		if provider.Spec.Gemini.BaseURL != "" {
-			err := applyEndpoint(&target.LLM, target.Policies, provider.Spec.Gemini.BaseURL, "", "", false)
-			if err != nil {
-				return ProviderTarget{}, err
-			}
+		cfg := provider.Spec.Gemini
+		endpoint := cmp.Or(cfg.BaseURL, "https://generativelanguage.googleapis.com")
+		err := target.applyEndpoint(endpoint, "", "", cfg.SkipTLSVerify)
+		if err != nil {
+			return ProviderTarget{}, err
 		}
-		if target.LLM.PathPrefix == "" {
-			target.LLM.PathPrefix = "/"
-		}
+		target.LLM.PathPrefix = cmp.Or(target.LLM.PathPrefix, "/")
 	case agentzv1alpha1.InferenceProviderKindVertexAI:
 		if modelRef != nil {
 			modelRef = new(vertexModelName(provider, *modelRef))
@@ -456,7 +413,7 @@ func providerTarget(provider *agentzv1alpha1.InferenceProvider, model string) (P
 			Formats: Formats(provider.Spec),
 			Model:   modelRef,
 		}
-		err := applyEndpoint(&target.LLM, target.Policies, custom.BaseURL, custom.Path, custom.PathPrefix, custom.SkipTLSVerify)
+		err := target.applyEndpoint(custom.BaseURL, custom.Path, custom.PathPrefix, custom.SkipTLSVerify)
 		if err != nil {
 			return ProviderTarget{}, err
 		}
@@ -507,6 +464,7 @@ func providerTarget(provider *agentzv1alpha1.InferenceProvider, model string) (P
 	if target.Policies.Transformation == nil {
 		target.Policies.Transformation = &agentgatewayv1alpha1.Transformation{}
 	}
+	target.Policies.AI.Routes = BackendRoutes(ProviderOperations(provider.Spec))
 	target.Policies.Transformation.Response = &agentgatewayv1alpha1.Transform{Body: &upstreamAuthError}
 	return target, nil
 }
@@ -520,7 +478,7 @@ func vertexModelName(provider *agentzv1alpha1.InferenceProvider, model string) s
 	return "google/" + model
 }
 
-func applyEndpoint(llm *agentgatewayv1alpha1.LLMProvider, policies *agentgatewayv1alpha1.BackendWithAI, rawURL, path, pathPrefix string, skipTLSVerify bool) error {
+func (target *ProviderTarget) applyEndpoint(rawURL, path, pathPrefix string, skipTLSVerify bool) error {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
 		return fmt.Errorf("parse provider endpoint: %w", err)
@@ -536,20 +494,20 @@ func applyEndpoint(llm *agentgatewayv1alpha1.LLMProvider, policies *agentgateway
 		}
 		port = int32(value)
 	}
-	llm.Host = parsed.Hostname()
-	llm.Port = port
+	target.LLM.Host = parsed.Hostname()
+	target.LLM.Port = port
 	if path == "" && pathPrefix == "" {
 		pathPrefix = parsed.EscapedPath()
 	}
-	llm.Path = path
-	llm.PathPrefix = pathPrefix
+	target.LLM.Path = path
+	target.LLM.PathPrefix = pathPrefix
 	if parsed.Scheme == "http" {
-		policies.TLS = nil
+		target.Policies.TLS = nil
 		return nil
 	}
-	policies.TLS = &agentgatewayv1alpha1.BackendTLS{}
+	target.Policies.TLS = &agentgatewayv1alpha1.BackendTLS{}
 	if skipTLSVerify {
-		policies.TLS.InsecureSkipVerify = new(agentgatewayv1alpha1.InsecureTLSModeAll)
+		target.Policies.TLS.InsecureSkipVerify = new(agentgatewayv1alpha1.InsecureTLSModeAll)
 	}
 	return nil
 }

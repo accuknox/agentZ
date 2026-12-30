@@ -117,11 +117,8 @@ func ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) []Issue {
 	return ValidateProviderOnTarget(spec, networkpolicy.Destinations{})
 }
 
-// ValidateProviderOnTarget admits cluster Services only on the owning worker.
+// ValidateProviderOnTarget restricts private endpoints to opted-in providers on customer clusters.
 func ValidateProviderOnTarget(spec agentzv1alpha1.InferenceProviderSpec, destinations networkpolicy.Destinations) []Issue {
-	validateEndpoint := func(field, value string, private, skip bool) []Issue {
-		return validateProviderEndpoint(field, value, private, skip, destinations)
-	}
 	issues := []Issue{}
 	if strings.TrimSpace(spec.CatalogProvider) == "" {
 		issues = append(issues, Issue{Field: "catalog_provider", Message: "field is required"})
@@ -191,30 +188,10 @@ func ValidateProviderOnTarget(spec agentzv1alpha1.InferenceProviderSpec, destina
 				Message: "openai codex requires the openai catalog",
 			})
 		}
-	case agentzv1alpha1.InferenceProviderKindOpenAI:
-		if spec.OpenAI == nil || arms != 1 {
-			issues = append(issues, Issue{Field: "openai", Message: "configuration must match kind"})
-			break
-		}
-		if spec.OpenAI.BaseURL != "" {
-			issues = append(issues, validateEndpoint("openai.base_url", spec.OpenAI.BaseURL, false, false)...)
-		}
-	case agentzv1alpha1.InferenceProviderKindAnthropic:
-		if spec.Anthropic == nil || arms != 1 {
-			issues = append(issues, Issue{Field: "anthropic", Message: "configuration must match kind"})
-			break
-		}
-		if spec.Anthropic.BaseURL != "" {
-			issues = append(issues, validateEndpoint("anthropic.base_url", spec.Anthropic.BaseURL, false, false)...)
-		}
-	case agentzv1alpha1.InferenceProviderKindGemini:
-		if spec.Gemini == nil || arms != 1 {
-			issues = append(issues, Issue{Field: "gemini", Message: "configuration must match kind"})
-			break
-		}
-		if spec.Gemini.BaseURL != "" {
-			issues = append(issues, validateEndpoint("gemini.base_url", spec.Gemini.BaseURL, false, false)...)
-		}
+	case agentzv1alpha1.InferenceProviderKindOpenAI,
+		agentzv1alpha1.InferenceProviderKindAnthropic,
+		agentzv1alpha1.InferenceProviderKindGemini:
+		issues = append(issues, ValidateProviderEndpoint(spec, destinations)...)
 	case agentzv1alpha1.InferenceProviderKindVertexAI:
 		if spec.VertexAI == nil || arms != 1 {
 			issues = append(issues, Issue{Field: "vertex_ai", Message: "configuration must match kind"})
@@ -256,17 +233,16 @@ func ValidateProviderOnTarget(spec agentzv1alpha1.InferenceProviderSpec, destina
 		}
 	case agentzv1alpha1.InferenceProviderKindOpenAICompatible,
 		agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
-		cfg := spec.OpenAICompatible
+		cfg := Compatible(spec)
 		field := "openai_compatible"
 		if spec.Kind == agentzv1alpha1.InferenceProviderKindAnthropicCompatible {
-			cfg = spec.AnthropicCompatible
 			field = "anthropic_compatible"
 		}
 		if cfg == nil || arms != 1 {
 			issues = append(issues, Issue{Field: field, Message: "configuration must match kind"})
 			break
 		}
-		issues = append(issues, validateEndpoint(field+".base_url", cfg.BaseURL, cfg.AllowPrivateEndpoint, cfg.SkipTLSVerify)...)
+		issues = append(issues, ValidateProviderEndpoint(spec, destinations)...)
 		if cfg.Path != "" && cfg.PathPrefix != "" {
 			issues = append(issues, Issue{
 				Field:   field + ".path_prefix",
@@ -542,7 +518,60 @@ func ValidateModelRemoval(ctx context.Context, reader client.Reader, current, de
 	return issues, nil
 }
 
-func validateProviderEndpoint(field, value string, allowPrivateEndpoint, skipTLSVerify bool, destinations networkpolicy.Destinations) []Issue {
+// ValidateProviderEndpoint applies the same destination rules on admission and
+// when serving an existing provider, independently of the selected model.
+func ValidateProviderEndpoint(spec agentzv1alpha1.InferenceProviderSpec, destinations networkpolicy.Destinations) []Issue {
+	var field string
+	switch spec.Kind {
+	case agentzv1alpha1.InferenceProviderKindOpenAI:
+		field = "openai"
+		if cfg := spec.OpenAI; cfg != nil {
+			return validateEndpointURL(field, cfg.BaseURL, cfg.AllowPrivateEndpoint, cfg.SkipTLSVerify, destinations)
+		}
+	case agentzv1alpha1.InferenceProviderKindAnthropic:
+		field = "anthropic"
+		if cfg := spec.Anthropic; cfg != nil {
+			return validateEndpointURL(field, cfg.BaseURL, cfg.AllowPrivateEndpoint, cfg.SkipTLSVerify, destinations)
+		}
+	case agentzv1alpha1.InferenceProviderKindGemini:
+		field = "gemini"
+		if cfg := spec.Gemini; cfg != nil {
+			return validateEndpointURL(field, cfg.BaseURL, cfg.AllowPrivateEndpoint, cfg.SkipTLSVerify, destinations)
+		}
+	case agentzv1alpha1.InferenceProviderKindOpenAICompatible, agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
+		field = "openai_compatible"
+		if spec.Kind == agentzv1alpha1.InferenceProviderKindAnthropicCompatible {
+			field = "anthropic_compatible"
+		}
+		cfg := Compatible(spec)
+		if cfg == nil {
+			break
+		}
+		if cfg.BaseURL == "" {
+			return []Issue{{
+				Field:   field + ".base_url",
+				Message: "must be an absolute endpoint url",
+			}}
+		}
+		return validateEndpointURL(field, cfg.BaseURL, cfg.AllowPrivateEndpoint, cfg.SkipTLSVerify, destinations)
+	default:
+		return nil
+	}
+	return []Issue{{Field: field, Message: "configuration must match kind"}}
+}
+
+func validateEndpointURL(field, value string, allowPrivate, skipTLSVerify bool, destinations networkpolicy.Destinations) []Issue {
+	if allowPrivate && !destinations.Private {
+		return []Issue{{
+			Field:   field + ".allow_private_endpoint",
+			Message: "private endpoints require a customer cluster",
+		}}
+	}
+	if value == "" {
+		return nil
+	}
+	destinations.Private = allowPrivate
+	field += ".base_url"
 	issues := []Issue{}
 	parsed, err := url.Parse(value)
 	if err != nil || !parsed.IsAbs() || parsed.Hostname() == "" {
@@ -561,24 +590,10 @@ func validateProviderEndpoint(field, value string, allowPrivateEndpoint, skipTLS
 		issues = append(issues, Issue{Field: field, Message: "query and fragment are forbidden"})
 	}
 	if parsed.Scheme != "https" && parsed.Scheme != "http" {
-		issues = append(issues, Issue{Field: field, Message: "scheme must be https or explicitly allowed http"})
+		issues = append(issues, Issue{Field: field, Message: "scheme must be http or https"})
 	}
-	if parsed.Scheme == "http" && !allowPrivateEndpoint {
-		issues = append(issues, Issue{Field: field, Message: "http requires private endpoint access"})
-	}
-	hostErr := networkpolicy.CheckHost(parsed.Hostname())
-	_, _, service := networkpolicy.ServiceHost(parsed.Hostname())
-	if service && allowPrivateEndpoint && destinations.Private {
-		hostErr = destinations.CheckHost(parsed.Hostname())
-	}
-	switch {
-	case hostErr != nil:
-		issues = append(issues, Issue{Field: field, Message: "host " + hostErr.Error()})
-	case parsed.Scheme == "https" && !allowPrivateEndpoint && networkpolicy.IsPrivateHost(parsed.Hostname()):
-		issues = append(issues, Issue{
-			Field:   field,
-			Message: "private endpoints require private endpoint access",
-		})
+	if err := destinations.CheckHost(parsed.Hostname()); err != nil {
+		issues = append(issues, Issue{Field: field, Message: "host " + err.Error()})
 	}
 	if parsed.Scheme == "http" && skipTLSVerify {
 		issues = append(issues, Issue{Field: field, Message: "tls verification does not apply to http"})

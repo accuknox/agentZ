@@ -141,9 +141,13 @@ func TestTenantEgressOpensNoServicesOrReservedAddresses(t *testing.T) {
 
 func TestMetadataEgressDeny(t *testing.T) {
 	t.Parallel()
-	assertJSON(t, MetadataEgressDeny(), `[{"toCIDRSet":[`+
-		`{"cidr":"169.254.0.0/16"},{"cidr":"100.100.100.200/32"},{"cidr":"168.63.129.16/32"},{"cidr":"192.0.0.192/32"},`+
-		`{"cidr":"fe80::/10"},{"cidr":"fd00:ec2::254/128"}]}]`)
+	const metadata = `{"cidr":"169.254.0.0/16"},{"cidr":"100.100.100.200/32"},{"cidr":"168.63.129.16/32"},` +
+		`{"cidr":"192.0.0.192/32"},{"cidr":"fe80::/10"},{"cidr":"fd00:ec2::254/128"}`
+	const private = `{"cidr":"10.0.0.0/8"},{"cidr":"100.64.0.0/10"},{"cidr":"172.16.0.0/12"},` +
+		`{"cidr":"192.168.0.0/16"},{"cidr":"fc00::/7"}`
+	assertJSON(t, MetadataEgressDeny(), `[{"toCIDRSet":[`+metadata+`]}]`)
+	assertJSON(t, Destinations{}.InferenceEgressDeny(), `[{"toCIDRSet":[`+metadata+`,`+private+`]}]`)
+	assertJSON(t, worker().InferenceEgressDeny(), `[{"toCIDRSet":[`+metadata+`]},{"toEntities":["kube-apiserver"]}]`)
 }
 
 func TestPublicCIDRRule(t *testing.T) {

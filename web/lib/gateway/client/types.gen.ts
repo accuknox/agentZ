@@ -3497,14 +3497,20 @@ export type InferenceProviderFormats = Array<InferenceProviderFormat>
 
 export type OpenAiProviderConfig = {
   base_url?: string
+  allow_private_endpoint?: boolean
+  skip_tls_verify?: boolean
 }
 
 export type AnthropicProviderConfig = {
   base_url?: string
+  allow_private_endpoint?: boolean
+  skip_tls_verify?: boolean
 }
 
 export type GeminiProviderConfig = {
   base_url?: string
+  allow_private_endpoint?: boolean
+  skip_tls_verify?: boolean
 }
 
 export type VertexAiProviderConfig = {

@@ -115,6 +115,7 @@ func TestPrivateSharedProvider(t *testing.T) {
 	}
 	org := api.ScopeNamespace(api.ResourceScopeOrganisation, "org")
 	spec := providerSpec(api.InferenceProviderKindOpenAICompatible)
+	spec.OpenAICompatible.BaseURL = "http://10.0.0.8:18080/v1"
 	spec.OpenAICompatible.AllowPrivateEndpoint = true
 	spec.CredentialRevision = "bound"
 	p := &api.InferenceProvider{

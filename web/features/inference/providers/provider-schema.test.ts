@@ -74,6 +74,16 @@ test("compatible providers default to verified TLS, deny private endpoints and r
   assert.ok(parsed.kind === "OpenAICompatible")
   assert.equal(parsed.openai_compatible.skip_tls_verify, false)
   assert.equal(parsed.openai_compatible.allow_private_endpoint, false)
+  const http = providerSchema().parse({
+    ...data,
+    openai_compatible: {
+      ...parsed.openai_compatible,
+      base_url: "http://203.0.113.8/v1",
+      skip_tls_verify: true,
+    },
+  })
+  assert.ok(http.kind === "OpenAICompatible")
+  assert.equal(http.openai_compatible.skip_tls_verify, false)
   for (const name of ["authorization", "x-api-key", "host", "cookie"]) {
     assert.equal(
       providerSchema().safeParse({

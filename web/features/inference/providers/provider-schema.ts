@@ -62,10 +62,23 @@ const providerFields = {
     .max(500, { error: "Select at most 500 models" }),
 }
 
-const baseURLSchema = z
-  .url({ error: "Enter a valid base URL" })
-  .max(2048, { error: "Base URL must be at most 2,048 characters" })
-  .optional()
+const overrideSchema = z
+  .object({
+    base_url: z
+      .url({ error: "Enter a valid base URL" })
+      .max(2048, { error: "Base URL must be at most 2,048 characters" })
+      .optional(),
+    allow_private_endpoint: z
+      .boolean({ error: "Choose whether private endpoints are allowed" })
+      .default(false),
+    skip_tls_verify: z
+      .boolean({ error: "Choose whether TLS verification is required" })
+      .default(false),
+  })
+  .overwrite((config) => {
+    if (config.base_url?.toLowerCase().startsWith("http:")) config.skip_tls_verify = false
+    return config
+  })
 
 function credential(label: string) {
   return z
@@ -138,7 +151,7 @@ const serviceAccountJSONSchema = z
   })
   .optional()
 
-const compatibleProviderConfigSchema = z.object({
+const compatibleProviderConfigSchema = overrideSchema.safeExtend({
   base_url: z
     .url({ error: "Enter a valid provider base URL" })
     .max(2048, { error: "Provider base URL must be at most 2,048 characters" }),
@@ -191,14 +204,6 @@ const compatibleProviderConfigSchema = z.object({
     )
     .max(32, { error: "Add no more than 32 static headers" })
     .optional(),
-  allow_private_endpoint: z
-    .boolean({ error: "Choose whether private endpoints are allowed" })
-    .optional()
-    .default(false),
-  skip_tls_verify: z
-    .boolean({ error: "Choose whether TLS verification is required" })
-    .optional()
-    .default(false),
 })
 
 export const providerServerErrorFields = new Map<
@@ -208,9 +213,6 @@ export const providerServerErrorFields = new Map<
   ["display_name", "display_name"],
   ["catalog_provider", "catalog_provider"],
   ["kind", "catalog_provider"],
-  ["openai.base_url", "openai.base_url"],
-  ["anthropic.base_url", "anthropic.base_url"],
-  ["gemini.base_url", "gemini.base_url"],
   ["vertex_ai", "vertex_ai.project"],
   ["vertex_ai.project", "vertex_ai.project"],
   ["vertex_ai.region", "vertex_ai.region"],
@@ -238,6 +240,7 @@ export const providerServerErrorFields = new Map<
 export const providerServerErrorPathSchema = z
   .union([
     z.literal("models"),
+    z.templateLiteral([z.enum(["openai", "anthropic", "gemini"]), ".", overrideSchema.keyof()]),
     z.templateLiteral([
       z.enum(["openai_compatible", "anthropic_compatible"]),
       ".",
@@ -274,7 +277,7 @@ const providerFormSchema = z
       z.object({
         ...providerFields,
         kind: z.literal("OpenAI", { error: "Select OpenAI as the provider kind" }),
-        openai: z.object({ base_url: baseURLSchema }),
+        openai: overrideSchema,
         credentials: apiKeyCredentialsSchema,
       }),
       z.object({
@@ -296,13 +299,13 @@ const providerFormSchema = z
       z.object({
         ...providerFields,
         kind: z.literal("Anthropic", { error: "Select Anthropic as the provider kind" }),
-        anthropic: z.object({ base_url: baseURLSchema }),
+        anthropic: overrideSchema,
         credentials: apiKeyCredentialsSchema,
       }),
       z.object({
         ...providerFields,
         kind: z.literal("Gemini", { error: "Select Gemini as the provider kind" }),
-        gemini: z.object({ base_url: baseURLSchema }),
+        gemini: overrideSchema,
         credentials: apiKeyCredentialsSchema,
       }),
       z.object({

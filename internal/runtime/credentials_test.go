@@ -25,6 +25,7 @@ import (
 
 	"github.com/accuknox/agentz/internal/custody"
 	"github.com/accuknox/agentz/internal/custody/custodytest"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/runtime/runtimepb"
 	secretstore "github.com/accuknox/agentz/internal/secret"
@@ -104,7 +105,10 @@ func newWorker(t *testing.T) *worker {
 
 	server := grpc.NewServer()
 	cfg := Config{Client: w.kube, APIReader: w.kube, OpenBao: kv}
-	target := scopedTarget{Target: configuration.Target{Reader: w.kube, Writer: w.kube}}
+	target := scopedTarget{
+		Target:       configuration.Target{Reader: w.kube, Writer: w.kube},
+		destinations: networkpolicy.Destinations{Private: true},
+	}
 	runtimepb.RegisterCredentialsServer(server, newCredentialServer(cfg, target))
 	runtimepb.RegisterAgentSecretsServer(server, newAgentSecrets(cfg))
 	listener := bufconn.Listen(1 << 20)

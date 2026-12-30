@@ -195,12 +195,10 @@ type dialCase struct {
 // could otherwise reach, because its policy admits OpenBao and the API server.
 func TestDiscoveryStaysOutOfTheCluster(t *testing.T) {
 	t.Parallel()
-	hosted := &Service{}
-	customer := &Service{
-		destinations: networkpolicy.Destinations{
-			Private:        true,
-			ProtectedAddrs: []netip.Addr{netip.MustParseAddr("10.43.0.1")},
-		},
+	hosted := networkpolicy.Destinations{}
+	customer := networkpolicy.Destinations{
+		Private:        true,
+		ProtectedAddrs: []netip.Addr{netip.MustParseAddr("10.43.0.1")},
 	}
 	const private = "mcp.corp.internal"
 	cases := []dialCase{
@@ -225,11 +223,11 @@ func TestDiscoveryStaysOutOfTheCluster(t *testing.T) {
 		{host: private, address: "[::1]:443"},
 	}
 	for _, tc := range cases {
-		err := hosted.dialer(tc.host).Control("tcp", tc.address, nil)
+		err := dialer(tc.host, hosted).Control("tcp", tc.address, nil)
 		if (err == nil) != tc.hosted {
 			t.Errorf("Hosted dial %s at %s = %v, want allowed %v", tc.host, tc.address, err, tc.hosted)
 		}
-		err = customer.dialer(tc.host).Control("tcp", tc.address, nil)
+		err = dialer(tc.host, customer).Control("tcp", tc.address, nil)
 		if (err == nil) != tc.customer {
 			t.Errorf("customer dial %s at %s = %v, want allowed %v", tc.host, tc.address, err, tc.customer)
 		}

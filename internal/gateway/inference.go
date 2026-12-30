@@ -401,17 +401,23 @@ func providerFromInput(namespace, name string, input providerInput) *agentzv1alp
 	}
 	if input.OpenAI != nil {
 		provider.Spec.OpenAI = &agentzv1alpha1.OpenAIProviderConfig{
-			BaseURL: ptr.Deref(input.OpenAI.BaseUrl, ""),
+			BaseURL:              ptr.Deref(input.OpenAI.BaseUrl, ""),
+			AllowPrivateEndpoint: ptr.Deref(input.OpenAI.AllowPrivateEndpoint, false),
+			SkipTLSVerify:        ptr.Deref(input.OpenAI.SkipTlsVerify, false),
 		}
 	}
 	if input.Anthropic != nil {
 		provider.Spec.Anthropic = &agentzv1alpha1.AnthropicProviderConfig{
-			BaseURL: ptr.Deref(input.Anthropic.BaseUrl, ""),
+			BaseURL:              ptr.Deref(input.Anthropic.BaseUrl, ""),
+			AllowPrivateEndpoint: ptr.Deref(input.Anthropic.AllowPrivateEndpoint, false),
+			SkipTLSVerify:        ptr.Deref(input.Anthropic.SkipTlsVerify, false),
 		}
 	}
 	if input.Gemini != nil {
 		provider.Spec.Gemini = &agentzv1alpha1.GeminiProviderConfig{
-			BaseURL: ptr.Deref(input.Gemini.BaseUrl, ""),
+			BaseURL:              ptr.Deref(input.Gemini.BaseUrl, ""),
+			AllowPrivateEndpoint: ptr.Deref(input.Gemini.AllowPrivateEndpoint, false),
+			SkipTLSVerify:        ptr.Deref(input.Gemini.SkipTlsVerify, false),
 		}
 	}
 	if input.VertexAI != nil {
@@ -496,18 +502,30 @@ func providerToAPI(provider *agentzv1alpha1.InferenceProvider, usage int, access
 		})
 	case agentzv1alpha1.InferenceProviderKindOpenAI:
 		err = out.FromOpenAIInferenceProviderRead(gatewayapi.OpenAIInferenceProviderRead{
-			Kind:   gatewayapi.OpenAIInferenceProviderReadKindOpenAI,
-			Openai: gatewayapi.OpenAIProviderConfig{BaseUrl: nonEmpty(spec.OpenAI.BaseURL)},
+			Kind: gatewayapi.OpenAIInferenceProviderReadKindOpenAI,
+			Openai: gatewayapi.OpenAIProviderConfig{
+				BaseUrl:              nonEmpty(spec.OpenAI.BaseURL),
+				AllowPrivateEndpoint: &spec.OpenAI.AllowPrivateEndpoint,
+				SkipTlsVerify:        &spec.OpenAI.SkipTLSVerify,
+			},
 		})
 	case agentzv1alpha1.InferenceProviderKindAnthropic:
 		err = out.FromAnthropicInferenceProviderRead(gatewayapi.AnthropicInferenceProviderRead{
-			Kind:      gatewayapi.AnthropicInferenceProviderReadKindAnthropic,
-			Anthropic: gatewayapi.AnthropicProviderConfig{BaseUrl: nonEmpty(spec.Anthropic.BaseURL)},
+			Kind: gatewayapi.AnthropicInferenceProviderReadKindAnthropic,
+			Anthropic: gatewayapi.AnthropicProviderConfig{
+				BaseUrl:              nonEmpty(spec.Anthropic.BaseURL),
+				AllowPrivateEndpoint: &spec.Anthropic.AllowPrivateEndpoint,
+				SkipTlsVerify:        &spec.Anthropic.SkipTLSVerify,
+			},
 		})
 	case agentzv1alpha1.InferenceProviderKindGemini:
 		err = out.FromGeminiInferenceProviderRead(gatewayapi.GeminiInferenceProviderRead{
-			Kind:   gatewayapi.GeminiInferenceProviderReadKindGemini,
-			Gemini: gatewayapi.GeminiProviderConfig{BaseUrl: nonEmpty(spec.Gemini.BaseURL)},
+			Kind: gatewayapi.GeminiInferenceProviderReadKindGemini,
+			Gemini: gatewayapi.GeminiProviderConfig{
+				BaseUrl:              nonEmpty(spec.Gemini.BaseURL),
+				AllowPrivateEndpoint: &spec.Gemini.AllowPrivateEndpoint,
+				SkipTlsVerify:        &spec.Gemini.SkipTLSVerify,
+			},
 		})
 	case agentzv1alpha1.InferenceProviderKindVertexAI:
 		err = out.FromVertexAIInferenceProviderRead(gatewayapi.VertexAIInferenceProviderRead{

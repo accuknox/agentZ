@@ -531,7 +531,9 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 			ciliumlabels.NewLabel("io.cilium.k8s.policy.serviceaccount", s.cfg.GatewayServiceAccountName, ciliumlabels.LabelSourceK8s),
 			ciliumlabels.NewLabel("io.kubernetes.pod.namespace", s.cfg.GatewayServiceAccountNamespace, ciliumlabels.LabelSourceK8s),
 		)
+		deny := s.delegation.destinations.InferenceEgressDeny
 		if owner.Name == mcp.GatewayName {
+			deny = s.delegation.destinations.EgressDeny
 			name += "-mcp"
 			source = networkpolicy.NamespacedGateway(s.cfg.DelegationNamespace, delegationGatewayName)
 		}
@@ -547,7 +549,7 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 			Spec: &ciliumapi.Rule{
 				EndpointSelector: networkpolicy.GatewayPods(owner.Name),
 				Egress:           egress,
-				EgressDeny:       s.delegation.destinations.EgressDeny(),
+				EgressDeny:       deny(),
 				Ingress:          []ciliumapi.IngressRule{networkpolicy.TCPIngress([]ciliumapi.EndpointSelector{source}, "8080")},
 			},
 		})

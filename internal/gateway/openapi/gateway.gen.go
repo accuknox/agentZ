@@ -4163,7 +4163,9 @@ type AnthropicInferenceProviderWriteKind string
 
 // AnthropicProviderConfig defines model for AnthropicProviderConfig.
 type AnthropicProviderConfig struct {
-	BaseUrl *string `json:"base_url,omitempty"`
+	AllowPrivateEndpoint *bool   `json:"allow_private_endpoint,omitempty"`
+	BaseUrl              *string `json:"base_url,omitempty"`
+	SkipTlsVerify        *bool   `json:"skip_tls_verify,omitempty"`
 }
 
 // AppMCPGraphResponse defines model for AppMCPGraphResponse.
@@ -6152,7 +6154,9 @@ type GeminiInferenceProviderWriteKind string
 
 // GeminiProviderConfig defines model for GeminiProviderConfig.
 type GeminiProviderConfig struct {
-	BaseUrl *string `json:"base_url,omitempty"`
+	AllowPrivateEndpoint *bool   `json:"allow_private_endpoint,omitempty"`
+	BaseUrl              *string `json:"base_url,omitempty"`
+	SkipTlsVerify        *bool   `json:"skip_tls_verify,omitempty"`
 }
 
 // GetStepsResponse defines model for GetStepsResponse.
@@ -7476,7 +7480,9 @@ type OpenAIInferenceProviderWriteKind string
 
 // OpenAIProviderConfig defines model for OpenAIProviderConfig.
 type OpenAIProviderConfig struct {
-	BaseUrl *string `json:"base_url,omitempty"`
+	AllowPrivateEndpoint *bool   `json:"allow_private_endpoint,omitempty"`
+	BaseUrl              *string `json:"base_url,omitempty"`
+	SkipTlsVerify        *bool   `json:"skip_tls_verify,omitempty"`
 }
 
 // OpencodeAbsolutePath defines model for OpencodeAbsolutePath.

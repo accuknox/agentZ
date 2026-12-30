@@ -23,6 +23,7 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	internalmcp "github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/runtime/configuration"
 	mcpconnwebhook "github.com/accuknox/agentz/internal/webhook/v1alpha1/mcpconn"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -324,7 +325,7 @@ func (s *Service) probeTransport(ctx context.Context, conn *agentzv1alpha1.MCPCo
 	}
 	base := http.DefaultTransport.(*http.Transport).Clone()
 	base.TLSClientConfig = &tls.Config{InsecureSkipVerify: conn.Spec.Endpoint.InsecureSkipVerify}
-	base.DialContext = s.dialer(endpoint.Hostname()).DialContext
+	base.DialContext = dialer(endpoint.Hostname(), s.destinations).DialContext
 
 	return &probeRoundTripper{
 		base:     base,
@@ -451,7 +452,7 @@ func setProbeErrorCondition(conn *agentzv1alpha1.MCPConnection, typ, errorReason
 
 // dialer connects to a tenant's host. This pod may reach OpenBao, so a name
 // that resolves to it must not turn a probe into a request to it.
-func (s *Service) dialer(host string) *net.Dialer {
+func dialer(host string, destinations networkpolicy.Destinations) *net.Dialer {
 	return &net.Dialer{
 		Timeout:   30 * time.Second,
 		KeepAlive: 30 * time.Second,
@@ -460,7 +461,7 @@ func (s *Service) dialer(host string) *net.Dialer {
 			if err != nil {
 				return err
 			}
-			return s.destinations.CheckDial(host, target)
+			return destinations.CheckDial(host, target)
 		},
 	}
 }

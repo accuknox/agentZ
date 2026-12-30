@@ -62,6 +62,8 @@ var errReservedAddress = errors.New(
 	"must not reach loopback, unspecified, link-local, metadata, multicast or translated addresses",
 )
 
+var hostedInferenceDenyPrefixes = slices.Concat(metadataPrefixes, privatePrefixes)
+
 // CheckCIDR rejects a tenant-supplied range that lies within reserved
 // addresses. A wider range is admitted, and PublicCIDRRule carves them out of it.
 func CheckCIDR(prefix netip.Prefix) error {
@@ -176,8 +178,12 @@ func TenantEgress(targets []Target) []ciliumapi.EgressRule {
 // MetadataEgressDeny denies link-local and cloud metadata addresses, however a
 // tenant-supplied name resolves.
 func MetadataEgressDeny() []ciliumapi.EgressDenyRule {
-	cidrs := make(ciliumapi.CIDRRuleSlice, 0, len(metadataPrefixes))
-	for _, prefix := range metadataPrefixes {
+	return denyCIDRs(metadataPrefixes)
+}
+
+func denyCIDRs(prefixes []netip.Prefix) []ciliumapi.EgressDenyRule {
+	cidrs := make(ciliumapi.CIDRRuleSlice, 0, len(prefixes))
+	for _, prefix := range prefixes {
 		cidrs = append(cidrs, ciliumapi.CIDRRule{Cidr: ciliumapi.CIDR(prefix.String())})
 	}
 	return []ciliumapi.EgressDenyRule{{EgressCommonRule: ciliumapi.EgressCommonRule{ToCIDRSet: cidrs}}}

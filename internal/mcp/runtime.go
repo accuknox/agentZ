@@ -246,12 +246,15 @@ func inferProtocol(path string) *agentgatewayv1alpha1.MCPProtocol {
 
 func dnsLabel(name string) string {
 	value := strings.ToLower(name)
-	value = strings.Map(func(r rune) rune {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
-			return r
-		}
-		return '-'
-	}, value)
+	value = strings.Map(
+		func(r rune) rune {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
+				return r
+			}
+			return '-'
+		},
+		value,
+	)
 	value = strings.Trim(value, "-")
 	if value == "" {
 		return "mcp"

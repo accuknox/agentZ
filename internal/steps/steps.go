@@ -558,8 +558,11 @@ func Inadmissible(pod *corev1.Pod, queue *kueue.ClusterQueue) string {
 	if cause != "" {
 		return cause
 	}
-	return fmt.Sprintf("The organization's step limits do not allow this step. Requested %s and %s. Ask an administrator to check them.",
-		resources.Amount(corev1.ResourceCPU, requests), resources.Amount(corev1.ResourceMemory, requests))
+	return fmt.Sprintf(
+		"The organization's step limits do not allow this step. Requested %s and %s. Ask an administrator to check them.",
+		resources.Amount(corev1.ResourceCPU, requests),
+		resources.Amount(corev1.ResourceMemory, requests),
+	)
 }
 
 // Unschedulable explains why no node takes a step's pod, or returns "" when the
@@ -608,8 +611,11 @@ func overQuota(subject, kind string, requests corev1.ResourceList, queue *kueue.
 	if len(short) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%s All steps together can use %s. Ask an administrator to raise the limit.",
-		resources.Insufficient(subject, requests, short...), strings.Join(amounts, " and "))
+	return fmt.Sprintf(
+		"%s All steps together can use %s. Ask an administrator to raise the limit.",
+		resources.Insufficient(subject, requests, short...),
+		strings.Join(amounts, " and "),
+	)
 }
 
 // Worker chat batches retain their dispatch and participant after the turn advances.

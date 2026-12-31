@@ -155,9 +155,12 @@ func requirePlacedRoute(next http.Handler) http.Handler {
 	})
 }
 
-var errPlacedAgentUnsupported = apiutil.NewError(http.StatusConflict, "feature_unavailable",
+var errPlacedAgentUnsupported = apiutil.NewError(
+	http.StatusConflict,
+	"feature_unavailable",
 	"This is not available for agents on your own cluster",
-	errors.New("route does not serve agents on customer clusters"))
+	errors.New("route does not serve agents on customer clusters"),
+)
 
 func (s *Service) activeAgent(ctx context.Context, access resourceAccess, name string, requireUID bool) (gatewaydb.Agent, *apiutil.APIError) {
 	row, err := s.db.queries.GatewayGetAgentForDeletion(ctx, gatewaydb.GatewayGetAgentForDeletionParams{

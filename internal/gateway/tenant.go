@@ -513,10 +513,11 @@ func (s *Service) resolveAgentRequestAuth(r *http.Request, token string) (reques
 
 	agentName, verb, ok := agentRequestAccess(r)
 	if !ok {
-		return requestAuth{}, apiutil.Forbidden(
-			"internal caller is not authorized for route",
-			fmt.Errorf("internal caller is not authorized for route %s %s", r.Method, r.URL.Path),
-		)
+		return requestAuth{}, apiutil.Forbidden("internal caller is not authorized for route", fmt.Errorf(
+			"internal caller is not authorized for route %s %s",
+			r.Method,
+			r.URL.Path,
+		))
 	}
 
 	user, err := serviceAccountUser(review.Status.User.Username)
@@ -524,10 +525,11 @@ func (s *Service) resolveAgentRequestAuth(r *http.Request, token string) (reques
 		return requestAuth{}, apiutil.Unauthorized("missing or invalid bearer token", err)
 	}
 	if user.name != agentName {
-		return requestAuth{}, apiutil.Forbidden(
-			"internal caller is not authorized for agent",
-			fmt.Errorf("serviceaccount %q cannot access agent %q", user.name, agentName),
-		)
+		return requestAuth{}, apiutil.Forbidden("internal caller is not authorized for agent", fmt.Errorf(
+			"serviceaccount %q cannot access agent %q",
+			user.name,
+			agentName,
+		))
 	}
 
 	agt := &agentzv1alpha1.Agent{}

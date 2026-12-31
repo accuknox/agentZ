@@ -603,10 +603,11 @@ func gatewayNetworkPolicySpec(namespace, gatewayName string, traceBackend TraceB
 		),
 		Egress: []ciliumapi.EgressRule{networkpolicy.NamespaceEgress()},
 	}
-	rule.Egress = append(
-		rule.Egress,
-		networkpolicy.ServiceEgress(agentGatewayControlPlaneNamespace, agentGatewayControlPlaneName, agentGatewayControlPlanePort)...,
-	)
+	rule.Egress = append(rule.Egress, networkpolicy.ServiceEgress(
+		agentGatewayControlPlaneNamespace,
+		agentGatewayControlPlaneName,
+		agentGatewayControlPlanePort,
+	)...)
 	rule.Egress = append(rule.Egress, traceBackend.Egress()...)
 	return rule
 }

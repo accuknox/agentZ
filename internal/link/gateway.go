@@ -105,7 +105,8 @@ func (g *Gateway) Serve(ctx context.Context, identity Identity, workers, replica
 		// Sessions release their routes before the database closes.
 		grpc.WaitForHandlers(true),
 	}
-	public := grpc.NewServer(append(common,
+	public := grpc.NewServer(append(
+		common,
 		grpc.Creds(serverCredentials(identity, authorizeWorker(identity))),
 		grpc.InitialConnWindowSize(workerWindow),
 		// Control, Report and two lanes, with room for replacements.
@@ -115,7 +116,8 @@ func (g *Gateway) Serve(ctx context.Context, identity Identity, workers, replica
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: heartbeatInterval / 2}),
 	)...)
 	linkpb.RegisterLinkServer(public, g)
-	private := grpc.NewServer(append(common,
+	private := grpc.NewServer(append(
+		common,
 		grpc.Creds(serverCredentials(identity, authorizeSelf(identity))),
 		grpc.InitialConnWindowSize(4<<20),
 	)...)

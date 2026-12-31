@@ -378,10 +378,15 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agen
 			return s.watchPlacedRuns(access, agentName, workflowName, runNames), nil
 		}
 		// Watch before listing so no change slips in between.
-		watched := s.kube.resolver.runs.watch(r.Context(), ns, func(run *agentzv1alpha1.WorkflowRun) bool {
-			ofWorkflow := run.Spec.AgentName == agentName && run.Spec.WorkflowName == workflowName
-			return ofWorkflow && (len(runNames) == 0 || slices.Contains(runNames, run.Name))
-		}, wake)
+		watched := s.kube.resolver.runs.watch(
+			r.Context(),
+			ns,
+			func(run *agentzv1alpha1.WorkflowRun) bool {
+				ofWorkflow := run.Spec.AgentName == agentName && run.Spec.WorkflowName == workflowName
+				return ofWorkflow && (len(runNames) == 0 || slices.Contains(runNames, run.Name))
+			},
+			wake,
+		)
 		initial, err := s.watchedWorkflowRuns(r.Context(), ns, agentName, workflowName, runNames)
 		if err != nil {
 			return nil, apiutil.RequestFailed(err)

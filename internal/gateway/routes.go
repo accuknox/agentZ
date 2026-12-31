@@ -185,13 +185,16 @@ func (s *Service) routes() http.Handler {
 			})
 		})
 		// Cohere v2 clients call /v2/rerank, which agentgateway parses as rerank.
-		rerank := r.With(func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				r = r.Clone(r.Context())
-				r.URL.Path = "/api/inference/v1" + string(inference.Rerank)
-				next.ServeHTTP(w, r)
-			})
-		}, s.delegationCORS)
+		rerank := r.With(
+			func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					r = r.Clone(r.Context())
+					r.URL.Path = "/api/inference/v1" + string(inference.Rerank)
+					next.ServeHTTP(w, r)
+				})
+			},
+			s.delegationCORS,
+		)
 		rerank.Post("/api/inference/v2/rerank", s.handleDelegatedRequest)
 		rerank.Options("/api/inference/v2/rerank", preflight)
 		r.With(s.delegationCORS).HandleFunc("/api/mcp", s.handleDelegatedRequest)

@@ -333,8 +333,12 @@ func (s *Service) stopRemoteSession(w http.ResponseWriter, r *http.Request, a re
 	defer cancel()
 	interrupted, err := s.settleRemoteStop(ctx, a, stop)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, stopPendingCode,
-			"The stop request was saved. Work may continue until the cluster confirms it has stopped.", err))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusServiceUnavailable,
+			stopPendingCode,
+			"The stop request was saved. Work may continue until the cluster confirms it has stopped.",
+			err,
+		))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.OpencodeSessionInterruptResponse{Interrupted: interrupted})

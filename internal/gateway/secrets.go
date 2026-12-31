@@ -471,7 +471,9 @@ func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, name gate
 			for _, item := range items {
 				summaries = append(summaries, s.secretListItem(item, actors))
 			}
-			return 0, sent.sendChanges(out, summaries,
+			return 0, sent.sendChanges(
+				out,
+				summaries,
 				func(item gatewayapi.SecretListItem) string {
 					return item.Key
 				},

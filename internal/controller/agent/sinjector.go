@@ -235,9 +235,7 @@ func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1
 	}
 	return r.apply(ctx, agt, policy, sinjectorLabels(agt), func() error {
 		policy.Spec = &ciliumapi.Rule{
-			EndpointSelector: ciliumapi.NewESFromLabels(
-				networkpolicy.PodLabel(sinjectorLabel, agt.Name),
-			),
+			EndpointSelector: ciliumapi.NewESFromLabels(networkpolicy.PodLabel(sinjectorLabel, agt.Name)),
 			Ingress: []ciliumapi.IngressRule{
 				networkpolicy.TCPIngress([]ciliumapi.EndpointSelector{
 					networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name),

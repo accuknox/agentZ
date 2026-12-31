@@ -91,12 +91,21 @@ func inheritanceError(err error) *apiutil.APIError {
 	switch status.Code(err) {
 	case codes.NotFound:
 		return apiutil.NewFieldError(
-			http.StatusBadRequest, "bad_request", "selected Organisation resource was not found", err, "names",
+			http.StatusBadRequest,
+			"bad_request",
+			"selected Organisation resource was not found",
+			err,
+			"names",
 			message,
 		)
 	case codes.FailedPrecondition:
 		return apiutil.NewFieldError(
-			http.StatusConflict, "resource_consumed", "an inherited resource is still consumed", err, "names", message,
+			http.StatusConflict,
+			"resource_consumed",
+			"an inherited resource is still consumed",
+			err,
+			"names",
+			message,
 		)
 	case codes.Aborted:
 		return apiutil.Conflict("The inherited resources changed. Review the current selection.", err)
@@ -305,8 +314,12 @@ func (s *Service) replaceWorkerInheritance(r *http.Request, claims gatewayClaims
 			return err
 		}
 		if len(pending) > 0 {
-			refusal = apiutil.NewError(http.StatusConflict, "inheritance_pending",
-				"The previous change is still waiting for this cluster. Try again after it is confirmed.", errBadRequest)
+			refusal = apiutil.NewError(
+				http.StatusConflict,
+				"inheritance_pending",
+				"The previous change is still waiting for this cluster. Try again after it is confirmed.",
+				errBadRequest,
+			)
 			return refusal
 		}
 		var next agentzv1alpha1.SelectedOrganizationResources
@@ -316,8 +329,14 @@ func (s *Service) replaceWorkerInheritance(r *http.Request, claims gatewayClaims
 			return err
 		}
 		if len(fields) > 0 {
-			refusal = apiutil.NewFieldError(http.StatusConflict, "resource_deleting", "a selected resource is being deleted", errBadRequest,
-				"names", fields[0].Message)
+			refusal = apiutil.NewFieldError(
+				http.StatusConflict,
+				"resource_deleting",
+				"a selected resource is being deleted",
+				errBadRequest,
+				"names",
+				fields[0].Message,
+			)
 			return refusal
 		}
 		dropped, err := q.GatewayStageInheritance(ctx, gatewaydb.GatewayStageInheritanceParams{
@@ -341,8 +360,12 @@ func (s *Service) replaceWorkerInheritance(r *http.Request, claims gatewayClaims
 				return err
 			}
 			if saving {
-				refusal = apiutil.NewError(http.StatusConflict, "configuration_pending",
-					"Another change in this workspace is still being saved and may use this resource. Try again after it is confirmed.", errBadRequest)
+				refusal = apiutil.NewError(
+					http.StatusConflict,
+					"configuration_pending",
+					"Another change in this workspace is still being saved and may use this resource. Try again after it is confirmed.",
+					errBadRequest,
+				)
 				return refusal
 			}
 		}
@@ -371,8 +394,12 @@ func (s *Service) replaceWorkerInheritance(r *http.Request, claims gatewayClaims
 	if refused {
 		return inheritanceError(err)
 	}
-	return apiutil.NewError(http.StatusServiceUnavailable, "inheritance_pending",
-		"The cluster has not confirmed this change yet. Retries are automatic, so you do not need to send it again.", err)
+	return apiutil.NewError(
+		http.StatusServiceUnavailable,
+		"inheritance_pending",
+		"The cluster has not confirmed this change yet. Retries are automatic, so you do not need to send it again.",
+		err,
+	)
 }
 
 // applyInheritance sends the recorded selection and settles it with the

@@ -25,9 +25,12 @@ import (
 
 const recipientChallengeLifetime = time.Minute
 
-var errKeyNotPending = apiutil.NewError(http.StatusConflict, "encryption_key_changed",
+var errKeyNotPending = apiutil.NewError(
+	http.StatusConflict,
+	"encryption_key_changed",
 	"The cluster's encryption key changed. Compare the new fingerprint before you approve it",
-	errors.New("recipient key is not waiting for approval"))
+	errors.New("recipient key is not waiting for approval"),
+)
 
 type registerRecipientKeyArgs struct {
 	InstallationID uuid.UUID `json:"installation_id"`

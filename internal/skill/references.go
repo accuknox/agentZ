@@ -88,9 +88,7 @@ func ValidateReferences(ctx context.Context, reader client.Reader, namespace str
 		case configuration.Staged(&skill):
 			fields = append(fields, field.NotFound(path.Child("name"), ref.Name))
 		case !skill.DeletionTimestamp.IsZero():
-			fields = append(fields, field.Forbidden(
-				path.Child("name"), fmt.Sprintf("skill %q is being deleted", ref.Name),
-			))
+			fields = append(fields, field.Forbidden(path.Child("name"), fmt.Sprintf("skill %q is being deleted", ref.Name)))
 		}
 	}
 	return fields

@@ -623,11 +623,19 @@ func (s *Service) refuseRetired(next http.Handler) http.Handler {
 		route := chi.RouteContext(r.Context()).RoutePattern()
 		switch {
 		case retired.Organization && !strings.HasPrefix(route, "/api/cluster/"):
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "organization_deleted",
-				"This organization is being deleted", errors.New("organization removal was requested")))
+			apiutil.WriteError(w, r, apiutil.NewError(
+				http.StatusConflict,
+				"organization_deleted",
+				"This organization is being deleted",
+				errors.New("organization removal was requested"),
+			))
 		case retired.Installation && !abandonedReads[r.Method+" "+route]:
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "cluster_abandoned",
-				"This workspace's cluster was abandoned. Its history is read-only", errors.New("installation was abandoned")))
+			apiutil.WriteError(w, r, apiutil.NewError(
+				http.StatusConflict,
+				"cluster_abandoned",
+				"This workspace's cluster was abandoned. Its history is read-only",
+				errors.New("installation was abandoned"),
+			))
 		default:
 			next.ServeHTTP(w, r)
 		}

@@ -25,9 +25,12 @@ import (
 	mcpconnwebhook "github.com/accuknox/agentz/internal/webhook/v1alpha1/mcpconn"
 )
 
-var errMCPEncryptionRequired = apiutil.NewError(http.StatusConflict, "encryption_required",
+var errMCPEncryptionRequired = apiutil.NewError(
+	http.StatusConflict,
+	"encryption_required",
 	"This connection belongs to your own cluster. Encrypt its credential before you submit it",
-	errors.New("plaintext MCP credential submitted for a customer cluster"))
+	errors.New("plaintext MCP credential submitted for a customer cluster"),
+)
 
 func (s *Service) mcpCredentials(ctx context.Context, a resourceAccess) ([]gatewaydb.GatewayListCredentialsRow, error) {
 	scope, err := a.credentialScope(custody.KindMCPConnection)

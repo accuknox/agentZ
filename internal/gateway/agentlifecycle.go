@@ -363,8 +363,10 @@ func requireAgentSlot(ctx context.Context, q *gatewaydb.Queries, installationID 
 	if slots.SlotLimit == 0 {
 		err := errors.New("cluster has not confirmed its agent limit")
 		return apiutil.NewError(
-			http.StatusServiceUnavailable, "cluster_unavailable",
-			"This cluster has not confirmed its agent limit yet. Try again shortly.", err,
+			http.StatusServiceUnavailable,
+			"cluster_unavailable",
+			"This cluster has not confirmed its agent limit yet. Try again shortly.",
+			err,
 		)
 	}
 	if slots.Used >= slots.SlotLimit {

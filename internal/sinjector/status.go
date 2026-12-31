@@ -134,10 +134,11 @@ func (r *resolver) secretRuntimeStatus(ctx context.Context, secret *agentzv1alph
 			return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error())
 		}
 		if record.Type != agentzv1alpha1.SecretTypeStatic {
-			return degradedSecretStatus(
-				agentzv1alpha1.SecretReasonReconcileFailed,
-				fmt.Sprintf("runtime record type %q does not match secret type %q", record.Type, secret.Spec.Type),
-			)
+			return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, fmt.Sprintf(
+				"runtime record type %q does not match secret type %q",
+				record.Type,
+				secret.Spec.Type,
+			))
 		}
 		if _, err := ParseSecretHosts(record.Hosts, r.allowed.Destinations); err != nil {
 			return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error())
@@ -159,10 +160,11 @@ func (r *resolver) oauthRuntimeStatus(ctx context.Context, secret *agentzv1alpha
 		return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error())
 	}
 	if record.Type != agentzv1alpha1.SecretTypeOAuth {
-		return degradedSecretStatus(
-			agentzv1alpha1.SecretReasonReconcileFailed,
-			fmt.Sprintf("runtime record type %q does not match secret type %q", record.Type, secret.Spec.Type),
-		)
+		return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, fmt.Sprintf(
+			"runtime record type %q does not match secret type %q",
+			record.Type,
+			secret.Spec.Type,
+		))
 	}
 	if _, err := ParseSecretHosts(record.Hosts, r.allowed.Destinations); err != nil {
 		return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error())

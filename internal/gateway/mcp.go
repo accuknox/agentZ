@@ -125,8 +125,12 @@ func (s *Service) WatchMCPConnections(w http.ResponseWriter, r *http.Request, pa
 		}
 		var sent sentItems[gatewayapi.MCPConnectionSummary]
 		send := func(out sseWriter, items []gatewayapi.MCPConnectionSummary) error {
-			return sent.sendChanges(out, items,
-				func(item gatewayapi.MCPConnectionSummary) string { return item.Name },
+			return sent.sendChanges(
+				out,
+				items,
+				func(item gatewayapi.MCPConnectionSummary) string {
+					return item.Name
+				},
 				func(rows []gatewayapi.MCPConnectionSummary) any {
 					return gatewayapi.WatchMCPConnectionsEvent{McpConnections: rows}
 				},

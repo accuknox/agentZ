@@ -337,9 +337,10 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 			return errors.Join(err, s.deleteProjected(ctx, current))
 		}
 		bundle.Rebind(provider.Namespace)
-		guardrailTargets, err := bundle.ProjectConnections(
-			ctx, s.kube.client, provider.Namespace, cmp.Or(s.delegation.secretStore, "agentz-inference"),
-		)
+		guardrailTargets, err := bundle.ProjectConnections(ctx, s.kube.client, provider.Namespace, cmp.Or(
+			s.delegation.secretStore,
+			"agentz-inference",
+		))
 		if err != nil {
 			return err
 		}

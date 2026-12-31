@@ -74,8 +74,10 @@ func (s *Service) copilotRefreshCatalog(ctx context.Context, claims *gatewayClai
 		return selection, apiutil.RequestFailed(err)
 	}
 	unverified := apiutil.NewError(
-		http.StatusServiceUnavailable, "temporarily_unavailable",
-		"A selected provider could not be verified. Try again.", nil,
+		http.StatusServiceUnavailable,
+		"temporarily_unavailable",
+		"A selected provider could not be verified. Try again.",
+		nil,
 	)
 	providers := make(map[gatewayapi.ResourceScope]map[string]gatewayapi.DelegationOwner)
 	for _, model := range selection.Models {

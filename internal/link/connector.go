@@ -148,7 +148,8 @@ func (c *Connector) dial() (*connection, error) {
 		options = []grpc.DialOption{grpc.WithContextDialer(connectThrough(c.Server)), grpc.WithAuthority(c.Server)}
 	}
 	var err error
-	conn.ClientConn, err = grpc.NewClient(server, append(options,
+	conn.ClientConn, err = grpc.NewClient(server, append(
+		options,
 		grpc.WithTransportCredentials(creds),
 		grpc.WithNoProxy(),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxFrame)),

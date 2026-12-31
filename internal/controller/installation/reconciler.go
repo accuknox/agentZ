@@ -48,7 +48,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	before := installation.DeepCopy()
 	installation.Status.SetCondition(ctrlutil.Condition(
-		installation.Generation, agentzv1alpha1.InstallationConditionTierApplied, status, reason, message))
+		installation.Generation,
+		agentzv1alpha1.InstallationConditionTierApplied,
+		status,
+		reason,
+		message,
+	))
 	if equality.Semantic.DeepEqual(before.Status, installation.Status) {
 		return ctrl.Result{}, nil
 	}
@@ -111,7 +116,8 @@ func (r *Reconciler) applyTier(ctx context.Context, spec agentzv1alpha1.Installa
 	switch {
 	case errors.Is(err, errAgentLimitReduced):
 		message := fmt.Sprintf(
-			"The agent limit can only be increased. It is %d and the Installation asks for %d", current,
+			"The agent limit can only be increased. It is %d and the Installation asks for %d",
+			current,
 			spec.Tier.Agents.Count,
 		)
 		return metav1.ConditionFalse, agentzv1alpha1.InstallationReasonAgentLimitReduced, message, nil

@@ -91,8 +91,10 @@ func (s *Service) readyCluster(ctx context.Context, a resourceAccess) (*pb.Statu
 	reported, err := link.UnmarshalStatus(route.Status)
 	if err != nil || !link.Ready(reported) {
 		return nil, apiutil.NewError(
-			http.StatusServiceUnavailable, "cluster_not_ready",
-			"This cluster is not ready. Keep your draft and retry when it is available.", err,
+			http.StatusServiceUnavailable,
+			"cluster_not_ready",
+			"This cluster is not ready. Keep your draft and retry when it is available.",
+			err,
 		)
 	}
 	return reported, nil
@@ -104,7 +106,8 @@ func remoteCall[Req, Resp any](method func(context.Context, *Req, ...grpc.CallOp
 
 func configurationConflict() *apiutil.APIError {
 	return apiutil.NewError(
-		http.StatusConflict, "configuration_conflict",
+		http.StatusConflict,
+		"configuration_conflict",
 		"This resource changed or a previous save is unresolved. Review the latest configuration before saving.",
 		errBadRequest,
 	)
@@ -263,8 +266,12 @@ func reserveConfiguration(ctx context.Context, q gatewaydb.Querier, a resourceAc
 		}
 		deselecting := slices.ContainsFunc(pending, func(row gatewaydb.GatewayListPendingInheritanceRow) bool { return !row.Selected })
 		if deselecting {
-			return zero, false, apiutil.NewError(http.StatusConflict, "inheritance_pending",
-				"This workspace is still removing an inherited resource. Keep your draft and try again after the cluster confirms it.", errBadRequest)
+			return zero, false, apiutil.NewError(
+				http.StatusConflict,
+				"inheritance_pending",
+				"This workspace is still removing an inherited resource. Keep your draft and try again after the cluster confirms it.",
+				errBadRequest,
+			)
 		}
 	}
 	if err == nil {
@@ -395,8 +402,10 @@ func configurationError(err error) *apiutil.APIError {
 		return apiutil.NewError(http.StatusConflict, "configuration_unavailable", status.Convert(err).Message(), err)
 	default:
 		return apiutil.NewError(
-			http.StatusServiceUnavailable, "configuration_unavailable",
-			"The target is unavailable. Keep your draft and retry the same request to check its outcome.", err,
+			http.StatusServiceUnavailable,
+			"configuration_unavailable",
+			"The target is unavailable. Keep your draft and retry the same request to check its outcome.",
+			err,
 		)
 	}
 }

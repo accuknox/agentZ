@@ -151,7 +151,8 @@ func (c *testCluster) modelCall(prompt string) *tracev1.ExportTraceServiceReques
 		stringAttr(attrAgentZAgentUID, "uid-1"),
 		stringAttr(attrAgentZTenantNamespace, c.namespace),
 	}
-	return request("opencode", resource, spanAt(time.Now(),
+	return request("opencode", resource, spanAt(
+		time.Now(),
 		stringAttr(attrSpanKind, "LLM"),
 		stringAttr(attrSessionID, "session"),
 		stringAttr(attrLLMModelName, "model"),
@@ -214,12 +215,20 @@ func TestProjectionIndexesWhatHostedDoes(t *testing.T) {
 	evaluations := `[{"phase":"request","guard":"webhook","action":"allow"},{"phase":"request","guard":"webhook","action":"reject","agentz":{"inspected":["` + secret + `"]}}]`
 	tests := map[string]projectionCase{
 		"model": {
-			req: request("opencode", native, spanAt(time.Now(), stringAttr(attrSpanKind, "LLM"), stringAttr(attrLLMModelName, "m"),
-				intAttr(attrLLMTokenPrompt, 5), intAttr(attrLLMTokenCacheRead, 2), stringAttr(attrLLMFinishReason, "stop"),
-				stringAttr(attrLLMInputMessages, `[{"content":"`+secret+`"}]`), stringAttr("custom", secret))),
+			req: request("opencode", native, spanAt(
+				time.Now(),
+				stringAttr(attrSpanKind, "LLM"),
+				stringAttr(attrLLMModelName, "m"),
+				intAttr(attrLLMTokenPrompt, 5),
+				intAttr(attrLLMTokenCacheRead, 2),
+				stringAttr(attrLLMFinishReason, "stop"),
+				stringAttr(attrLLMInputMessages, `[{"content":"`+secret+`"}]`),
+				stringAttr("custom", secret),
+			)),
 		},
 		"failed tool": {
-			req: request("opencode", native, spanAt(time.Now(),
+			req: request("opencode", native, spanAt(
+				time.Now(),
 				stringAttr(attrSpanKind, "TOOL"),
 				stringAttr(attrMCPToolName, "search"),
 				stringAttr(attrMCPConnectionName, "docs"),
@@ -228,12 +237,18 @@ func TestProjectionIndexesWhatHostedDoes(t *testing.T) {
 			)),
 		},
 		"tool error": {
-			req: request("opencode", native, spanAt(time.Now(), stringAttr(attrSpanKind, "TOOL"), stringAttr(attrMCPToolName, "search"),
-				stringAttr(attrMCPConnectionName, "docs"), stringAttr(attrToolError, `"`+secret+`"`))),
+			req: request("opencode", native, spanAt(
+				time.Now(),
+				stringAttr(attrSpanKind, "TOOL"),
+				stringAttr(attrMCPToolName, "search"),
+				stringAttr(attrMCPConnectionName, "docs"),
+				stringAttr(attrToolError, `"`+secret+`"`),
+			)),
 		},
 		"guardrail": {
 			app: true,
-			req: request("agentz-inference-gateway", nil, spanAt(time.Now(),
+			req: request("agentz-inference-gateway", nil, spanAt(
+				time.Now(),
 				stringAttr(attrAgentZTenantNamespace, "ns"),
 				stringAttr(attrAgentZAgentName, "agent"),
 				stringAttr(attrGuardrailEvaluations, evaluations),
@@ -242,7 +257,8 @@ func TestProjectionIndexesWhatHostedDoes(t *testing.T) {
 		},
 		"app model": {
 			app: true,
-			req: request("agentz-oauth-gateway", nil, spanAt(time.Now(), app("inference",
+			req: request("agentz-oauth-gateway", nil, spanAt(time.Now(), app(
+				"inference",
 				intAttr(attrGenAIInputTokens, 9),
 				stringAttr("agw.ai.usage.cost.total", "0.5"),
 				stringAttr(attrLLMInputMessages, `{"messages":[{"role":"user","content":"`+secret+`"}]}`),
@@ -251,7 +267,8 @@ func TestProjectionIndexesWhatHostedDoes(t *testing.T) {
 		},
 		"app tool failure": {
 			app: true,
-			req: request("agentz-oauth-gateway", nil, spanAt(time.Now(), app("mcp",
+			req: request("agentz-oauth-gateway", nil, spanAt(time.Now(), app(
+				"mcp",
 				stringAttr(attrMCPMethodName, "tools/call"),
 				stringAttr(attrGenAIToolName, "search"),
 				stringAttr(attrOutputValue, `{"isError":true,"content":"`+secret+`"}`),

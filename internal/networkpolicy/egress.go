@@ -400,7 +400,8 @@ func SandboxIngress(agent *agentzv1alpha1.Agent, routes ciliumapi.PortRulesHTTP,
 
 // NamespacedGateway selects the service account and gateway together.
 func NamespacedGateway(namespace, name string, extra ...ciliumlabels.Label) ciliumapi.EndpointSelector {
-	return ciliumapi.NewESFromLabels(append(extra,
+	return ciliumapi.NewESFromLabels(append(
+		extra,
 		ciliumlabels.NewLabel("io.kubernetes.pod.namespace", namespace, ciliumlabels.LabelSourceK8s),
 		ciliumlabels.NewLabel("io.cilium.k8s.policy.serviceaccount", name, ciliumlabels.LabelSourceK8s),
 		ciliumlabels.NewLabel("gateway.networking.k8s.io/gateway-name", name, ciliumlabels.LabelSourceK8s),

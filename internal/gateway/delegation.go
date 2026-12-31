@@ -66,9 +66,12 @@ var emptyDelegationMCP = func() http.Handler {
 		},
 		GetSessionID: func() string { return "" },
 	})
-	return mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server {
-		return server
-	}, &mcpsdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	return mcpsdk.NewStreamableHTTPHandler(
+		func(*http.Request) *mcpsdk.Server {
+			return server
+		},
+		&mcpsdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
+	)
 }()
 
 // clientOnlyHeaders carry client credentials, account selection or retry

@@ -80,8 +80,12 @@ func Browse(ctx context.Context, kv *baoapi.KVv2, connection *api.GuardrailConne
 		templates := input.Kind == gatewayapi.GuardrailResourceDiscoveryInputKindTemplates && guardrailGoogleLocation.MatchString(parent)
 		valid = projects || locations || templates
 	default:
-		return result, apiutil.NewError(http.StatusBadRequest, "discovery_not_supported",
-			"This service has no selectable cloud guardrail resources.", nil)
+		return result, apiutil.NewError(
+			http.StatusBadRequest,
+			"discovery_not_supported",
+			"This service has no selectable cloud guardrail resources.",
+			nil,
+		)
 	}
 	if !valid || len(parent) > 2048 {
 		return result, apiutil.BadRequest(
@@ -155,8 +159,12 @@ func discoverBedrockGuardrailResources(ctx context.Context, client *bedrock.Clie
 			}
 		}
 		if id == "" || label == "" {
-			return apiutil.NewError(http.StatusBadGateway, "provider_response_invalid",
-				"The provider returned incomplete resource information.", nil)
+			return apiutil.NewError(
+				http.StatusBadGateway,
+				"provider_response_invalid",
+				"The provider returned incomplete resource information.",
+				nil,
+			)
 		}
 		result.Items = append(result.Items, gatewayapi.GuardrailDiscoveredResource{
 			Id:          id,
@@ -218,8 +226,12 @@ func discoverGoogleProjects(ctx context.Context, client *http.Client, input gate
 	if err != nil {
 		return guardrailDiscoveryError(err)
 	}
-	invalidProject := apiutil.NewError(http.StatusBadGateway, "provider_response_invalid",
-		"The provider returned invalid project information.", nil)
+	invalidProject := apiutil.NewError(
+		http.StatusBadGateway,
+		"provider_response_invalid",
+		"The provider returned invalid project information.",
+		nil,
+	)
 	if response == nil {
 		return invalidProject
 	}
@@ -236,8 +248,12 @@ func discoverGoogleProjects(ctx context.Context, client *http.Client, input gate
 			label = project.ProjectId
 		}
 		if !guardrailGoogleProject.MatchString(id) {
-			return apiutil.NewError(http.StatusBadGateway, "provider_response_invalid",
-				"The provider returned an invalid project identifier.", nil)
+			return apiutil.NewError(
+				http.StatusBadGateway,
+				"provider_response_invalid",
+				"The provider returned an invalid project identifier.",
+				nil,
+			)
 		}
 		result.Items = append(result.Items, gatewayapi.GuardrailDiscoveredResource{Id: id, Label: label})
 	}
@@ -327,22 +343,34 @@ func discoverGoogleGuardrailResources(ctx context.Context, client *http.Client, 
 		return guardrailDiscoveryError(err)
 	}
 	if len(body) > maxBytes {
-		return apiutil.NewError(http.StatusBadGateway, "provider_response_invalid",
-			"The provider resource response exceeded the size limit.", nil)
+		return apiutil.NewError(
+			http.StatusBadGateway,
+			"provider_response_invalid",
+			"The provider resource response exceeded the size limit.",
+			nil,
+		)
 	}
 	decoder := protojson.UnmarshalOptions{DiscardUnknown: true}
 	if input.Kind == gatewayapi.GuardrailResourceDiscoveryInputKindLocations {
 		var page locationpb.ListLocationsResponse
 		if err := decoder.Unmarshal(body, &page); err != nil {
-			return apiutil.NewError(http.StatusBadGateway, "provider_response_invalid",
-				"The provider returned invalid location information.", nil)
+			return apiutil.NewError(
+				http.StatusBadGateway,
+				"provider_response_invalid",
+				"The provider returned invalid location information.",
+				nil,
+			)
 		}
 		for _, location := range page.Locations {
 			valid := location != nil && guardrailGoogleLocation.MatchString(location.Name) &&
 				strings.HasPrefix(location.Name, parent+"/locations/")
 			if !valid {
-				return apiutil.NewError(http.StatusBadGateway, "provider_response_invalid",
-					"The provider returned an invalid location identifier.", nil)
+				return apiutil.NewError(
+					http.StatusBadGateway,
+					"provider_response_invalid",
+					"The provider returned an invalid location identifier.",
+					nil,
+				)
 			}
 			label := location.DisplayName
 			if label == "" {
@@ -360,11 +388,19 @@ func discoverGoogleGuardrailResources(ctx context.Context, client *http.Client, 
 	}
 	var page modelarmorpb.ListTemplatesResponse
 	if err := decoder.Unmarshal(body, &page); err != nil {
-		return apiutil.NewError(http.StatusBadGateway, "provider_response_invalid",
-			"The provider returned invalid template information.", nil)
+		return apiutil.NewError(
+			http.StatusBadGateway,
+			"provider_response_invalid",
+			"The provider returned invalid template information.",
+			nil,
+		)
 	}
-	invalidTemplate := apiutil.NewError(http.StatusBadGateway, "provider_response_invalid",
-		"The provider returned an invalid template identifier.", nil)
+	invalidTemplate := apiutil.NewError(
+		http.StatusBadGateway,
+		"provider_response_invalid",
+		"The provider returned an invalid template identifier.",
+		nil,
+	)
 	for _, template := range page.Templates {
 		if template == nil || !strings.HasPrefix(template.Name, parent+"/templates/") {
 			return invalidTemplate

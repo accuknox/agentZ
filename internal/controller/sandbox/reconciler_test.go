@@ -1218,7 +1218,10 @@ func TestInferenceTracingCallerIdentity(t *testing.T) {
 		cel.Variable("request", cel.MapType(cel.StringType, cel.DynType)),
 		cel.Variable("metadata", cel.MapType(cel.StringType, cel.DynType)),
 		ext.Strings(),
-		cel.Function("default", cel.Overload("default_dyn", []*cel.Type{cel.DynType, cel.DynType}, cel.DynType,
+		cel.Function("default", cel.Overload(
+			"default_dyn",
+			[]*cel.Type{cel.DynType, cel.DynType},
+			cel.DynType,
 			cel.OverloadIsNonStrict(),
 			cel.BinaryBinding(func(value, fallback ref.Val) ref.Val {
 				if types.IsUnknownOrError(value) {

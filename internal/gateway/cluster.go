@@ -166,7 +166,10 @@ func (s *Service) authorizeClusterRead(ctx context.Context, claims gatewayClaims
 func (s *Service) CreateClusterEnrollment(w http.ResponseWriter, r *http.Request, clusterID gatewayapi.ClusterIDPath) {
 	authority := s.authority.Load()
 	if authority == nil {
-		apiutil.WriteError(w, r, enrollmentUnavailable("Cluster enrollment is unavailable. Contact the control plane administrator", errNoIdentity))
+		apiutil.WriteError(w, r, enrollmentUnavailable(
+			"Cluster enrollment is unavailable. Contact the control plane administrator",
+			errNoIdentity,
+		))
 		return
 	}
 	enrollmentID := uuid.New()

@@ -110,9 +110,11 @@ func (r *Reconciler) reconcileRunnerPolicy(ctx context.Context, schedule *agentz
 	}
 	return r.apply(ctx, schedule, policy, func() {
 		policy.Spec = &ciliumapi.Rule{
-			EndpointSelector: ciliumapi.NewESFromLabels(
-				ciliumlabels.NewLabel(scheduleRunnerLabel, schedule.Name, ciliumlabels.LabelSourceK8s),
-			),
+			EndpointSelector: ciliumapi.NewESFromLabels(ciliumlabels.NewLabel(
+				scheduleRunnerLabel,
+				schedule.Name,
+				ciliumlabels.LabelSourceK8s,
+			)),
 			Egress: []ciliumapi.EgressRule{
 				{
 					EgressCommonRule: ciliumapi.EgressCommonRule{

@@ -739,14 +739,17 @@ func (s *Service) WatchChatSessions(w http.ResponseWriter, r *http.Request) {
 		}
 		// The first event relies on the check above.
 		checked := true
-		return checkedInvalidations(func(ctx context.Context) (bool, *apiutil.APIError) {
-			if checked {
-				checked = false
-				return true, nil
-			}
-			access, apiErr := s.resolveAgentAccess(ctx, "", authorization.OperationListAgents)
-			return access.installationID != "", apiErr
-		}, send), nil
+		return checkedInvalidations(
+			func(ctx context.Context) (bool, *apiutil.APIError) {
+				if checked {
+					checked = false
+					return true, nil
+				}
+				access, apiErr := s.resolveAgentAccess(ctx, "", authorization.OperationListAgents)
+				return access.installationID != "", apiErr
+			},
+			send,
+		), nil
 	})
 }
 

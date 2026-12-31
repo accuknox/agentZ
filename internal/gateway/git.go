@@ -222,8 +222,12 @@ func (identity codingIdentity) repository(ctx context.Context, id int64) (*githu
 			return repo, nil
 		}
 	}
-	return nil, apiutil.NewError(http.StatusForbidden, "repository_access",
-		"Repository is not writable through the Coding GitHub App. Check repository access and Contents, Workflows, and Pull requests write permissions in GitHub installation settings.", nil)
+	return nil, apiutil.NewError(
+		http.StatusForbidden,
+		"repository_access",
+		"Repository is not writable through the Coding GitHub App. Check repository access and Contents, Workflows, and Pull requests write permissions in GitHub installation settings.",
+		nil,
+	)
 }
 
 // ListCodingRepositories lists repositories using only the caller's installation access.
@@ -252,8 +256,12 @@ func (s *Service) ListCodingRepositories(w http.ResponseWriter, r *http.Request,
 	seen := make(map[int64]bool)
 	for repo, err := range identity.repositories(r.Context()) {
 		if err != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, "github_failed",
-				"Could not list repositories accessible to the Coding GitHub App", err))
+			apiutil.WriteError(w, r, apiutil.NewError(
+				http.StatusBadGateway,
+				"github_failed",
+				"Could not list repositories accessible to the Coding GitHub App",
+				err,
+			))
 			return
 		}
 		if seen[repo.GetID()] || !strings.Contains(strings.ToLower(repo.GetFullName()), query) {

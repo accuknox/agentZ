@@ -381,9 +381,14 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request, params
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_request",
-			"one or more Workspace Admins are not eligible", errors.New("workspace admin selection changed"),
-			"admin_member_ids", "contains an ineligible member"))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusUnprocessableEntity,
+			"invalid_request",
+			"one or more Workspace Admins are not eligible",
+			errors.New("workspace admin selection changed"),
+			"admin_member_ids",
+			"contains an ineligible member",
+		))
 		return
 	}
 	projected, err := q.GatewayProjectMemberRoleTransports(r.Context(), gatewaydb.GatewayProjectMemberRoleTransportsParams{

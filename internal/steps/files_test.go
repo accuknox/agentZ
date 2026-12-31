@@ -71,9 +71,12 @@ func sibling(name string, from gatewayapi.ArtifactRef) gatewayapi.StepDefinition
 // same batch, which it then depends on, and lets its pod load just that file.
 func TestResolveSiblingInputs(t *testing.T) {
 	t.Parallel()
-	producer := withFiles(script("a", "collect"), nil,
+	producer := withFiles(
+		script("a", "collect"),
+		nil,
 		gatewayapi.StepOutput{Name: "report.csv", Type: gatewayapi.StepOutputTypeFile},
-		gatewayapi.StepOutput{Name: "pages", Type: gatewayapi.StepOutputTypeDirectory})
+		gatewayapi.StepOutput{Name: "pages", Type: gatewayapi.StepOutputTypeDirectory},
+	)
 	consumer := withFiles(script("b", "collect", "a"), []gatewayapi.StepInput{
 		{
 			Name: "data.csv",

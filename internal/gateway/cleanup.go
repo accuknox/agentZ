@@ -78,21 +78,41 @@ func (s *Service) startCleanup(ctx context.Context) error {
 			clusterQueue: {MaxWorkers: 4},
 		},
 		PeriodicJobs: []*river.PeriodicJob{
-			river.NewPeriodicJob(river.PeriodicInterval(10*time.Second), func() (river.JobArgs, *river.InsertOpts) {
-				return pendingResultsArgs{}, &configuration
-			}, onStart),
-			river.NewPeriodicJob(river.PeriodicInterval(time.Minute), func() (river.JobArgs, *river.InsertOpts) {
-				return configurationRepairArgs{}, &configuration
-			}, onStart),
-			river.NewPeriodicJob(river.PeriodicInterval(time.Minute), func() (river.JobArgs, *river.InsertOpts) {
-				return dashboardRetentionArgs{}, &retention
-			}, onStart),
-			river.NewPeriodicJob(river.PeriodicInterval(24*time.Hour), func() (river.JobArgs, *river.InsertOpts) {
-				return eventTrailRetentionArgs{}, &retention
-			}, onStart),
-			river.NewPeriodicJob(river.PeriodicInterval(time.Minute), func() (river.JobArgs, *river.InsertOpts) {
-				return stepFileArgs{}, &files
-			}, onStart),
+			river.NewPeriodicJob(
+				river.PeriodicInterval(10*time.Second),
+				func() (river.JobArgs, *river.InsertOpts) {
+					return pendingResultsArgs{}, &configuration
+				},
+				onStart,
+			),
+			river.NewPeriodicJob(
+				river.PeriodicInterval(time.Minute),
+				func() (river.JobArgs, *river.InsertOpts) {
+					return configurationRepairArgs{}, &configuration
+				},
+				onStart,
+			),
+			river.NewPeriodicJob(
+				river.PeriodicInterval(time.Minute),
+				func() (river.JobArgs, *river.InsertOpts) {
+					return dashboardRetentionArgs{}, &retention
+				},
+				onStart,
+			),
+			river.NewPeriodicJob(
+				river.PeriodicInterval(24*time.Hour),
+				func() (river.JobArgs, *river.InsertOpts) {
+					return eventTrailRetentionArgs{}, &retention
+				},
+				onStart,
+			),
+			river.NewPeriodicJob(
+				river.PeriodicInterval(time.Minute),
+				func() (river.JobArgs, *river.InsertOpts) {
+					return stepFileArgs{}, &files
+				},
+				onStart,
+			),
 		},
 		JobTimeout:           30 * time.Second,
 		RescueStuckJobsAfter: 2 * time.Minute,

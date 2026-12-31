@@ -37,9 +37,12 @@ const (
 	secretStatusRefresh = 5 * time.Second
 )
 
-var errEncryptionRequired = apiutil.NewError(http.StatusConflict, "encryption_required",
+var errEncryptionRequired = apiutil.NewError(
+	http.StatusConflict,
+	"encryption_required",
 	"This agent runs on your own cluster. Encrypt its secrets before you submit them",
-	errors.New("plaintext secret submitted for a customer cluster"))
+	errors.New("plaintext secret submitted for a customer cluster"),
+)
 
 func onCustomerCluster(ctx context.Context) bool {
 	auth, ok := requestAuthState(ctx)
@@ -376,9 +379,15 @@ func (s *Service) watchCustomerSecrets(scope credentialScope, name string, keys 
 				_, watched := keys[strings.ToLower(item.Key)]
 				return len(keys) > 0 && !watched
 			})
-			err = sent.sendChanges(out, items,
-				func(item gatewayapi.SecretListItem) string { return item.Key },
-				func(rows []gatewayapi.SecretListItem) any { return gatewayapi.WatchSecretsEvent{Items: rows} },
+			err = sent.sendChanges(
+				out,
+				items,
+				func(item gatewayapi.SecretListItem) string {
+					return item.Key
+				},
+				func(rows []gatewayapi.SecretListItem) any {
+					return gatewayapi.WatchSecretsEvent{Items: rows}
+				},
 			)
 			return secretStatusRefresh, err
 		},

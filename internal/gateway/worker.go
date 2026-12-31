@@ -288,10 +288,12 @@ func (s *Service) runSession(w http.ResponseWriter, r *http.Request, agt *api.Ag
 		return
 	}
 	if err != nil {
-		apiutil.WriteError(
-			w, r,
-			apiutil.NewError(http.StatusServiceUnavailable, "agent_unavailable", "The agent is starting. Retry shortly", err),
-		)
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusServiceUnavailable,
+			"agent_unavailable",
+			"The agent is starting. Retry shortly",
+			err,
+		))
 		return
 	}
 	proxy := &httputil.ReverseProxy{

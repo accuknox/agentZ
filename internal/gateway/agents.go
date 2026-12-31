@@ -784,9 +784,14 @@ func (s *Service) WatchAgents(w http.ResponseWriter, r *http.Request) {
 			}
 			agentNames = append(agentNames, agentName)
 		}
-		agents := s.kube.resolver.agents.watch(r.Context(), access.namespace, func(agt *agentzv1alpha1.Agent) bool {
-			return len(agentNames) == 0 || slices.Contains(agentNames, agt.Name)
-		}, wake)
+		agents := s.kube.resolver.agents.watch(
+			r.Context(),
+			access.namespace,
+			func(agt *agentzv1alpha1.Agent) bool {
+				return len(agentNames) == 0 || slices.Contains(agentNames, agt.Name)
+			},
+			wake,
+		)
 		var sent sentItems[gatewayapi.Agent]
 		placed := access.installationID != ""
 		return &stream{
@@ -838,9 +843,15 @@ func (s *Service) WatchAgents(w http.ResponseWriter, r *http.Request) {
 						poll = placedAgentWakePoll
 					}
 				}
-				return poll, sent.sendChanges(out, items,
-					func(item gatewayapi.Agent) string { return item.Name },
-					func(rows []gatewayapi.Agent) any { return gatewayapi.WatchAgentsEvent{Agents: rows} },
+				return poll, sent.sendChanges(
+					out,
+					items,
+					func(item gatewayapi.Agent) string {
+						return item.Name
+					},
+					func(rows []gatewayapi.Agent) any {
+						return gatewayapi.WatchAgentsEvent{Agents: rows}
+					},
 				)
 			},
 		}, nil

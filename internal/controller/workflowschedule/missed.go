@@ -158,7 +158,11 @@ func (t ticks) reason(blocking string, location *time.Location) string {
 		what = fmt.Sprintf("Skipped %d runs due from %s to %s", t.count, formatTick(t.first, location), formatTick(t.last, location))
 	}
 	if blocking != "" {
-		return fmt.Sprintf("%s because the previous run, %s, was still going. Space the schedule out so each run can finish before the next is due.", what, blocking)
+		return fmt.Sprintf(
+			"%s because the previous run, %s, was still going. Space the schedule out so each run can finish before the next is due.",
+			what,
+			blocking,
+		)
 	}
 	return what + " because it could not start within a minute of its time, usually because the cluster was busy or restarting. Run it now if its result is still needed."
 }

@@ -303,10 +303,10 @@ func (s *Service) authorizeEventTrailRead(ctx context.Context, workspaceID strin
 		WorkspaceID:    workspaceID,
 	})
 	if !allowed {
-		return eventTrailAccess{}, apiutil.Forbidden(
-			"administrative authority is required for the selected scope",
-			fmt.Errorf("user %q cannot administer the selected event trail scope", claims.UserID),
-		)
+		return eventTrailAccess{}, apiutil.Forbidden("administrative authority is required for the selected scope", fmt.Errorf(
+			"user %q cannot administer the selected event trail scope",
+			claims.UserID,
+		))
 	}
 	if workspaceID != "" {
 		workspace, err := s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{

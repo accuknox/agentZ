@@ -65,7 +65,10 @@ func (s *Service) hostedCompute(ctx context.Context, auth requestAuth, name stri
 	points, observedAt, err := s.compute.History(ctx, &agent, span, time.Now())
 	if err != nil {
 		return gatewayapi.AgentCompute{}, apiutil.NewError(
-			http.StatusServiceUnavailable, "metrics_unavailable", "Compute metrics are temporarily unavailable.", err,
+			http.StatusServiceUnavailable,
+			"metrics_unavailable",
+			"Compute metrics are temporarily unavailable.",
+			err,
 		)
 	}
 	return gatewayapi.AgentCompute{
@@ -169,8 +172,10 @@ func computeGap(history *pb.ComputeHistory, err error) *gatewayapi.AgentComputeG
 		case pb.ComputeHistory_NONE:
 			return nil
 		case pb.ComputeHistory_NOT_CONFIGURED:
-			return gap(gatewayapi.ComputeGapNotConfigured,
-				"Compute history is turned off for this cluster. Its administrator can turn it on in the cluster's Helm values. Agents are not affected.")
+			return gap(
+				gatewayapi.ComputeGapNotConfigured,
+				"Compute history is turned off for this cluster. Its administrator can turn it on in the cluster's Helm values. Agents are not affected.",
+			)
 		default:
 			return gap(gatewayapi.ComputeGapUnavailable, "This cluster's usage data is temporarily unavailable. Agents are not affected.")
 		}

@@ -56,9 +56,14 @@ func (s *Service) awaitAgent(ctx context.Context, namespace, agent string, wake 
 	ctx, cancel := context.WithTimeout(ctx, externalWakeWait)
 	defer cancel()
 	changed := make(chan struct{}, 1)
-	s.kube.resolver.agents.notify(ctx, namespace, func(agt *agentzv1alpha1.Agent) bool {
-		return agt.Name == agent
-	}, changed)
+	s.kube.resolver.agents.notify(
+		ctx,
+		namespace,
+		func(agt *agentzv1alpha1.Agent) bool {
+			return agt.Name == agent
+		},
+		changed,
+	)
 	for {
 		agt, err := s.kube.resolver.getAgent(ctx, namespace, agent)
 		if err != nil {

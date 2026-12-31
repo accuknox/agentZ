@@ -95,9 +95,14 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 		if apiErr != nil {
 			return nil, apiErr
 		}
-		s.kube.resolver.runs.notify(r.Context(), run.Namespace, func(changed *agentzv1alpha1.WorkflowRun) bool {
-			return changed.Name == runName
-		}, wake)
+		s.kube.resolver.runs.notify(
+			r.Context(),
+			run.Namespace,
+			func(changed *agentzv1alpha1.WorkflowRun) bool {
+				return changed.Name == runName
+			},
+			wake,
+		)
 		sent := map[string]string{}
 		changed := func(key string, item any) bool {
 			raw, _ := json.Marshal(item)

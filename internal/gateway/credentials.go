@@ -212,20 +212,38 @@ type credentialIntent struct {
 var (
 	errCredentialNameTaken = apiutil.Conflict("This name is already in use", errors.New("credential resource name is taken"))
 	errCredentialOwnerGone = apiutil.NotFound("This was deleted or replaced in the cluster", errors.New("credential owner is gone"))
-	errCredentialPending   = apiutil.NewError(http.StatusConflict, "credential_pending",
-		"Another value is still being saved. Wait for it, or cancel it first", errors.New("credential operation is unresolved"))
-	errCredentialChanged = apiutil.NewError(http.StatusConflict, "credential_changed",
-		"This credential changed after you opened it. Yours was not saved", errors.New("expected credential is not active"))
-	errCredentialReused = apiutil.Conflict(
-		"This request ID was already used for something else", errors.New("credential operation was reused"),
+	errCredentialPending   = apiutil.NewError(
+		http.StatusConflict,
+		"credential_pending",
+		"Another value is still being saved. Wait for it, or cancel it first",
+		errors.New("credential operation is unresolved"),
 	)
-	errHostedCredential = apiutil.Conflict("Hosted does not use encrypted submissions",
-		errors.New("encrypted credential submitted for Hosted"))
-	errKeyNotApproved = apiutil.NewError(http.StatusConflict, "encryption_key_not_approved",
+	errCredentialChanged = apiutil.NewError(
+		http.StatusConflict,
+		"credential_changed",
+		"This credential changed after you opened it. Yours was not saved",
+		errors.New("expected credential is not active"),
+	)
+	errCredentialReused = apiutil.Conflict(
+		"This request ID was already used for something else",
+		errors.New("credential operation was reused"),
+	)
+	errHostedCredential = apiutil.Conflict(
+		"Hosted does not use encrypted submissions",
+		errors.New("encrypted credential submitted for Hosted"),
+	)
+	errKeyNotApproved = apiutil.NewError(
+		http.StatusConflict,
+		"encryption_key_not_approved",
 		"An organization superadmin must approve this cluster's encryption key before you can save credentials",
-		errors.New("installation has no approved recipient key"))
-	errKeyChanged = apiutil.NewError(http.StatusConflict, "encryption_key_changed",
-		"The cluster's encryption key changed. Enter the value again", errors.New("recipient key is no longer active"))
+		errors.New("installation has no approved recipient key"),
+	)
+	errKeyChanged = apiutil.NewError(
+		http.StatusConflict,
+		"encryption_key_changed",
+		"The cluster's encryption key changed. Enter the value again",
+		errors.New("recipient key is no longer active"),
+	)
 )
 
 // prepareCredential authorizes one credential and returns what a client needs
@@ -480,8 +498,12 @@ func credentialDescriptor(op gatewaydb.CredentialOperation) ([]byte, error) {
 		return nil, fmt.Errorf("encode credential descriptor: %w", err)
 	}
 	if len(raw) > maxCredentialDescriptor {
-		return nil, apiutil.NewError(http.StatusRequestEntityTooLarge, "payload_too_large", "The configuration is too large",
-			fmt.Errorf("credential descriptor has %d bytes", len(raw)))
+		return nil, apiutil.NewError(
+			http.StatusRequestEntityTooLarge,
+			"payload_too_large",
+			"The configuration is too large",
+			fmt.Errorf("credential descriptor has %d bytes", len(raw)),
+		)
 	}
 	return raw, nil
 }
@@ -505,8 +527,12 @@ func credentialBinding(op gatewaydb.CredentialOperation) custody.Binding {
 // transaction. Only the person who prepared it can submit it.
 func (s *Service) submitCredential(ctx context.Context, scope credentialScope, id uuid.UUID, actorID, envelope string) (gatewayapi.Credential, *apiutil.APIError) {
 	if len(envelope) > custody.MaxEnvelope {
-		return gatewayapi.Credential{}, apiutil.NewError(http.StatusRequestEntityTooLarge, "payload_too_large",
-			"The encrypted value is too large", errors.New("credential envelope exceeds its limit"))
+		return gatewayapi.Credential{}, apiutil.NewError(
+			http.StatusRequestEntityTooLarge,
+			"payload_too_large",
+			"The encrypted value is too large",
+			errors.New("credential envelope exceeds its limit"),
+		)
 	}
 	digest := custody.Digest([]byte(envelope))
 	var op gatewaydb.CredentialOperation
@@ -543,9 +569,12 @@ func (s *Service) submitCredential(ctx context.Context, scope credentialScope, i
 		}
 		full := usage.Operations >= maxQueuedCredentials || usage.Bytes+int64(len(envelope)) > maxQueuedCredentialBytes
 		if full {
-			return apiutil.NewError(http.StatusConflict, "credential_queue_full",
+			return apiutil.NewError(
+				http.StatusConflict,
+				"credential_queue_full",
 				"Too many credentials are waiting for this cluster. Reconnect it, or cancel some of them",
-				errors.New("credential queue is full"))
+				errors.New("credential queue is full"),
+			)
 		}
 		op, err = q.GatewayQueueCredential(ctx, gatewaydb.GatewayQueueCredentialParams{
 			ID:             id,

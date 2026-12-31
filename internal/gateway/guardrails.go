@@ -217,9 +217,12 @@ func (s *Service) writeConnection(w http.ResponseWriter, r *http.Request, access
 		},
 	}
 	if apiErr == nil && input.Credentials != nil && access.installationID != "" {
-		apiErr = apiutil.NewError(http.StatusConflict, "encryption_required",
+		apiErr = apiutil.NewError(
+			http.StatusConflict,
+			"encryption_required",
 			"This provider is on your own cluster. Encrypt its credentials before you submit them",
-			errors.New("plaintext guardrail credential submitted for a customer cluster"))
+			errors.New("plaintext guardrail credential submitted for a customer cluster"),
+		)
 	}
 	if apiErr == nil && input.Credentials != nil {
 		var err error
@@ -494,8 +497,12 @@ func (s *Service) guardrailClientConflict(ctx context.Context, access resourceAc
 				owner = assignment.WorkspaceID
 			}
 			if ref.Name == name && owner == access.workspaceID {
-				return apiutil.NewError(http.StatusConflict, "resource_in_use",
-					"policy is assigned to an external agent or application", errBadRequest)
+				return apiutil.NewError(
+					http.StatusConflict,
+					"resource_in_use",
+					"policy is assigned to an external agent or application",
+					errBadRequest,
+				)
 			}
 		}
 	}

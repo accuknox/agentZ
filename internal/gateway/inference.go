@@ -106,11 +106,14 @@ func (s *Service) WatchInferenceProviders(w http.ResponseWriter, r *http.Request
 			s.kube.resolver.pools.notify(r.Context(), access.namespace, nil, wake)
 			s.kube.resolver.sandboxes.notify(r.Context(), access.namespace, nil, wake)
 		}
-		return inferenceWatch(access, snapshots(func(ctx context.Context) ([]gatewayapi.InferenceProvider, error) {
-			return s.listInferenceProviderItems(ctx, filter, access)
-		}, func(items []gatewayapi.InferenceProvider) any {
-			return gatewayapi.WatchInferenceProvidersEvent{Providers: items}
-		})), nil
+		return inferenceWatch(access, snapshots(
+			func(ctx context.Context) ([]gatewayapi.InferenceProvider, error) {
+				return s.listInferenceProviderItems(ctx, filter, access)
+			},
+			func(items []gatewayapi.InferenceProvider) any {
+				return gatewayapi.WatchInferenceProvidersEvent{Providers: items}
+			},
+		)), nil
 	})
 }
 

@@ -110,13 +110,17 @@ func clusterAvailability(cluster gatewayapi.Cluster) gatewayapi.ClusterAvailabil
 			"The worker has not joined yet. An organization superadmin can finish its setup in Clusters.",
 		)
 	case enrollment == nil || enrollment.State != gatewayapi.ClusterEnrollmentActive:
-		return unavailable(gatewayapi.ClusterCauseDisconnected,
-			"This cluster was disconnected. An organization superadmin can rejoin it in Clusters.")
+		return unavailable(
+			gatewayapi.ClusterCauseDisconnected,
+			"This cluster was disconnected. An organization superadmin can rejoin it in Clusters.",
+		)
 	case connection.State == gatewayapi.ClusterConnectionIncompatible:
 		return unavailable(gatewayapi.ClusterCauseIncompatible, incompatibleMessage(connection.Guidance))
 	case connection.State != gatewayapi.ClusterConnectionConnected:
-		return unavailable(gatewayapi.ClusterCauseOffline,
-			"This cluster is offline. Ask its administrator to check that the worker is running and can reach the control plane.")
+		return unavailable(
+			gatewayapi.ClusterCauseOffline,
+			"This cluster is offline. Ask its administrator to check that the worker is running and can reach the control plane.",
+		)
 	case connection.Readiness.State != gatewayapi.ClusterReady:
 		message := unconfirmed
 		for _, check := range connection.Readiness.Checks {

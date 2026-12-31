@@ -44,11 +44,10 @@ func (v *Validator) ValidateDelete(ctx context.Context, skill *agentzv1alpha1.Sk
 	if len(refs) == 0 {
 		return nil, nil
 	}
-	return nil, apierrors.NewConflict(
-		agentzv1alpha1.Resource("skills"),
-		skill.Name,
-		fmt.Errorf("skill is in use by %s, so remove these references before deleting", strings.Join(refs, ", ")),
-	)
+	return nil, apierrors.NewConflict(agentzv1alpha1.Resource("skills"), skill.Name, fmt.Errorf(
+		"skill is in use by %s, so remove these references before deleting",
+		strings.Join(refs, ", "),
+	))
 }
 
 // RegisterWithManager uses uncached reads so admission sees recent attachments.

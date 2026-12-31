@@ -360,7 +360,12 @@ func (s *Service) abandonCredential(ctx context.Context, op *gatewaydb.Credentia
 }
 
 func errForeignAuthorization(cause string) *apiutil.APIError {
-	return apiutil.NewError(http.StatusForbidden, "oauth_foreign", "This sign-in belongs to a different session. Start again.", errors.New(cause))
+	return apiutil.NewError(
+		http.StatusForbidden,
+		"oauth_foreign",
+		"This sign-in belongs to a different session. Start again.",
+		errors.New(cause),
+	)
 }
 
 // authorizeRow checks that the caller started the sign-in in this browser
@@ -530,8 +535,12 @@ func (s *Service) completeAuthorization(ctx context.Context, req gatewayapi.Comp
 	if link.Undelivered(err) {
 		// The code never arrived and is not kept for later.
 		s.abandonAuthorization(ctx, row)
-		return zero, apiutil.NewError(http.StatusServiceUnavailable, "cluster_unavailable",
-			"This cluster is not connected, so the sign-in could not be finished. Reconnect it, then sign in again.", err)
+		return zero, apiutil.NewError(
+			http.StatusServiceUnavailable,
+			"cluster_unavailable",
+			"This cluster is not connected, so the sign-in could not be finished. Reconnect it, then sign in again.",
+			err,
+		)
 	}
 	if err != nil {
 		return zero, clusterCallError(err)
@@ -775,11 +784,19 @@ func subscriptionModels(found *pb.SubscriptionModels) (gatewayapi.InferenceModel
 	case found.GetFailure() == pb.AuthorizationFailure_AUTHORIZATION_FAILURE_SUBSCRIPTION_DISABLED:
 		return gatewayapi.InferenceModelSuggestions{}, authorizationRefused(found.Failure)
 	case found.GetFailure() == pb.AuthorizationFailure_AUTHORIZATION_FAILURE_SIGN_IN_REQUIRED:
-		return gatewayapi.InferenceModelSuggestions{}, apiutil.NewError(http.StatusBadGateway, "oauth_refresh_failed",
-			authorizationFailures[found.Failure], errors.New("subscription needs a new sign-in"))
+		return gatewayapi.InferenceModelSuggestions{}, apiutil.NewError(
+			http.StatusBadGateway,
+			"oauth_refresh_failed",
+			authorizationFailures[found.Failure],
+			errors.New("subscription needs a new sign-in"),
+		)
 	case found.GetFailure() != pb.AuthorizationFailure_AUTHORIZATION_FAILURE_NONE:
-		return gatewayapi.InferenceModelSuggestions{}, apiutil.NewError(http.StatusBadGateway, "model_discovery_failed",
-			"The subscription's models could not be listed. Try again.", errors.New("subscription model discovery failed"))
+		return gatewayapi.InferenceModelSuggestions{}, apiutil.NewError(
+			http.StatusBadGateway,
+			"model_discovery_failed",
+			"The subscription's models could not be listed. Try again.",
+			errors.New("subscription model discovery failed"),
+		)
 	}
 	if err := json.Unmarshal(found.GetModelsJson(), &models); err != nil {
 		return gatewayapi.InferenceModelSuggestions{}, apiutil.RequestFailed(fmt.Errorf("decode subscription models: %w", err))
@@ -989,9 +1006,12 @@ func (s *Service) startMCPAuthorization(ctx context.Context, a resourceAccess, n
 func (s *Service) startAuthorization(ctx context.Context, a resourceAccess, id uuid.UUID, name string, intent []byte, request authorizationRequest, client *gatewayapi.AuthorizationClient, prepared *gatewayapi.PreparedCredential) (gatewayapi.Authorization, *apiutil.APIError) {
 	manual := ptr.Deref(client, gatewayapi.AuthorizationClient{})
 	if a.installationID != "" && (manual.ClientId != nil || manual.ClientSecret != nil) {
-		return gatewayapi.Authorization{}, apiutil.NewError(http.StatusConflict, "encryption_required",
+		return gatewayapi.Authorization{}, apiutil.NewError(
+			http.StatusConflict,
+			"encryption_required",
 			"This runs on your own cluster. Encrypt the client ID and secret before you submit them",
-			errors.New("plaintext OAuth client submitted for a customer cluster"))
+			errors.New("plaintext OAuth client submitted for a customer cluster"),
+		)
 	}
 	incomplete := ptr.Deref(manual.ClientId, "") == "" || ptr.Deref(manual.ClientSecret, "") == ""
 	if a.installationID == "" && client != nil && incomplete {

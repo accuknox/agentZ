@@ -189,8 +189,11 @@ func TestResolve(t *testing.T) {
 		},
 		{
 			name: "sub-agent output named transcript",
-			batch: request(withFiles(subagent("s", "summarise", nil), nil,
-				gatewayapi.StepOutput{Name: "transcript", Type: gatewayapi.StepOutputTypeFile})),
+			batch: request(withFiles(
+				subagent("s", "summarise", nil),
+				nil,
+				gatewayapi.StepOutput{Name: "transcript", Type: gatewayapi.StepOutputTypeFile},
+			)),
 			want: []gatewayapi.FieldError{
 				{
 					Field:   "steps.0.outputs.0.name",
@@ -539,9 +542,12 @@ func TestCompile(t *testing.T) {
 
 func TestCompileFiles(t *testing.T) {
 	t.Parallel()
-	gather := batch(withFiles(script("x", "collect"), nil,
+	gather := batch(withFiles(
+		script("x", "collect"),
+		nil,
 		gatewayapi.StepOutput{Name: "report", Type: gatewayapi.StepOutputTypeFile},
-		gatewayapi.StepOutput{Name: "tree", Type: gatewayapi.StepOutputTypeDirectory}))
+		gatewayapi.StepOutput{Name: "tree", Type: gatewayapi.StepOutputTypeDirectory},
+	))
 	gather.Key = "gather"
 	earlier := compile(gather)
 	x := earlier.Name + ".x"
@@ -1547,8 +1553,13 @@ func TestStatusFailures(t *testing.T) {
 			pod: pod("",
 				completed("artifact-plugin-agentz"),
 				completed("main"),
-				terminated("wait", "Error", 64, `failed to save outputs: save steps-x/a/outputs/report: gateway answered 413 Request Entity Too Large: {"code":"too_large","message":"`+
-					TooLarge("steps-x/a/outputs/report", 5<<30+1)+`"}`)),
+				terminated(
+					"wait",
+					"Error",
+					64,
+					`failed to save outputs: save steps-x/a/outputs/report: gateway answered 413 Request Entity Too Large: {"code":"too_large","message":"`+
+						TooLarge("steps-x/a/outputs/report", 5<<30+1)+`"}`,
+				)),
 			want: "Output report is over the 5 GiB limit of a step file",
 		},
 		{
@@ -1576,8 +1587,12 @@ func TestStatusFailures(t *testing.T) {
 			phase:   wfv1.NodeFailed,
 			message: "The node was low on resource: memory. Threshold quantity: 100Mi, available: 50Mi.",
 			host:    "node-1",
-			pod: pod("Evicted",
-				terminated("main", "ContainerStatusUnknown", 137, "The container could not be located when the pod was terminated")),
+			pod: pod("Evicted", terminated(
+				"main",
+				"ContainerStatusUnknown",
+				137,
+				"The container could not be located when the pod was terminated",
+			)),
 			want: "Interrupted by the cluster before it finished",
 		},
 		{

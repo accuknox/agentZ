@@ -150,7 +150,8 @@ var localConnect = grpc.ConnectParams{
 
 // Dial returns a client of a server in this cluster that AdmitWorker protects.
 func Dial(addr, tokenFile string, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
-	return grpc.NewClient(addr, append(opts,
+	return grpc.NewClient(addr, append(
+		opts,
 		grpc.WithConnectParams(localConnect),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithPerRPCCredentials(callerToken{source: transport.NewCachedFileTokenSource(tokenFile)}),

@@ -90,9 +90,11 @@ func (r *Reconciler) buildEgressPolicySpec(ctx context.Context, agt *agentzv1alp
 	egress = append(egress, sinjectorEgressRule(agt))
 
 	return &ciliumapi.Rule{
-		EndpointSelector: ciliumapi.NewESFromLabels(
-			ciliumlabels.NewLabel(agentzv1alpha1.AgentLabel, agt.Name, ciliumlabels.LabelSourceK8s),
-		),
+		EndpointSelector: ciliumapi.NewESFromLabels(ciliumlabels.NewLabel(
+			agentzv1alpha1.AgentLabel,
+			agt.Name,
+			ciliumlabels.LabelSourceK8s,
+		)),
 		Egress: egress,
 		// A public CIDR also selects an apiserver or node outside private space.
 		EgressDeny: append(networkpolicy.MetadataEgressDeny(), ciliumapi.EgressDenyRule{

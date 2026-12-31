@@ -187,9 +187,13 @@ func (r *Reconciler) saveResult(ctx context.Context, run *agentzv1alpha1.Workflo
 		return fmt.Errorf("persist workflow result: %w", err)
 	}
 	return r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {
-		status.SetCondition(
-			ctrlutil.Condition(run.Generation, results.Saved, metav1.ConditionTrue, results.Saved, "Workflow result saved for delivery"),
-		)
+		status.SetCondition(ctrlutil.Condition(
+			run.Generation,
+			results.Saved,
+			metav1.ConditionTrue,
+			results.Saved,
+			"Workflow result saved for delivery",
+		))
 	})
 }
 

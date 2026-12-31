@@ -207,10 +207,11 @@ func (s *Service) resolveResourceScope(ctx context.Context, organizationID, work
 	if workspaceID == "" {
 		tenant, err := tenantObject(ctx)
 		if err != nil {
-			return "", metav1.OwnerReference{}, apiutil.Internal(
-				"unexpected server error",
-				fmt.Errorf("resolve Organisation %s scope: %w", resource, err),
-			)
+			return "", metav1.OwnerReference{}, apiutil.Internal("unexpected server error", fmt.Errorf(
+				"resolve Organisation %s scope: %w",
+				resource,
+				err,
+			))
 		}
 		if tenant.Spec.OrganizationID != organizationID {
 			err := errors.New("organisation identity does not match bearer claims")

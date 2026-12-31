@@ -287,14 +287,20 @@ func (s *Service) authorizeStream(ctx context.Context) (context.Context, context
 		}
 		if err != nil {
 			return nil, nil, apiutil.NewError(
-				http.StatusServiceUnavailable, "authorization_unavailable", "Stream authorization is unavailable", err,
+				http.StatusServiceUnavailable,
+				"authorization_unavailable",
+				"Stream authorization is unavailable",
+				err,
 			)
 		}
 		deadline = expiry
 	}
 	if auth.authority == nil || auth.authority != s.streams.authority.Load() {
 		return nil, nil, apiutil.NewError(
-			http.StatusServiceUnavailable, "authorization_unavailable", "Stream authorization is unavailable", nil,
+			http.StatusServiceUnavailable,
+			"authorization_unavailable",
+			"Stream authorization is unavailable",
+			nil,
 		)
 	}
 	var cancel context.CancelFunc

@@ -229,7 +229,8 @@ func (s *Service) UpdateDashboard(w http.ResponseWriter, r *http.Request, agentN
 
 func staleDashboard() *apiutil.APIError {
 	return apiutil.NewError(
-		http.StatusConflict, "stale_dashboard_revision",
+		http.StatusConflict,
+		"stale_dashboard_revision",
 		"This dashboard changed or was removed. Keep your draft and read the current definition before retrying.",
 		errBadRequest,
 	)
@@ -253,8 +254,14 @@ func (s *Service) saveDashboard(w http.ResponseWriter, r *http.Request, agentNam
 	}
 	err := validateDashboard(req, quota.WidgetsPerDashboard)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_dashboard",
-			"dashboard definition is invalid", err, "dashboard", err.Error()))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusUnprocessableEntity,
+			"invalid_dashboard",
+			"dashboard definition is invalid",
+			err,
+			"dashboard",
+			err.Error(),
+		))
 		return
 	}
 
@@ -295,10 +302,10 @@ func (s *Service) saveDashboard(w http.ResponseWriter, r *http.Request, agentNam
 	}
 	if err == nil {
 		if !bytes.Equal(receipt.RequestHash, digest[:]) {
-			apiutil.WriteError(
-				w, r,
-				apiutil.Conflict("This idempotency key already identifies a different dashboard request", errBadRequest),
-			)
+			apiutil.WriteError(w, r, apiutil.Conflict(
+				"This idempotency key already identifies a different dashboard request",
+				errBadRequest,
+			))
 			return
 		}
 		if err := tx.Rollback(ctx); err != nil {
@@ -341,9 +348,14 @@ func (s *Service) saveDashboard(w http.ResponseWriter, r *http.Request, agentNam
 			return
 		}
 		if count >= int64(quota.DashboardsPerAgent) {
-			apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusTooManyRequests, "dashboard_quota_exceeded",
-				"agent dashboard limit reached. Delete a dashboard before retrying", errBadRequest,
-				"name", fmt.Sprintf("agent may own at most %d dashboards", quota.DashboardsPerAgent)))
+			apiutil.WriteError(w, r, apiutil.NewFieldError(
+				http.StatusTooManyRequests,
+				"dashboard_quota_exceeded",
+				"agent dashboard limit reached. Delete a dashboard before retrying",
+				errBadRequest,
+				"name",
+				fmt.Sprintf("agent may own at most %d dashboards", quota.DashboardsPerAgent),
+			))
 			return
 		}
 	}
@@ -556,9 +568,14 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	if len(req.Records) == 0 || len(req.Records) > int(quota.Publish.RecordsPerRequest) {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_dashboard_data",
-			"dashboard data is invalid", errBadRequest,
-			"records", fmt.Sprintf("must contain between 1 and %d records", quota.Publish.RecordsPerRequest)))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusUnprocessableEntity,
+			"invalid_dashboard_data",
+			"dashboard data is invalid",
+			errBadRequest,
+			"records",
+			fmt.Sprintf("must contain between 1 and %d records", quota.Publish.RecordsPerRequest),
+		))
 		return
 	}
 
@@ -593,9 +610,14 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	if widget.Revision != req.DataRevision {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusConflict, "stale_dashboard_revision",
-			"widget definition changed. Get the dashboard and retry with its current data_revision", errBadRequest,
-			"data_revision", "does not match the current widget revision"))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusConflict,
+			"stale_dashboard_revision",
+			"widget definition changed. Get the dashboard and retry with its current data_revision",
+			errBadRequest,
+			"data_revision",
+			"does not match the current widget revision",
+		))
 		return
 	}
 	var definition gatewayapi.DashboardWidgetDefinition
@@ -606,8 +628,14 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 	}
 	err = validateDashboardRecords(definition, req.Records, receivedAt)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_dashboard_data",
-			"dashboard data does not match the widget definition", err, "records", err.Error()))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusUnprocessableEntity,
+			"invalid_dashboard_data",
+			"dashboard data does not match the widget definition",
+			err,
+			"records",
+			err.Error(),
+		))
 		return
 	}
 
@@ -618,9 +646,14 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 	})
 	if replayErr == nil {
 		if !bytes.Equal(replay.RequestHash, hash[:]) {
-			apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusConflict, "idempotency_conflict",
-				"idempotency key was already used with different data", errBadRequest,
-				"Idempotency-Key", "must be unique for a different request body"))
+			apiutil.WriteError(w, r, apiutil.NewFieldError(
+				http.StatusConflict,
+				"idempotency_conflict",
+				"idempotency key was already used with different data",
+				errBadRequest,
+				"Idempotency-Key",
+				"must be unique for a different request body",
+			))
 			return
 		}
 		apiutil.WriteJSON(w, http.StatusOK, gatewayapi.PublishDashboardDataResponse{
@@ -843,9 +876,14 @@ func writeDashboardQuotaError(w http.ResponseWriter, r *http.Request, limit *das
 		seconds := max(int64(limit.retryAfter.Round(time.Second)/time.Second), 1)
 		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
 	}
-	apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusTooManyRequests, "dashboard_quota_exceeded",
-		limit.message, limit,
-		limit.field, fmt.Sprintf("this request adds %d. The configured maximum is %d", limit.attempted, limit.limit)))
+	apiutil.WriteError(w, r, apiutil.NewFieldError(
+		http.StatusTooManyRequests,
+		"dashboard_quota_exceeded",
+		limit.message,
+		limit,
+		limit.field,
+		fmt.Sprintf("this request adds %d. The configured maximum is %d", limit.attempted, limit.limit),
+	))
 }
 
 func writeDashboardQueryReservationError(w http.ResponseWriter, r *http.Request, err error) {
@@ -944,8 +982,14 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 		return
 	}
 	if !req.To.After(req.From) || req.To.Sub(req.From) > dashboardRetention {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_time_range",
-			"dashboard time range is invalid", errBadRequest, "to", "must be after from and no more than 30 days later"))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusUnprocessableEntity,
+			"invalid_time_range",
+			"dashboard time range is invalid",
+			errBadRequest,
+			"to",
+			"must be after from and no more than 30 days later",
+		))
 		return
 	}
 	maxPoints := int32(240)
@@ -953,9 +997,14 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 		maxPoints = *req.MaxPoints
 	}
 	if maxPoints < 1 || maxPoints > quota.Query.PointsPerSeries {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_max_points",
-			"max_points is outside the configured limit", errBadRequest,
-			"max_points", fmt.Sprintf("must be between 1 and %d", quota.Query.PointsPerSeries)))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusUnprocessableEntity,
+			"invalid_max_points",
+			"max_points is outside the configured limit",
+			errBadRequest,
+			"max_points",
+			fmt.Sprintf("must be between 1 and %d", quota.Query.PointsPerSeries),
+		))
 		return
 	}
 
@@ -988,9 +1037,14 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 			return !slices.Contains(wanted, widget.Name)
 		})
 		if len(widgets) != len(wanted) {
-			apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusNotFound, "widget_not_found",
-				"one or more requested widgets do not exist", errBadRequest,
-				"widgets", "must contain only widget names from this dashboard"))
+			apiutil.WriteError(w, r, apiutil.NewFieldError(
+				http.StatusNotFound,
+				"widget_not_found",
+				"one or more requested widgets do not exist",
+				errBadRequest,
+				"widgets",
+				"must contain only widget names from this dashboard",
+			))
 			return
 		}
 	}
@@ -1052,14 +1106,25 @@ func (s *Service) writeDashboardResponse(w http.ResponseWriter, r *http.Request,
 	}
 	if int64(len(raw)) > quota.Query.ResponseBytes.Value() {
 		detail := fmt.Sprintf("response is %d bytes. The configured maximum is %d", len(raw), quota.Query.ResponseBytes.Value())
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusTooManyRequests, "dashboard_response_limit_exceeded",
-			byteMessage, errBadRequest, "spec.dashboardQuota.query.responseBytes", detail))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusTooManyRequests,
+			"dashboard_response_limit_exceeded",
+			byteMessage,
+			errBadRequest,
+			"spec.dashboardQuota.query.responseBytes",
+			detail,
+		))
 		return
 	}
 	if returnedCells > int64(quota.Query.CellsPerRequest) {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusTooManyRequests, "dashboard_query_limit_exceeded",
-			cellMessage, errBadRequest,
-			field, fmt.Sprintf("returned %d cells. The configured maximum is %d", returnedCells, quota.Query.CellsPerRequest)))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusTooManyRequests,
+			"dashboard_query_limit_exceeded",
+			cellMessage,
+			errBadRequest,
+			field,
+			fmt.Sprintf("returned %d cells. The configured maximum is %d", returnedCells, quota.Query.CellsPerRequest),
+		))
 		return
 	}
 	cellLimit := s.reserveDashboardCells(r.Context(), auth, quota, returnedCells)
@@ -1101,8 +1166,14 @@ func (s *Service) ListDashboardTableRows(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if definition.Kind != gatewayapi.Table {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_widget_kind",
-			"row pagination is only available for table widgets", errBadRequest, "widget_name", "must identify a table widget"))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusUnprocessableEntity,
+			"invalid_widget_kind",
+			"row pagination is only available for table widgets",
+			errBadRequest,
+			"widget_name",
+			"must identify a table widget",
+		))
 		return
 	}
 
@@ -1115,9 +1186,14 @@ func (s *Service) ListDashboardTableRows(w http.ResponseWriter, r *http.Request,
 		to = *params.EventTimeBefore
 	}
 	if !to.After(from) || to.Sub(from) > dashboardRetention {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_time_range",
-			"dashboard table time range is invalid", errBadRequest,
-			"event_time_before", "must be after event_time_after and no more than 30 days later"))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusUnprocessableEntity,
+			"invalid_time_range",
+			"dashboard table time range is invalid",
+			errBadRequest,
+			"event_time_before",
+			"must be after event_time_after and no more than 30 days later",
+		))
 		return
 	}
 	offset, apiErr := decodeOffsetPageToken(params.PageToken)
@@ -1134,24 +1210,41 @@ func (s *Service) ListDashboardTableRows(w http.ResponseWriter, r *http.Request,
 	var sortDatetime [3]bool
 	if params.Sort != nil {
 		if len(*params.Sort) > len(sortIndices) {
-			apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_sort",
-				"at most three sort columns are allowed", errBadRequest, "sort", "must contain at most three entries"))
+			apiutil.WriteError(w, r, apiutil.NewFieldError(
+				http.StatusUnprocessableEntity,
+				"invalid_sort",
+				"at most three sort columns are allowed",
+				errBadRequest,
+				"sort",
+				"must contain at most three entries",
+			))
 			return
 		}
 		for i, item := range *params.Sort {
 			name, direction, found := strings.Cut(item, ":")
 			if !found || (direction != "asc" && direction != "desc") {
-				apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_sort",
-					"sort entry is invalid", errBadRequest, fmt.Sprintf("sort[%d]", i), "must use column:asc or column:desc"))
+				apiutil.WriteError(w, r, apiutil.NewFieldError(
+					http.StatusUnprocessableEntity,
+					"invalid_sort",
+					"sort entry is invalid",
+					errBadRequest,
+					fmt.Sprintf("sort[%d]", i),
+					"must use column:asc or column:desc",
+				))
 				return
 			}
 			column := slices.IndexFunc(definition.Columns, func(column gatewayapi.DashboardTableColumn) bool {
 				return column.Name == name && column.Sortable
 			})
 			if column < 0 {
-				apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_sort",
-					"sort column is not available", errBadRequest,
-					fmt.Sprintf("sort[%d]", i), fmt.Sprintf("column %q does not exist or is not sortable", name)))
+				apiutil.WriteError(w, r, apiutil.NewFieldError(
+					http.StatusUnprocessableEntity,
+					"invalid_sort",
+					"sort column is not available",
+					errBadRequest,
+					fmt.Sprintf("sort[%d]", i),
+					fmt.Sprintf("column %q does not exist or is not sortable", name),
+				))
 				return
 			}
 			sortIndices[i] = pgtype.Int4{Int32: int32(column), Valid: true}

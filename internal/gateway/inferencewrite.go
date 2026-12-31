@@ -168,13 +168,12 @@ func (s *Service) refreshCompatibleModels(w http.ResponseWriter, r *http.Request
 		Revision: configuration.Revision(p),
 	})
 	if err != nil {
-		apiutil.WriteError(
-			w, r,
-			apiutil.NewError(
-				http.StatusBadGateway, "model_discovery_failed",
-				"Model catalog unavailable. Check the saved endpoint, credentials and network access.", err,
-			),
-		)
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusBadGateway,
+			"model_discovery_failed",
+			"Model catalog unavailable. Check the saved endpoint, credentials and network access.",
+			err,
+		))
 		return
 	}
 	models := make([]gatewayapi.InferenceModelSuggestion, 0, len(result.ModelIds))

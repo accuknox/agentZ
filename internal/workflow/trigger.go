@@ -131,7 +131,9 @@ func runTick(ctx context.Context, k8sClient client.Client, cfg Config) error {
 	if previous != "" {
 		slog.InfoContext(ctx, "skipping schedule tick while a workflow run is active", "schedule", schedule.Name, "workflowRun", previous)
 		return recordSkip(ctx, k8sClient, schedule, run, fmt.Sprintf(
-			"Skipped this run because the previous run, %s, was still going when it was due. Space the schedule out so each run can finish before the next is due.", previous))
+			"Skipped this run because the previous run, %s, was still going when it was due. Space the schedule out so each run can finish before the next is due.",
+			previous,
+		))
 	}
 
 	err = k8sClient.Create(ctx, run)

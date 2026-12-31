@@ -121,10 +121,12 @@ func (s workerWorkflows) StartWorkflowRun(w http.ResponseWriter, r *http.Request
 		}
 		turn, err := s.execution().StepInput(r.Context(), scope, *params.XAgentZInputID, true)
 		if errors.Is(err, agentexec.ErrClosed) {
-			apiutil.WriteError(
-				w, r,
-				apiutil.NewError(http.StatusConflict, "turn_stopped", "This turn was stopped, so it cannot start a run", err),
-			)
+			apiutil.WriteError(w, r, apiutil.NewError(
+				http.StatusConflict,
+				"turn_stopped",
+				"This turn was stopped, so it cannot start a run",
+				err,
+			))
 			return
 		}
 		if errors.Is(err, agentexec.ErrConflict) {

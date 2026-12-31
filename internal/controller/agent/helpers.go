@@ -316,6 +316,9 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	cfg := envCfg.openCodeConfig()
 	cfg.Agents = map[string]opencodeAgentFile{"build": agent, "general": child, "plan": plan}
 	if general {
+		// keep the home catalog warmed by the startup probe.
+		// Reloading an evicted location briefly serves empty catalogs.
+		cfg.Experimental = map[string]bool{"location_idle_timeout": false}
 		cfg.Agents[workflow.JudgeAgent] = opencodeAgentFile{
 			System:      "{file:" + opencodeJudgePath + "}",
 			Mode:        "primary",
@@ -384,6 +387,7 @@ func deny(action, resource string) gatewayapi.OpencodePermissionRule {
 type opencodeConfigFile struct {
 	Schema           string                               `json:"$schema"`
 	Automations      bool                                 `json:"automations"`
+	Experimental     map[string]bool                      `json:"experimental,omitempty"`
 	Model            string                               `json:"model,omitempty"`
 	SmallModel       string                               `json:"small_model,omitempty"`
 	Agents           map[string]opencodeAgentFile         `json:"agents,omitempty"`

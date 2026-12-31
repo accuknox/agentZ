@@ -119,8 +119,8 @@ tier:
 
 ## Allow compute history (optional)
 
-If you installed Prometheus from the prerequisites, run this on the worker cluster. It allows
-the preflight check and the worker to query prometheus.
+If you installed Prometheus from the prerequisites, run this on the worker cluster. It allows the
+preflight check and the worker to query prometheus.
 
 ```bash
 kubectl apply -n agentz-system -f - <<'EOF'

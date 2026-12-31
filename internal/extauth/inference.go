@@ -15,6 +15,7 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -89,7 +90,7 @@ func (s *Service) evaluateInference(ctx context.Context, checkAttrs *authv3.Attr
 		}
 		return denyDecision(code, httpCode, "inference provider is unavailable", reason, level), attrs
 	}
-	if providerErr != nil || !provider.DeletionTimestamp.IsZero() {
+	if providerErr != nil || !configuration.Live(provider) {
 		return denyDecision(
 			codes.Unavailable,
 			typev3.StatusCode_ServiceUnavailable,
@@ -126,9 +127,17 @@ func (s *Service) evaluateInference(ctx context.Context, checkAttrs *authv3.Attr
 			}, clientCredentialHeaders...),
 		}), attrs
 	}
-	record, refreshed, err := inference.ResolveSubscription(ctx, s.http, s.kv, provider)
-	attrs.refreshAttempted = refreshed
-	attrs.refreshSucceeded = refreshed && err == nil
+	record, refreshed, err := inference.ResolveSubscription(ctx, s.authorityReader(), s.http, s.kv, provider)
+	attrs.refresh = refreshOutcome(refreshed, record.Renewal, err)
+	if signIn := signInMessage(err); signIn != "" {
+		return denyDecision(
+			codes.Unavailable,
+			typev3.StatusCode_ServiceUnavailable,
+			signIn,
+			"sign_in_required",
+			slog.LevelWarn,
+		), attrs
+	}
 	if err != nil {
 		return denyDecision(
 			codes.Unavailable,
@@ -159,6 +168,9 @@ func (s *Service) authorizeInferenceTarget(ctx context.Context, providerNamespac
 	key := ctrlclient.ObjectKey{Namespace: sandboxNamespace, Name: sandboxName}
 	if err := s.authorityReader().Get(ctx, key, sandbox); err != nil {
 		return fmt.Errorf("get inference target sandbox: %w: %w", err, errCredentialUnavailable)
+	}
+	if !configuration.Live(sandbox) {
+		return errors.New("sandbox is inactive")
 	}
 	selected := func(resourceScope agentzv1alpha1.ResourceScope) bool {
 		var reader ctrlclient.Reader = s.kube
@@ -197,6 +209,9 @@ func (s *Service) authorizeInferenceTarget(ctx context.Context, providerNamespac
 	key.Name = poolName
 	if err := s.authorityReader().Get(ctx, key, pool); err != nil {
 		return fmt.Errorf("get inference pool: %w: %w", err, errCredentialUnavailable)
+	}
+	if !configuration.Live(pool) {
+		return errors.New("pool is inactive")
 	}
 	for _, member := range pool.Spec.Members {
 		if member.Provider == providerName && selected(member.Scope) {

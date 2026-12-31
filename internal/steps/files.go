@@ -1,6 +1,8 @@
 package steps
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -63,6 +66,26 @@ func TooLarge(key string, size int64) string {
 // the old run's files.
 func RunPrefix(tenant, workspace string, run types.UID) string {
 	return RunsDir + tenant + "/" + workspace + "/" + string(run) + "/"
+}
+
+// RunTenant names the Tenant whose Workspace namespace holds run.
+func RunTenant(ctx context.Context, reader ctrlclient.Reader, run *agentzv1alpha1.StepRun) (string, error) {
+	ns := &corev1.Namespace{}
+	if err := reader.Get(ctx, ctrlclient.ObjectKey{Name: run.Namespace}, ns); err != nil {
+		return "", err
+	}
+	tenant := ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel]
+	if tenant == "" {
+		return "", fmt.Errorf("namespace %s belongs to no Tenant", ns.Name)
+	}
+	return tenant, nil
+}
+
+// ChatRunName names the StepRun of one generation of a conversation with one
+// incarnation of an Agent.
+func ChatRunName(agent types.UID, session string, generation int64) string {
+	digest := sha256.Sum256(fmt.Appendf(nil, "%s/%s/%d", agent, session, generation))
+	return fmt.Sprintf("chat-%x", digest[:20])
 }
 
 // File is one stored object of a run. Its key is relative to RunPrefix.
@@ -240,7 +263,7 @@ func plugin(file File) *wfv1.PluginArtifact {
 // runs the plugin in. A step without inputs has no input plugin container,
 // and patching one in would add a container without an image.
 func tokenPatch(audience string, inputs bool) string {
-	const volume = "agentz-gateway-token"
+	const volume = "gateway-token"
 	mounts := []corev1.VolumeMount{{Name: volume, MountPath: path.Dir(TokenPath), ReadOnly: true}}
 	token := &corev1.ServiceAccountTokenProjection{
 		Audience:          audience,

@@ -1,7 +1,7 @@
 # GitHub and Google sign-in
 
-This guide assumes you have already followed the quickstart guide through
-[creating the necessary secrets](./README.md#create-necessary-agentz-secrets).
+This guide assumes you have already followed the control plane guide through
+[creating the necessary secrets](control-plane.md#create-necessary-agentz-secrets).
 
 Replace the example domain and credentials with your own. You can configure either provider or both.
 
@@ -19,7 +19,7 @@ with these settings, then generate a client secret:
 Add the client secret to the existing Secret:
 
 ```bash
-kubectl patch secret agentz -n agentz-system --type merge --patch-file /dev/stdin <<'EOF'
+kubectl patch secret credentials -n agentz-system --type merge --patch-file /dev/stdin <<'EOF'
 stringData:
   GITHUB_CLIENT_SECRET: "YOUR_GITHUB_CLIENT_SECRET"
 EOF
@@ -64,7 +64,7 @@ with the application type **Web application**:
 As with GitHub, add the client secret to the existing Secret:
 
 ```bash
-kubectl patch secret agentz -n agentz-system --type merge --patch-file /dev/stdin <<'EOF'
+kubectl patch secret credentials -n agentz-system --type merge --patch-file /dev/stdin <<'EOF'
 stringData:
   GOOGLE_CLIENT_SECRET: "YOUR_GOOGLE_CLIENT_SECRET"
 EOF
@@ -81,4 +81,4 @@ web:
     googleAllowedEmailDomains: "example.com,subsidiary.com" # Optional, recommended
 ```
 
-Go back and continue the [quickstart guide](./README.md#install-agentz).
+Go back and continue the [control plane guide](control-plane.md#install-agentz).

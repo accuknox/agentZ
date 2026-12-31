@@ -558,11 +558,13 @@ func TestSweepStepFilesDeletesDeletedRuns(t *testing.T) {
 		files.write(key, "x")
 	}
 	created := "runs/" + testOrgNamespace + "/" + testWorkspaceNS + "/created-uid/uploads/data"
-	live := &agentzv1alpha1.StepRun{ObjectMeta: metav1.ObjectMeta{
-		Name:      "triage-1",
-		Namespace: testWorkspaceNS,
-		UID:       "steps-run-uid",
-	}}
+	live := &agentzv1alpha1.StepRun{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "triage-1",
+			Namespace: testWorkspaceNS,
+			UID:       "steps-run-uid",
+		},
+	}
 	s.kube.client = interceptor.NewClient(stepRunClient(t, live), interceptor.Funcs{
 		List: func(ctx context.Context, c ctrlclient.WithWatch, list ctrlclient.ObjectList, opts ...ctrlclient.ListOption) error {
 			if err := c.List(ctx, list, opts...); err != nil {
@@ -571,11 +573,13 @@ func TestSweepStepFilesDeletesDeletedRuns(t *testing.T) {
 			if (&ctrlclient.ListOptions{}).ApplyOptions(opts).Namespace != testWorkspaceNS {
 				return nil
 			}
-			run := &agentzv1alpha1.StepRun{ObjectMeta: metav1.ObjectMeta{
-				Name:      "triage-2",
-				Namespace: testWorkspaceNS,
-				UID:       "created-uid",
-			}}
+			run := &agentzv1alpha1.StepRun{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "triage-2",
+					Namespace: testWorkspaceNS,
+					UID:       "created-uid",
+				},
+			}
 			if err := c.Create(ctx, run); err != nil {
 				return err
 			}
@@ -993,5 +997,39 @@ func TestSubmitStagesSkills(t *testing.T) {
 	}
 	if !maps.Equal(unpacked, stored) {
 		t.Fatalf("staged skill holds %v, want %v", unpacked, stored)
+	}
+}
+
+// TestSharedBucketSweepKeepsOtherClustersFiles deletes the files of runs this
+// cluster deleted, and no files of a Workspace it does not have.
+func TestSharedBucketSweepKeepsOtherClustersFiles(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	err := errors.Join(corev1.AddToScheme(scheme), agentzv1alpha1.AddToScheme(scheme))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := newMemFiles()
+	s := &Service{}
+	s.storage.files = files
+	s.kube.client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceNS}},
+		&agentzv1alpha1.StepRun{
+			ObjectMeta: metav1.ObjectMeta{Name: "run", Namespace: testWorkspaceNS, UID: "steps-run-uid"},
+		},
+	).Build()
+	deleted := "runs/" + testOrgNamespace + "/" + testWorkspaceNS + "/deleted-uid/x"
+	elsewhere := "runs/" + testOrgNamespace + "/ws-elsewhere/live-uid/x"
+	for _, key := range []string{runPrefix + "x", deleted, elsewhere} {
+		files.write(key, "x")
+	}
+	sweep := stepFileSweep{shared: true}
+	if done, err := sweep.advance(t.Context(), s); err != nil || !done || sweep.Failed != 0 {
+		t.Fatalf("sweep = %v, %v with %d failures", done, err, sweep.Failed)
+	}
+	for key, want := range map[string]bool{runPrefix + "x": true, deleted: false, elsewhere: true} {
+		if _, ok := files.read(key); ok != want {
+			t.Errorf("%s kept = %v, want %v", key, ok, want)
+		}
 	}
 }

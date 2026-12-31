@@ -7,6 +7,7 @@ import type {
   WatchWorkflowRunEvent,
   Workflow,
   WorkflowNode,
+  WorkflowDeliveryStatus,
   WorkflowRunDetail,
   WorkflowRunNodeStatus,
   WorkflowRunReason,
@@ -94,9 +95,19 @@ export const active = (run: Pick<WorkflowRunDetail, "status">) =>
 export const finished = (step: Pick<RunStep, "status">) =>
   step.status !== "Queued" && step.status !== "Running"
 
-/** settled reports whether nothing in the run, its steps or its token accounting can change. */
+export const deliveryLabels: Record<WorkflowDeliveryStatus, string> = {
+  Pending: "Delivery pending",
+  Enqueued: "Queued for chat",
+  Undeliverable: "Couldn’t deliver to chat",
+  Quiet: "No message needed",
+}
+
+/** settled reports whether execution, accounting and delivery have all finished. */
 export const settled = ({ run, steps }: RunState) =>
-  !active(run) && !run.orchestrator_tokens_pending && steps.values().every(finished)
+  !active(run) &&
+  run.delivery_status !== "Pending" &&
+  !run.orchestrator_tokens_pending &&
+  steps.values().every(finished)
 
 // Runs only move forward: waiting, then running, then finished.
 const progress: Record<WorkflowRunStatus, number> = {
@@ -126,7 +137,13 @@ export function applyRunEvents(
   const batches = new Map(state.batches)
   const steps = new Map(state.steps)
   for (const event of events) {
-    if (event.run && progress[event.run.status] >= progress[run.status]) run = event.run
+    if (event.run && progress[event.run.status] >= progress[run.status]) {
+      const disposition = run.delivery_status
+      run =
+        disposition && disposition !== "Pending"
+          ? { ...event.run, delivery_status: disposition }
+          : event.run
+    }
     for (const batch of event.batches) batches.set(batch.id, batch)
     for (const step of event.steps) {
       const held = steps.get(step.id)

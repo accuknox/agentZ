@@ -14,19 +14,24 @@ A dashboard shows values you have already computed. The gateway validates, store
 but does not transform them, so compute categories, series values, funnel stages, Sankey links,
 scatter coordinates, table cells and gauge values before publishing.
 
+Dashboard tools need a connection to AgentZ. If the connection drops during a save, keep the input
+and read the dashboard after reconnecting to see what changed. Local steps can continue.
+
 ## Sequence
 
 1. Check `list_dashboards` for one that already serves the purpose, and pick an unused name for a
    new one.
-2. Finalize every widget before `create_dashboard`. A definition cannot change, so fixing one later
-   means deleting the dashboard with its data and recreating it.
-3. Publish each widget with `publish_dashboard_data` and its `data_revision`, from
-   `create_dashboard` or `get_dashboard`. The revision changes only when the dashboard is recreated,
-   so a stale-revision error means read it again.
-4. If a definition is wrong or a widget reports invalid stored data, delete the dashboard, recreate
-   it and publish corrected data.
-5. To keep it current, schedule the publishing through the `workflow-scheduler` skill, with a prompt
-   that names the dashboard, each widget and how to compute its values.
+2. Call `create_dashboard` with widgets in display order.
+3. Call `get_dashboard` immediately before publishing and use the returned `data_revision` for each
+   widget.
+4. Call `publish_dashboard_data` once per widget update, with at most 100 records.
+5. Use `query_dashboard` to inspect charts or read one table page.
+6. To edit, call `update_dashboard` with the current dashboard `revision` and the complete ordered
+   definition. Reordering and changing titles or widths preserves data. Removed or redefined widgets
+   lose their records. Read the current definition before retrying a conflict.
+7. Use `delete_dashboard` with the current `revision` only to remove the whole dashboard.
+8. To keep it current, schedule publishing through the `workflow-scheduler` skill with a prompt that
+   names the dashboard, each widget and how to compute its values.
 
 ## Widget contracts
 

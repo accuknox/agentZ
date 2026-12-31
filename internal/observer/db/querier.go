@@ -9,6 +9,7 @@ import (
 )
 
 type Querier interface {
+	AdvanceObserverSource(ctx context.Context, arg AdvanceObserverSourceParams) error
 	AssignAppRuns(ctx context.Context, operationIds []int64) error
 	AssignAppToolRuns(ctx context.Context, operationIds []int64) error
 	AssignNativeRuns(ctx context.Context, arg AssignNativeRunsParams) error
@@ -23,11 +24,21 @@ type Querier interface {
 	InsertMCPToolInvocation(ctx context.Context, arg []InsertMCPToolInvocationParams) *InsertMCPToolInvocationBatchResults
 	InsertNativeAppOperation(ctx context.Context, arg []InsertNativeAppOperationParams) *InsertNativeAppOperationBatchResults
 	InsertNetworkEvents(ctx context.Context, arg []InsertNetworkEventsParams) (int64, error)
+	InsertObserverGaps(ctx context.Context, arg []InsertObserverGapsParams) (int64, error)
 	InsertProcessEvents(ctx context.Context, arg []InsertProcessEventsParams) (int64, error)
 	InsertTraceSpan(ctx context.Context, arg []InsertTraceSpanParams) *InsertTraceSpanBatchResults
 	InsertTraceSpanPayload(ctx context.Context, arg []InsertTraceSpanPayloadParams) *InsertTraceSpanPayloadBatchResults
+	// Keep the original approval interval. A worker can report an authorized call
+	// after revocation, but a replacement grant cannot stand in for a deleted one.
+	ListAppObservationTargets(ctx context.Context, arg ListAppObservationTargetsParams) ([]ListAppObservationTargetsRow, error)
+	// Trace IDs are unique across tenants, so a cluster must not extend another's.
+	ListForeignTraces(ctx context.Context, arg ListForeignTracesParams) ([][]byte, error)
+	// As in GetGuardrailSubjectScope, an organization's namespace hashes its ID.
+	ListInstallationScopes(ctx context.Context, arg ListInstallationScopesParams) ([]string, error)
 	LockActiveAgents(ctx context.Context, arg LockActiveAgentsParams) ([]LockActiveAgentsRow, error)
 	LockAppInvocationKeys(ctx context.Context, keys []string) error
+	// Holds the enrollment, so a disconnect either precedes this report or waits.
+	LockObserverSource(ctx context.Context, arg LockObserverSourceParams) (int64, error)
 	RefreshAppRunCorrelations(ctx context.Context, invocations []byte) error
 	RefreshAppRunStatuses(ctx context.Context, arg RefreshAppRunStatusesParams) error
 	RefreshAppToolResults(ctx context.Context, invocations []byte) error

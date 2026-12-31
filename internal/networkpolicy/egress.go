@@ -386,7 +386,7 @@ func TCPIngress(from []ciliumapi.EndpointSelector, port string, more ...string) 
 func SandboxIngress(agent *agentzv1alpha1.Agent, routes ciliumapi.PortRulesHTTP, workerSuffixes ...string) ciliumapi.IngressRule {
 	sources := make([]ciliumapi.EndpointSelector, 1, 1+len(workerSuffixes))
 	sources[0] = ciliumapi.NewESFromLabels(
-		PodLabel("io.kubernetes.pod.namespace", agent.Namespace), PodLabel("app.kubernetes.io/name", "agentz-agent"),
+		PodLabel("io.kubernetes.pod.namespace", agent.Namespace), PodLabel("app.kubernetes.io/name", agentzv1alpha1.AgentAppName),
 		PodLabel("app.kubernetes.io/instance", agent.Name), PodLabel(agentzv1alpha1.AgentLabel, agent.Name),
 		PodLabel("agentz.accuknox.com/managed", "true"),
 	)
@@ -400,7 +400,8 @@ func SandboxIngress(agent *agentzv1alpha1.Agent, routes ciliumapi.PortRulesHTTP,
 
 // NamespacedGateway selects the service account and gateway together.
 func NamespacedGateway(namespace, name string, extra ...ciliumlabels.Label) ciliumapi.EndpointSelector {
-	return ciliumapi.NewESFromLabels(append(extra,
+	return ciliumapi.NewESFromLabels(append(
+		extra,
 		ciliumlabels.NewLabel("io.kubernetes.pod.namespace", namespace, ciliumlabels.LabelSourceK8s),
 		ciliumlabels.NewLabel("io.cilium.k8s.policy.serviceaccount", name, ciliumlabels.LabelSourceK8s),
 		ciliumlabels.NewLabel("gateway.networking.k8s.io/gateway-name", name, ciliumlabels.LabelSourceK8s),

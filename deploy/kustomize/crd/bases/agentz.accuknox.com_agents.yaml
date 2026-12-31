@@ -564,6 +564,31 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              home:
+                description: Home binds the Agent to its original volume.
+                properties:
+                  lastStart:
+                    description: |-
+                      LastStart is the UID of the last pod that found the home intact. The
+                      volume records it too, which older state restored to it does not.
+                    type: string
+                  lastStartTime:
+                    description: LastStartTime is when LastStart was recorded.
+                    format: date-time
+                    type: string
+                  volumeName:
+                    description: VolumeName names the original PersistentVolume.
+                    type: string
+                  volumeUID:
+                    description: VolumeUID identifies the original PersistentVolume.
+                    type: string
+                required:
+                - volumeName
+                - volumeUID
+                type: object
+                x-kubernetes-validations:
+                - message: the home volume is immutable
+                  rule: self.volumeName == oldSelf.volumeName && self.volumeUID == oldSelf.volumeUID
               observedGeneration:
                 description: ObservedGeneration is the latest reconciled generation.
                 format: int64
@@ -575,6 +600,9 @@ spec:
                 description: URL is the in-cluster URL of the Agent API service.
                 type: string
             type: object
+            x-kubernetes-validations:
+            - message: the home volume cannot be cleared
+              rule: '!has(oldSelf.home) || has(self.home)'
         required:
         - spec
         type: object

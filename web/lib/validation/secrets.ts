@@ -19,35 +19,62 @@ const secretValueSchema = z
   .trim()
   .min(1, "Secret value is required")
   .max(49152, "Secret value must be at most 48 KB")
+  .refine((value) => !/[\r\n\0]/.test(value), "Secret value must be a single line")
 
-export const secretHostSchema = z
-  .string({ error: "Host is required" })
-  .trim()
-  .min(1, "Host is required")
-  .max(253, "Host must be at most 253 characters")
-  .transform(parseSecretHost)
+const secretHost = (allowPrivate: boolean) =>
+  z
+    .string({ error: "Host is required" })
+    .trim()
+    .min(1, "Host is required")
+    .max(253, "Host must be at most 253 characters")
+    .transform((value, ctx) => parseSecretHost(value, allowPrivate, ctx))
 
-const secretHostsInputSchema = z
-  .string({ error: "Hosts are required" })
-  .transform((value) =>
-    value
-      .split(/[\n,]+/)
-      .map((host) => host.trim())
-      .filter(Boolean)
-  )
-  .pipe(
-    z
-      .array(secretHostSchema, { error: "Secret hosts must be a list" })
-      .min(1, "At least one host is required")
-      .max(100, "Use at most 100 hosts")
-      .transform((hosts) => Array.from(new Set(hosts)).sort())
-  )
+export const secretHostSchema = secretHost(false)
+/** Agents on a customer cluster can also send secrets to its private network. */
+export const customerSecretHostSchema = secretHost(true)
+
+const secretHostsInput = (host: typeof secretHostSchema) =>
+  z
+    .string({ error: "Hosts are required" })
+    .transform((value) =>
+      value
+        .split(/[\n,]+/)
+        .map((host) => host.trim())
+        .filter(Boolean)
+    )
+    .pipe(
+      z
+        .array(host, { error: "Secret hosts must be a list" })
+        .min(1, "At least one host is required")
+        .max(100, "Use at most 100 hosts")
+        .transform((hosts) => Array.from(new Set(hosts)).sort())
+    )
+const secretHostsInputSchema = secretHostsInput(secretHostSchema)
 
 export const secretFormInputSchema = z.object({
   key: secretKeySchema,
   value: secretValueSchema,
   hosts: secretHostsInputSchema,
 })
+
+export const customerSecretFormInputSchema = secretFormInputSchema.extend({
+  hosts: secretHostsInput(customerSecretHostSchema),
+})
+
+export const replaceSecretFormInputSchema = z.object({ value: secretValueSchema })
+
+export const prepareSecretInputSchema = z.discriminatedUnion("purpose", [
+  z.strictObject({
+    purpose: z.literal("create"),
+    key: secretKeySchema,
+    hosts: z.array(customerSecretHostSchema).min(1).max(100),
+  }),
+  z.strictObject({
+    purpose: z.literal("replace"),
+    key: secretKeySchema,
+    expected_revision: z.uuid(),
+  }),
+])
 
 const endpointURLSchema = z
   .string({ error: "OAuth server is required" })
@@ -181,12 +208,20 @@ export const oauthSecretFormInputSchema = z
     }
   })
 
-function parseSecretHost(value: string, ctx: z.RefinementCtx) {
+export const customerOAuthSecretFormInputSchema = oauthSecretFormInputSchema.safeExtend({
+  hosts: secretHostsInput(customerSecretHostSchema),
+})
+
+function parseSecretHost(value: string, allowPrivate: boolean, ctx: z.RefinementCtx) {
   const host = parseHost(value, true)
-  const message = host
-    ? (tenantHostError(host) ??
-      (spansNonPublic(host) ? "Must not span private or reserved addresses" : undefined))
+  let message = host
+    ? tenantHostError(host, allowPrivate)
     : "Use a hostname, *.hostname, **.hostname, IP address, or CIDR range"
+  if (host && spansNonPublic(host)) message = "Must not span private or reserved addresses"
+  // Agents reach these directly, not through the proxy that adds the secret.
+  if (allowPrivate && host?.endsWith(".svc.cluster.local")) {
+    message = "Secrets cannot be sent to a service in the cluster"
+  }
   if (!host || message) {
     ctx.addIssue({ code: "custom", message })
     return z.NEVER

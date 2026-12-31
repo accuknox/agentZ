@@ -12,6 +12,7 @@ import {
   BrickWallShield,
   Trash2,
   CircleAlert,
+  CircleX,
 } from "lucide-react"
 import { toast } from "sonner"
 import {
@@ -25,6 +26,7 @@ import { useRefreshWhenSettled } from "@/hooks/use-refresh-when-settled"
 import { GuardrailSheetSkeleton } from "./guardrail-sheet-skeleton"
 import dynamic from "next/dynamic"
 import {
+  cancelGuardrailCredentialAction,
   deleteGuardrailConnectionAction,
   deleteGuardrailPolicyAction,
   type GuardrailActionScope,
@@ -37,6 +39,7 @@ import {
 import { AdministrationState } from "@/components/administration"
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { FeatureButton } from "@/components/cluster-features"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -55,7 +58,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Status, statuses } from "@/components/status"
+import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog"
+import { CredentialProgress } from "@/features/credentials/credential-progress"
 import { GuardrailProviderIcon, guardrailProviderLabels } from "./provider-shared"
+import { hasSettled } from "./pending"
+import { useAttempt } from "@/hooks/use-attempt"
 const LazyPolicyEditor = dynamic(() => import("./policy-editor").then((m) => m.PolicyEditor))
 const ConnectionSheet = dynamic(() => import("./connection-sheet").then((m) => m.ConnectionSheet))
 
@@ -162,10 +169,15 @@ export function GuardrailPolicyList(props: GuardrailPolicyListProps) {
     <>
       {canCreate ? (
         <div className="flex justify-end px-4 md:px-6">
-          <Button disabled={!page} onClick={() => setEditor({})} type="button">
+          <FeatureButton
+            requires="Guardrails"
+            disabled={!page}
+            onClick={() => setEditor({})}
+            type="button"
+          >
             <Plus />
             New policy
-          </Button>
+          </FeatureButton>
         </div>
       ) : null}
       <AdminDataGrid
@@ -206,6 +218,7 @@ export function GuardrailPolicyList(props: GuardrailPolicyListProps) {
           name={deleting.name}
           label={deleting.displayName}
           kind="policy"
+          revision={deleting.revision}
           scope={scope}
           onClose={() => setDeleting(undefined)}
         />
@@ -228,6 +241,7 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
 
   const [editor, setEditor] = useState<{ connection?: GuardrailConnection }>()
   const [deleting, setDeleting] = useState<GuardrailConnection>()
+  const [canceling, setCanceling] = useState<GuardrailConnection>()
   const table = useTable({
     data: rows,
     features: adminTableFeatures,
@@ -259,10 +273,15 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
       connectionColumn.accessor("status", {
         header: "Status",
         cell: ({ row }) => (
-          <Status
-            {...statuses.guardrail[row.original.status.state]}
-            message={row.original.status.message}
-          />
+          <div className="flex flex-col gap-1">
+            {row.original.revision ? (
+              <Status
+                {...statuses.guardrail[row.original.status.state]}
+                message={row.original.status.message}
+              />
+            ) : null}
+            <CredentialProgress credential={row.original.credential} />
+          </div>
         ),
       }),
       connectionColumn.display({
@@ -273,6 +292,9 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
             resource={row.original}
             onEdit={() => setEditor({ connection: row.original })}
             onDelete={() => setDeleting(row.original)}
+            onCancelCredential={
+              row.original.credential?.can_cancel ? () => setCanceling(row.original) : undefined
+            }
           />
         ),
       }),
@@ -282,10 +304,15 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
     <>
       {canCreate ? (
         <div className="flex justify-end px-4 md:px-6">
-          <Button disabled={!connections} onClick={() => setEditor({})} type="button">
+          <FeatureButton
+            requires="Guardrails"
+            disabled={!connections}
+            onClick={() => setEditor({})}
+            type="button"
+          >
             <Plus />
             New provider
-          </Button>
+          </FeatureButton>
         </div>
       ) : null}
       <AdminDataGrid
@@ -302,11 +329,14 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
           displayName: { minWidth: 224, contentMaxWidth: 360 },
           description: { minWidth: 200, contentMaxWidth: 320, hiddenBelow: "@4xl" },
           provider: { minWidth: 192, width: 192 },
-          status: { minWidth: 128, width: 128 },
+          status: { minWidth: 160, width: 160 },
           actions: { minWidth: 64, width: 64, align: "end" },
         }}
         loading={!connections}
-        onRowActivate={(connection) => setEditor({ connection })}
+        onRowActivate={(connection) => {
+          // A provider without a revision exists only as a saved credential.
+          if (connection.revision) setEditor({ connection })
+        }}
         rowAriaLabel={(connection) => `View ${connection.displayName}`}
         rows={rows}
         table={table}
@@ -334,8 +364,16 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
           name={deleting.name}
           label={deleting.displayName}
           kind="provider"
+          revision={deleting.revision}
           scope={scope}
           onClose={() => setDeleting(undefined)}
+        />
+      ) : null}
+      {canceling ? (
+        <CancelCredential
+          connection={canceling}
+          scope={scope}
+          onClose={() => setCanceling(undefined)}
         />
       ) : null}
     </>
@@ -346,13 +384,15 @@ type DeleteGuardrailProps = {
   kind: "provider" | "policy"
   name: string
   label: string
+  revision: string
   scope: GuardrailActionScope
   onClose: () => void
 }
 
 function DeleteGuardrail(props: DeleteGuardrailProps) {
-  const { kind, name, label, scope, onClose } = props
+  const { kind, name, label, revision, scope, onClose } = props
 
+  const attempt = useAttempt()
   const router = useRouter()
   const [pending, startTransition] = useTransition()
   const [error, setError] = useState("")
@@ -369,6 +409,9 @@ function DeleteGuardrail(props: DeleteGuardrailProps) {
           <DialogDescription>
             Referenced {kind === "provider" ? "providers" : "policies"} cannot be deleted. Remove
             their assignments or references first. This action cannot be undone.
+            {scope.cluster
+              ? ` If ${scope.cluster.name} is disconnected, it keeps using this ${kind} until it reconnects.`
+              : null}
           </DialogDescription>
         </DialogHeader>
         {error ? (
@@ -386,15 +429,25 @@ function DeleteGuardrail(props: DeleteGuardrailProps) {
             pending={pending}
             onConfirm={() =>
               startTransition(async () => {
-                const result =
+                const remove =
                   kind === "provider"
-                    ? await deleteGuardrailConnectionAction(scope, name)
-                    : await deleteGuardrailPolicyAction(scope, name)
+                    ? deleteGuardrailConnectionAction
+                    : deleteGuardrailPolicyAction
+                const result = await remove(scope, name, {
+                  operation: attempt(revision),
+                  revision,
+                }).catch(() => undefined)
+                if (!result) {
+                  setError("Deletion unconfirmed. Try again to check whether it was saved.")
+                  return
+                }
                 if (result.error) {
                   setError(result.error.message)
                   return
                 }
-                toast.success(`${kind === "provider" ? "Provider" : "Policy"} deleted`)
+                toast.success(
+                  `${kind === "provider" ? "Provider" : "Policy"} ${scope.cluster ? "deletion requested" : "deleted"}`
+                )
                 router.refresh()
                 onClose()
               })
@@ -411,30 +464,71 @@ function DeleteGuardrail(props: DeleteGuardrailProps) {
   )
 }
 
+function CancelCredential({
+  connection,
+  scope,
+  onClose,
+}: {
+  connection: GuardrailConnection
+  scope: GuardrailActionScope
+  onClose: () => void
+}) {
+  const router = useRouter()
+  return (
+    <ConfirmDeleteDialog
+      open
+      onOpenChange={(open) => open || onClose()}
+      title={`Cancel the saved credentials for ${connection.displayName}?`}
+      description={connection.revision ? null : "The provider is not created."}
+      action={async () => {
+        const result = await cancelGuardrailCredentialAction(
+          scope,
+          connection.revision ? connection.name : undefined,
+          connection.credential?.id ?? ""
+        ).catch(() => undefined)
+        if (!result)
+          return { error: { code: "response_lost", message: "The response was lost. Try again." } }
+        if (result.error) return { error: result.error }
+        router.refresh()
+        return { success: true }
+      }}
+      confirm="Discard credentials"
+      success="Cancellation requested"
+    />
+  )
+}
+
 export function GuardrailRolloutRefresh({
   pendingConnections,
   pendingPolicies,
   scope,
 }: {
-  pendingConnections: boolean
-  pendingPolicies: boolean
+  pendingConnections: string[]
+  pendingPolicies: string[]
   scope: GuardrailActionScope
 }) {
-  const pending = pendingConnections || pendingPolicies
+  const pending = pendingConnections.length > 0 || pendingPolicies.length > 0
   useRefreshWhenSettled({
     interval: 3000,
     pending,
-    queryKey: ["guardrail-rollout", scope.workspaceId, pendingConnections, pendingPolicies],
+    queryKey: [
+      "guardrail-rollout",
+      scope.workspaceId,
+      scope.installationId,
+      pendingConnections,
+      pendingPolicies,
+    ],
     settled: async (signal) => {
-      const options = browserCall(scope.workspaceId, signal)
+      const options = browserCall(scope, signal)
       const [connectionResult, policyResult] = await Promise.all([
-        pendingConnections ? listGuardrailConnections(options) : undefined,
-        pendingPolicies ? listGuardrailPolicies(options) : undefined,
+        pendingConnections.length ? listGuardrailConnections(options) : undefined,
+        pendingPolicies.length ? listGuardrailPolicies(options) : undefined,
       ])
       const error = connectionResult?.error ?? policyResult?.error
       if (error) throw new Error(error.message)
       return (
-        !connectionResult?.data?.items.some(isPending) && !policyResult?.data?.items.some(isPending)
+        hasSettled(pendingConnections, connectionResult?.data?.items ?? []) ||
+        hasSettled(pendingPolicies, policyResult?.data?.items ?? [])
       )
     },
   })
@@ -445,16 +539,14 @@ export function GuardrailRolloutRefresh({
   ) : null
 }
 
-function isPending(resource: GuardrailConnection | GuardrailPolicy) {
-  return resource.status.state === "Pending"
-}
-
 function RowActions({
   resource,
+  onCancelCredential,
   onEdit,
   onDelete,
 }: {
-  resource: { displayName: string; canModify: boolean; canDelete: boolean }
+  resource: { displayName: string; canModify: boolean; canDelete: boolean; revision: string }
+  onCancelCredential?: () => void
   onEdit: () => void
   onDelete: () => void
 }) {
@@ -477,10 +569,18 @@ function RowActions({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           <DropdownMenuGroup>
-            <DropdownMenuItem onSelect={onEdit}>
-              {resource.canModify ? <Pencil /> : <Eye />}
-              {resource.canModify ? "Edit" : "View"}
-            </DropdownMenuItem>
+            {resource.revision ? (
+              <DropdownMenuItem onSelect={onEdit}>
+                {resource.canModify ? <Pencil /> : <Eye />}
+                {resource.canModify ? "Edit" : "View"}
+              </DropdownMenuItem>
+            ) : null}
+            {onCancelCredential ? (
+              <DropdownMenuItem onSelect={onCancelCredential}>
+                <CircleX />
+                Cancel saved credentials
+              </DropdownMenuItem>
+            ) : null}
             {resource.canDelete ? (
               <DropdownMenuItem variant="destructive" onSelect={onDelete}>
                 <Trash2 />

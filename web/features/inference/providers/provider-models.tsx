@@ -35,6 +35,10 @@ const blankModel: InferenceModel = {
   limits: { context: 128000, output: 16384 },
 }
 
+function isCompatibleProvider(kind: InferenceProviderKind) {
+  return kind === "OpenAICompatible" || kind === "AnthropicCompatible"
+}
+
 export function ProviderModels({
   kind,
   provider,
@@ -65,6 +69,7 @@ export function ProviderModels({
   const formState = useFormState({ control: form.control })
   const isSubscription = isSubscriptionProvider(kind)
   const providerID = provider?.id
+  const compatible = isCompatibleProvider(kind)
   const modelCatalog = useQuery(
     queryOptions({
       queryKey: [
@@ -83,7 +88,7 @@ export function ProviderModels({
       queryFn: ({ signal }) => {
         const call = browserCall(scope, signal)
         return unwrap(
-          isSubscriptionProvider(kind) && providerID
+          (isSubscriptionProvider(kind) || isCompatibleProvider(kind)) && providerID
             ? refreshInferenceProviderModels({
                 ...call,
                 path: { providerName: providerID },
@@ -102,10 +107,13 @@ export function ProviderModels({
     })
   )
   const suggestions = subscriptionModels ?? modelCatalog.data?.models ?? []
+  let emptyMessage = "No catalog models found. Enter a model ID."
+  if (modelCatalog.isError) emptyMessage = "Model catalog unavailable. Enter a model ID."
+  if (isSubscription) emptyMessage = "Connect your subscription to see available models."
   return (
     <FormSection icon={Brain} title="Models">
       <Field data-invalid={Boolean(formState.errors.models) || unavailableModels.length > 0}>
-        <FieldLabel htmlFor="provider-models" required>
+        <FieldLabel htmlFor="provider-models" required={!compatible}>
           Models
         </FieldLabel>
         <MultiSelectDropdown
@@ -130,13 +138,9 @@ export function ProviderModels({
           ]}
           placeholder="Select models"
           searchPlaceholder={
-            isSubscription ? "Search available models…" : "Search or enter a model ID…"
+            isSubscription ? "Search available models..." : "Search or enter a model ID..."
           }
-          emptyMessage={
-            isSubscription
-              ? "Connect your subscription to see available models."
-              : "No catalog models found. Enter a model ID."
-          }
+          emptyMessage={emptyMessage}
           value={modelFields.map((model) => model.id)}
           onValueChangeAction={(modelIDs) => {
             const current = form.getValues("models")
@@ -153,7 +157,7 @@ export function ProviderModels({
             )
           }}
           aria-describedby="provider-models-error"
-          aria-required="true"
+          aria-required={!compatible}
         />
         <FieldError errors={[formState.errors.models]} id="provider-models-error">
           {unavailableModels.length > 0
@@ -161,10 +165,25 @@ export function ProviderModels({
             : undefined}
         </FieldError>
       </Field>
+      {compatible && providerID && (
+        <div className="flex items-center justify-end gap-2 text-sm text-muted-foreground">
+          {modelCatalog.isSuccess && !suggestions.length && (
+            <span className="mr-auto">The saved endpoint returned an empty catalog.</span>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            disabled={modelCatalog.isFetching}
+            onClick={() => void modelCatalog.refetch()}
+          >
+            Refresh models
+          </Button>
+        </div>
+      )}
       {modelCatalog.isFetching && !subscriptionModels && (
         <p aria-live="polite" className="flex items-center gap-2 text-sm text-muted-foreground">
           <Spinner />
-          Loading model catalog…
+          Loading model catalog...
         </p>
       )}
       {modelCatalog.isError && !subscriptionModels && (

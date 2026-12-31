@@ -14,19 +14,23 @@ import (
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
+	"github.com/accuknox/agentz/internal/agentexec"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -68,7 +72,6 @@ type v2Agent struct {
 	// deleted answers every session call the way OpenCode answers for a
 	// session someone deleted.
 	deleted bool
-	wakes   int
 }
 
 var notReadyBody, _ = json.Marshal(gatewayapi.Error{Code: apiutil.AgentNotReadyCode})
@@ -297,12 +300,6 @@ func (a *v2Agent) SessionGetWithResponse(_ context.Context, _ string, sessionID 
 	return response, nil
 }
 
-// WakeAgentWithResponse counts wake requests.
-func (a *v2Agent) WakeAgentWithResponse(context.Context, string, ...gatewayapi.RequestEditorFn) (*gatewayapi.WakeAgentResp, error) {
-	a.wakes++
-	return &gatewayapi.WakeAgentResp{HTTPResponse: reply(http.StatusNoContent)}, nil
-}
-
 // DeliverWorkflowSessionWithResponse accepts every delivery.
 func (a *v2Agent) DeliverWorkflowSessionWithResponse(context.Context, string, string, string, ...gatewayapi.RequestEditorFn) (*gatewayapi.DeliverWorkflowSessionResp, error) {
 	return &gatewayapi.DeliverWorkflowSessionResp{HTTPResponse: reply(http.StatusNoContent)}, nil
@@ -332,20 +329,24 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 	}
 	run.Spec.AgentName, run.Spec.WorkflowName = "agent", "triage"
 	objects := []client.Object{
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-			Name:   testNamespace,
-			Labels: map[string]string{agentzv1alpha1.WorkspaceNameLabel: testNamespace},
-		}},
+		&corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   testNamespace,
+				Labels: map[string]string{agentzv1alpha1.WorkspaceNameLabel: testNamespace},
+			},
+		},
 		&agentzv1alpha1.Workspace{
 			ObjectMeta: metav1.ObjectMeta{Name: testNamespace},
 			Spec:       agentzv1alpha1.WorkspaceSpec{Type: agentzv1alpha1.WorkspaceTypeGeneral},
 		},
 		&agentzv1alpha1.Agent{
 			ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: testNamespace},
-			Spec: agentzv1alpha1.AgentSpec{SandboxRef: agentzv1alpha1.ResourceReference{
-				Name:  "sandbox",
-				Scope: agentzv1alpha1.ResourceScopeWorkspace,
-			}},
+			Spec: agentzv1alpha1.AgentSpec{
+				SandboxRef: agentzv1alpha1.ResourceReference{
+					Name:  "sandbox",
+					Scope: agentzv1alpha1.ResourceScopeWorkspace,
+				},
+			},
 		},
 		&agentzv1alpha1.Sandbox{
 			ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: testNamespace, Generation: 1},
@@ -381,6 +382,9 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 		t:     t,
 		agent: agent,
 		r: &Reconciler{
+			ReadRevision: func(context.Context, workflow.Revision) (*gatewayapi.Workflow, error) {
+				return &gatewayapi.Workflow{}, nil
+			},
 			Client:        c,
 			APIReader:     c,
 			GatewayClient: agent,
@@ -778,6 +782,7 @@ func TestPendingRunWaitsForItsAgentToWake(t *testing.T) {
 	}
 }
 
+// TestTerminatingAgentDoesNotBlockRunFinalization allows a run to finish while its agent is being deleted.
 func TestTerminatingAgentDoesNotBlockRunFinalization(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
@@ -1170,9 +1175,26 @@ func TestTerminalDeliveryWakesSleepingAgent(t *testing.T) {
 	if err := h.r.Update(t.Context(), agent); err != nil {
 		t.Fatal(err)
 	}
+	kube := kubefake.NewClientset(&coordinationv1.Lease{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: testNamespace,
+			Name:      "agent" + agentzv1alpha1.AgentActivityLeaseSuffix,
+		},
+	})
+	h.r.Agents = agentexec.Local{
+		Leases:    kube.CoordinationV1(),
+		Resources: h.cluster,
+		Activity:  &agentexec.Activity{},
+	}
 	result, err := h.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: h.key})
-	if err != nil || result.RequeueAfter != runRequeueInterval || h.agent.wakes != 1 {
-		t.Fatalf("sleeping agent: result %v, error %v, %d wakes", result, err, h.agent.wakes)
+	if err != nil || result.RequeueAfter != runRequeueInterval {
+		t.Fatalf("sleeping agent: result %v, error %v", result, err)
+	}
+	lease, err := kube.CoordinationV1().Leases(testNamespace).Get(
+		t.Context(), "agent"+agentzv1alpha1.AgentActivityLeaseSuffix, metav1.GetOptions{},
+	)
+	if err != nil || lease.Spec.RenewTime == nil {
+		t.Fatalf("agent was not woken: lease %v, error %v", lease, err)
 	}
 }
 
@@ -1214,10 +1236,12 @@ func TestDeletedSessionFailsRun(t *testing.T) {
 func TestSkippedRunEndsWithItsReason(t *testing.T) {
 	t.Parallel()
 	reason := "Skipped this run because the previous run, digest-1, was still going when it was due."
-	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{
-		Name:        "run",
-		Annotations: map[string]string{agentzv1alpha1.WorkflowRunAnnotationSkipped: reason},
-	}})
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "run",
+			Annotations: map[string]string{agentzv1alpha1.WorkflowRunAnnotationSkipped: reason},
+		},
+	})
 	run := h.mustReconcile()
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
 	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonSkipped {
@@ -1244,7 +1268,7 @@ func TestScheduledRunPromptCarriesBaseline(t *testing.T) {
 	t.Parallel()
 	prompt := func(run *agentzv1alpha1.WorkflowRun) string {
 		t.Helper()
-		request, err := buildPromptRequest(run)
+		request, err := buildPromptRequest(run, &gatewayapi.Workflow{})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -1,3 +1,5 @@
+import { ClusterSelect } from "@/components/cluster-select"
+import type { ResourceCluster } from "@/data/resource-target"
 import { RequestError } from "@/components/request-error"
 import { Suspense } from "react"
 import {
@@ -29,6 +31,7 @@ export function InferenceProvidersRoute({
   return (
     <ScopedResourcePage
       params={params}
+      searchParams={searchParams}
       fallback={
         <div className="flex min-w-0 flex-1 flex-col gap-6">
           <AdministrationPageHeaderSkeleton
@@ -51,9 +54,15 @@ export function InferenceProvidersRoute({
         <>
           <RememberRoute />
           <InferenceProvidersPage
+            key={scope.cluster?.id ?? "hosted"}
+            clusters={scope.clusters}
             capabilities={scope.capabilities}
             pageScope={scope.pageScope}
-            scope={{ organizationId: scope.organizationId, workspaceId: scope.workspaceId }}
+            scope={{
+              organizationId: scope.organizationId,
+              workspaceId: scope.workspaceId,
+              installationId: scope.cluster?.id,
+            }}
             searchParams={searchParams}
           />
         </>
@@ -63,11 +72,13 @@ export function InferenceProvidersRoute({
 }
 
 function InferenceProvidersPage({
+  clusters,
   capabilities,
   pageScope,
   scope,
   searchParams,
 }: {
+  clusters: ResourceCluster[]
   capabilities: ResourceCapabilities
   searchParams: PageSearchParams
   pageScope: AdministrationPageScope
@@ -76,7 +87,14 @@ function InferenceProvidersPage({
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader
-        actions={capabilities.create ? <NewInferenceProviderButton scope={scope} /> : undefined}
+        actions={
+          <>
+            {clusters.length > 0 && (
+              <ClusterSelect clusters={clusters} value={scope.installationId} />
+            )}
+            {capabilities.create && <NewInferenceProviderButton scope={scope} />}
+          </>
+        }
         scope={pageScope}
         title={resourceLabels.inference.collection}
       />

@@ -25,7 +25,7 @@ func TestAgentDNSAdmitsOnlyItsNames(t *testing.T) {
 	r := &Reconciler{
 		Config: RuntimeConfig{GatewayURL: "http://gateway.agentz-system.svc.cluster.local:8090"},
 	}
-	spec, err := r.buildEgressPolicySpec(agt, sandboxConfig{
+	spec, err := r.buildEgressPolicySpec(t.Context(), agt, sandboxConfig{
 		WorkspaceType: agentzv1alpha1.WorkspaceTypeCoding,
 		AllowedHosts:  []string{"api.example.com", "*.github.com", "203.0.113.0/24"},
 		InferenceURL:  "http://inference.ws-1.svc.cluster.local",
@@ -48,9 +48,11 @@ func TestAgentDNSAdmitsOnlyItsNames(t *testing.T) {
 		t.Fatalf("DNS names = %v, want %v", names, want)
 	}
 	wantDeny := append(networkpolicy.MetadataEgressDeny(), ciliumapi.EgressDenyRule{
-		EgressCommonRule: ciliumapi.EgressCommonRule{ToEntities: ciliumapi.EntitySlice{
-			ciliumapi.EntityKubeAPIServer, ciliumapi.EntityHost, ciliumapi.EntityRemoteNode,
-		}},
+		EgressCommonRule: ciliumapi.EgressCommonRule{
+			ToEntities: ciliumapi.EntitySlice{
+				ciliumapi.EntityKubeAPIServer, ciliumapi.EntityHost, ciliumapi.EntityRemoteNode,
+			},
+		},
 	})
 	denied := slices.EqualFunc(spec.EgressDeny, wantDeny, func(a, b ciliumapi.EgressDenyRule) bool {
 		return a.DeepEqual(&b)
@@ -60,7 +62,7 @@ func TestAgentDNSAdmitsOnlyItsNames(t *testing.T) {
 	}
 
 	metadata := sandboxConfig{AllowedHosts: []string{"169.254.169.254/32"}}
-	if _, err := r.buildEgressPolicySpec(agt, metadata); err == nil {
+	if _, err := r.buildEgressPolicySpec(t.Context(), agt, metadata); err == nil {
 		t.Fatal("a metadata CIDR produced an egress policy")
 	}
 }
@@ -69,7 +71,7 @@ func TestDefaultRouteAllowsAllDNSLookupsWithoutGrantingAllFQDNs(t *testing.T) {
 	t.Parallel()
 	agt := testAgent(agentzv1alpha1.AgentSpec{})
 	for _, cidr := range []string{"0.0.0.0/0", "::/0"} {
-		spec, err := (&Reconciler{}).buildEgressPolicySpec(agt, sandboxConfig{
+		spec, err := (&Reconciler{}).buildEgressPolicySpec(t.Context(), agt, sandboxConfig{
 			AllowedHosts: []string{cidr, "api.example.com"},
 		})
 		if err != nil {
@@ -118,7 +120,7 @@ func TestStepEgress(t *testing.T) {
 	agt := &agentzv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: "ws-1"},
 	}
-	spec, err := (&Reconciler{}).buildEgressPolicySpec(agt, sandboxConfig{
+	spec, err := (&Reconciler{}).buildEgressPolicySpec(t.Context(), agt, sandboxConfig{
 		WorkspaceType: agentzv1alpha1.WorkspaceTypeGeneral,
 		AllowedHosts:  []string{"0.0.0.0/0"},
 	})

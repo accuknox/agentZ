@@ -19,20 +19,16 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
+	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/gateway/workflow"
 	workflowdb "github.com/accuknox/agentz/internal/gateway/workflow/db"
-	"github.com/accuknox/agentz/internal/steps"
+	"github.com/accuknox/agentz/internal/link"
+	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	inputworkflow "github.com/accuknox/agentz/internal/workflow"
-	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 // CreateWorkflowEvaluation compares model executions on the same workflow and input.
@@ -47,17 +43,17 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	s.wakeAgent(r.Context(), access.namespace, agentName)
-	definition, err := workflow.Get(r.Context(), s.db.pool, access.namespace, agentName, workflowName)
-	if err != nil {
-		apiutil.WriteError(w, r, workflow.MapGetError(err))
+	target, apiErr := s.evaluationTarget(r.Context(), access, agentName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	fields, err := s.validateEvaluationModels(r.Context(), access.namespace, agentName, input.Models, input.Judge)
-	if err != nil {
-		apiutil.WriteError(w, r, mapGatewayStoreError("validate evaluation models", err))
+	definition, apiErr := s.publishedWorkflow(r.Context(), access.namespace, agentName, workflowName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
+	var fields []gatewayapi.FieldError
 	raw, err := json.Marshal(input.Inputs)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -89,6 +85,11 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		apiutil.WriteError(w, r, apiutil.BadRequest("Review the highlighted fields", nil, fields...))
 		return
 	}
+	apiErr = target.validate(r.Context(), &definition, input.Models, input.Judge, raw)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
 	now := time.Now().UTC()
 	result := gatewayapi.WorkflowEvaluation{
 		Id:             input.Id,
@@ -100,10 +101,11 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		ScoringVersion: gatewayapi.TraceV1,
 		Executions:     []gatewayapi.EvaluationExecution{},
 	}
+	incarnation := uuid.New()
 	for i, model := range input.Models {
 		result.Executions = append(result.Executions, gatewayapi.EvaluationExecution{
 			Model:   model,
-			RunName: fmt.Sprintf("eval-%s-%d", input.Id, i),
+			RunName: fmt.Sprintf("eval-%s-%d", incarnation, i),
 			State:   gatewayapi.EvaluationExecutionStateQueued,
 		})
 	}
@@ -128,6 +130,7 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		WorkflowName:    workflowName,
 		Request:         request,
 		Result:          body,
+		KubernetesUid:   target.agent.Uid,
 	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -151,7 +154,8 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 			apiutil.WriteError(w, r, apiutil.RequestFailed(marshalErr))
 			return
 		}
-		if !bytes.Equal(canonical, request) {
+		same := previous.OwnerID == access.userID && previous.AgentUid == target.agent.Uid
+		if !same || !bytes.Equal(canonical, request) {
 			apiutil.WriteError(w, r, apiutil.Conflict("Evaluation ID belongs to different settings", nil))
 			return
 		}
@@ -168,74 +172,6 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		result.Executions[i].Run = nil
 	}
 	apiutil.WriteJSON(w, http.StatusAccepted, result)
-}
-
-func (s *Service) validateEvaluationModels(ctx context.Context, namespace, agentName string, models []gatewayapi.EvaluationModel, judge gatewayapi.EvaluationModel) ([]gatewayapi.FieldError, error) {
-	agt, err := s.kube.resolver.getAgent(ctx, namespace, agentName)
-	if err != nil {
-		return nil, err
-	}
-	sandbox, err := s.agentSandbox(ctx, agt)
-	if err != nil {
-		return nil, err
-	}
-	configs := append(slices.Clone(models), judge)
-	var catalog []gatewayapi.OpencodeModelInfo
-	variants := slices.ContainsFunc(configs, func(model gatewayapi.EvaluationModel) bool {
-		return model.Variant != nil && *model.Variant != ""
-	})
-	if variants {
-		const unavailable = "Could not load the agent's model variants. Try again"
-		upstream, err := s.agentClient(ctx, namespace, agentName, s.agents.http)
-		if err != nil {
-			return nil, apiutil.NewError(http.StatusServiceUnavailable, "model_catalog_unavailable", unavailable, err)
-		}
-		response, err := upstream.ModelListWithResponse(ctx, agentName, nil)
-		if err != nil || response.JSON200 == nil {
-			return nil, apiutil.NewError(http.StatusServiceUnavailable, "model_catalog_unavailable", unavailable, err)
-		}
-		catalog = response.JSON200.Data
-	}
-	sandboxModels := sandbox.Spec.Inference.Models
-	var fields []gatewayapi.FieldError
-	for i, model := range configs {
-		field := "models"
-		if i == len(models) {
-			field = "judge"
-		}
-		available := slices.ContainsFunc(sandboxModels, func(candidate agentzv1alpha1.InferenceModelRef) bool {
-			return candidate.Provider == model.ProviderId && candidate.Model == model.ModelId
-		})
-		if !available {
-			fields = append(fields, gatewayapi.FieldError{
-				Field:   field,
-				Message: model.Label + " is not available to this agent",
-			})
-			continue
-		}
-		if model.Variant == nil || *model.Variant == "" {
-			continue
-		}
-		offered := false
-		for _, candidate := range catalog {
-			if candidate.ProviderID != model.ProviderId || candidate.Id != model.ModelId {
-				continue
-			}
-			offered = slices.ContainsFunc(candidate.Variants, func(variant gatewayapi.OpencodeModelVariant) bool {
-				return variant.Id == *model.Variant
-			})
-			if offered {
-				break
-			}
-		}
-		if !offered {
-			fields = append(fields, gatewayapi.FieldError{
-				Field:   field,
-				Message: model.Label + " does not offer variant " + *model.Variant,
-			})
-		}
-	}
-	return fields, nil
 }
 
 // ListWorkflowEvaluations lists recent comparisons without loading transcripts into the UI.
@@ -346,13 +282,17 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	judge := ptr.Deref(input.Judge, result.Request.Judge)
-	fields, err := s.validateEvaluationModels(r.Context(), access.namespace, agentName, nil, judge)
-	if err != nil {
-		apiutil.WriteError(w, r, mapGatewayStoreError("validate evaluation models", err))
+	target, apiErr := s.evaluationTarget(r.Context(), access, agentName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.BadRequest("Judge is unavailable", nil, fields...))
+	if row.AgentUid != target.agent.Uid {
+		apiutil.WriteError(w, r, apiutil.Conflict("The evaluation's agent was replaced", nil))
+		return
+	}
+	if apiErr := target.validate(r.Context(), nil, nil, judge, nil); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	ready := false
@@ -421,7 +361,7 @@ func (s *Service) runEvaluations(ctx context.Context, cleanup bool) {
 			return
 		case <-idle.C:
 		}
-		job, err := q.RunEvaluationClaim(ctx, workflowdb.RunEvaluationClaimParams{
+		claim, err := q.RunEvaluationClaim(ctx, workflowdb.RunEvaluationClaimParams{
 			LeaseToken: uuid.NewString(),
 			Cleanup:    cleanup,
 		})
@@ -433,9 +373,10 @@ func (s *Service) runEvaluations(ctx context.Context, cleanup bool) {
 			continue
 		}
 		idle.Reset(0)
+		job := claim.WorkflowRunEvaluation
 		if job.DeleteRequested {
 			step, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			err = s.deleteEvaluation(step, job)
+			err = s.deleteEvaluation(step, claim)
 			cancel()
 			if err != nil {
 				slog.ErrorContext(ctx, "delete workflow evaluation", "id", job.ID, "error", err)
@@ -449,7 +390,7 @@ func (s *Service) runEvaluations(ctx context.Context, cleanup bool) {
 			}
 			continue
 		}
-		err = s.advanceEvaluation(ctx, q, job)
+		err = s.advanceEvaluation(ctx, q, claim)
 		if ctx.Err() != nil {
 			return
 		}
@@ -460,7 +401,8 @@ func (s *Service) runEvaluations(ctx context.Context, cleanup bool) {
 }
 
 // advanceEvaluation steps a claimed evaluation once and saves it if it changed.
-func (s *Service) advanceEvaluation(ctx context.Context, q *workflowdb.Queries, job workflowdb.WorkflowRunEvaluation) error {
+func (s *Service) advanceEvaluation(ctx context.Context, q *workflowdb.Queries, claim workflowdb.RunEvaluationClaimRow) error {
+	job := claim.WorkflowRunEvaluation
 	var result gatewayapi.WorkflowEvaluation
 	if err := json.Unmarshal(job.Result, &result); err != nil {
 		return err
@@ -470,7 +412,18 @@ func (s *Service) advanceEvaluation(ctx context.Context, q *workflowdb.Queries, 
 		return err
 	}
 	step, cancel := context.WithTimeout(ctx, evaluationStepTimeout)
-	err = s.stepEvaluation(step, job, &result)
+	cancelling := job.CancelRequested
+	work, err := s.evaluationWork(step, claim)
+	if err == nil {
+		err = work.stepEvaluation(step, &result)
+		job.CancelRequested = work.job.CancelRequested
+		uids, marshalErr := json.Marshal(work.uids)
+		if marshalErr != nil {
+			cancel()
+			return marshalErr
+		}
+		job.RunUids = uids
+	}
 	cancel()
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -483,7 +436,7 @@ func (s *Service) advanceEvaluation(ctx context.Context, q *workflowdb.Queries, 
 	if err != nil {
 		return err
 	}
-	if bytes.Equal(body, before) {
+	if bytes.Equal(body, before) && job.CancelRequested == cancelling {
 		return q.RunEvaluationRelease(ctx, workflowdb.RunEvaluationReleaseParams{
 			ID:         job.ID,
 			LeaseToken: job.LeaseToken,
@@ -493,20 +446,28 @@ func (s *Service) advanceEvaluation(ctx context.Context, q *workflowdb.Queries, 
 	if body, err = json.Marshal(result); err != nil {
 		return err
 	}
-	_, err = q.RunEvaluationSave(ctx, workflowdb.RunEvaluationSaveParams{
-		ID:         job.ID,
-		LeaseToken: job.LeaseToken,
-		Result:     body,
-		State:      string(result.State),
+	saved, err := q.RunEvaluationSave(ctx, workflowdb.RunEvaluationSaveParams{
+		ID:              job.ID,
+		LeaseToken:      job.LeaseToken,
+		Result:          body,
+		State:           string(result.State),
+		RunUids:         job.RunUids,
+		CancelRequested: job.CancelRequested,
 	})
+	if err == nil && saved == 0 {
+		return q.RunEvaluationRelease(ctx, workflowdb.RunEvaluationReleaseParams{ID: job.ID, LeaseToken: job.LeaseToken})
+	}
 	return err
 }
 
-// stepEvaluation performs one bounded advancement and never writes the database.
-// The evaluation is finished once result.State is completed or cancelled.
-func (s *Service) stepEvaluation(ctx context.Context, job workflowdb.WorkflowRunEvaluation, result *gatewayapi.WorkflowEvaluation) error {
+func (s *evaluationWork) stepEvaluation(ctx context.Context, result *gatewayapi.WorkflowEvaluation) error {
 	result.State = gatewayapi.WorkflowEvaluationStateRunning
 	result.Message = nil
+	job := s.job
+	if job.CancelRequested {
+		result.Message = new("Access was revoked. Waiting for outstanding work to stop.")
+		return s.cancelEvaluation(ctx, result)
+	}
 	effective, err := authorization.New(s.db.queries).Resolve(ctx, authorization.Subject{
 		UserID:         job.OwnerID,
 		OrganizationID: job.OrganizationID,
@@ -514,25 +475,19 @@ func (s *Service) stepEvaluation(ctx context.Context, job workflowdb.WorkflowRun
 	if err != nil {
 		return err
 	}
-	access := resourceAccess{
-		userID:         job.OwnerID,
-		organizationID: job.OrganizationID,
-		workspaceID:    job.WorkspaceID,
-		operation:      authorization.OperationUseSharedAgent,
-		effective:      effective,
-	}
-	allowed, err := s.agentOperationAllowed(ctx, access, job.AgentName, authorization.OperationUseSharedAgent)
+	s.access.effective = effective
+	allowed, err := s.agentOperationAllowed(ctx, s.access, job.AgentName, authorization.OperationUseSharedAgent)
 	if err != nil {
 		return err
 	}
 	if !allowed {
-		if err := s.cancelEvaluation(ctx, job, result); err != nil {
-			return err
-		}
-		result.Message = new("Access to this agent was revoked.")
+		// Commit revocation before cleanup, even when the cluster is offline.
+		s.job.CancelRequested = true
+		result.Message = new("Access was revoked. Waiting for outstanding work to stop.")
 		return nil
 	}
-	if err := s.advanceEvaluationRuns(ctx, job, result); err != nil {
+	judging := judgingExecutions(result)
+	if err := s.advanceEvaluationRuns(ctx, result); err != nil {
 		return err
 	}
 	// Judgments can finish before the cohort, but scores wait for all run metrics.
@@ -549,19 +504,23 @@ func (s *Service) stepEvaluation(ctx context.Context, job workflowdb.WorkflowRun
 	if !pending {
 		// Judge sessions outlive the step that saw their verdict. Deleting
 		// one before that verdict was saved would bill a retry for it again.
-		if err := s.removeJudges(ctx, job, judgedExecutions(result)); err != nil {
+		if err := s.removeJudges(ctx, judgedExecutions(result)); err != nil {
 			return err
 		}
 		result.State = gatewayapi.WorkflowEvaluationStateCompleted
 		return nil
 	}
-	judging := judgingExecutions(result)
-	if err := s.judgeEvaluation(ctx, job, result); err != nil {
+	// Save evidence before opening any judge sessions so a lost claim
+	// never sends the judge a different transcript or hides it from cleanup.
+	if judgingExecutions(result) > judging {
+		return nil
+	}
+	if err := s.judgeEvaluation(ctx, result); err != nil {
 		return err
 	}
 	// A finished judgment frees its slot for the next run right away.
 	if judgingExecutions(result) < judging {
-		if err := s.advanceEvaluationRuns(ctx, job, result); err != nil {
+		if err := s.advanceEvaluationRuns(ctx, result); err != nil {
 			return err
 		}
 	}
@@ -581,7 +540,7 @@ func judgingExecutions(result *gatewayapi.WorkflowEvaluation) int {
 
 // advanceEvaluationRuns holds each slot through transcript collection and judging.
 // At concurrency one, later runs cannot change resources before judgment.
-func (s *Service) advanceEvaluationRuns(ctx context.Context, job workflowdb.WorkflowRunEvaluation, result *gatewayapi.WorkflowEvaluation) error {
+func (s *evaluationWork) advanceEvaluationRuns(ctx context.Context, result *gatewayapi.WorkflowEvaluation) error {
 	active := 0
 	for _, execution := range result.Executions {
 		switch execution.State {
@@ -601,172 +560,109 @@ func (s *Service) advanceEvaluationRuns(ctx context.Context, job workflowdb.Work
 		default:
 			continue
 		}
-		var run agentzv1alpha1.WorkflowRun
-		runKey := client.ObjectKey{Namespace: job.TenantNamespace, Name: execution.RunName}
-		err := s.kube.client.Get(ctx, runKey, &run)
-		if apierrors.IsNotFound(err) && execution.State == gatewayapi.EvaluationExecutionStateQueued {
-			definition, err := json.Marshal(result.Workflow)
-			if err != nil {
-				return err
-			}
-			inputs, err := json.Marshal(result.Request.Inputs)
-			if err != nil {
-				return err
-			}
-			model := &agentzv1alpha1.WorkflowRunModel{
-				ProviderID: execution.Model.ProviderId,
-				ModelID:    execution.Model.ModelId,
-			}
-			if execution.Model.Variant != nil {
-				model.Variant = *execution.Model.Variant
-			}
-			var agent agentzv1alpha1.Agent
-			agentKey := client.ObjectKey{Namespace: job.TenantNamespace, Name: job.AgentName}
-			if err := s.kube.client.Get(ctx, agentKey, &agent); err != nil {
-				return err
-			}
-			run = agentzv1alpha1.WorkflowRun{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      execution.RunName,
-					Namespace: job.TenantNamespace,
-					Labels: map[string]string{
-						agentzv1alpha1.WorkflowRunLabelEvaluation: result.Id.String(),
-					},
-					OwnerReferences: []metav1.OwnerReference{
-						*metav1.NewControllerRef(&agent, agentzv1alpha1.SchemeGroupVersion.WithKind("Agent")),
-					},
-				},
-				Spec: agentzv1alpha1.WorkflowRunSpec{
-					AgentName:      job.AgentName,
-					WorkflowName:   job.WorkflowName,
-					Model:          model,
-					Definition:     apiextensionsv1.JSON{Raw: definition},
-					Inputs:         apiextensionsv1.JSON{Raw: inputs},
-					TimeoutSeconds: result.Request.TimeoutSeconds,
-				},
-			}
-			err = s.kube.client.Create(ctx, &run)
-			if err != nil && !apierrors.IsAlreadyExists(err) {
-				return err
-			}
-			execution.State = gatewayapi.EvaluationExecutionStateRunning
-			continue
-		}
-		if apierrors.IsNotFound(err) {
-			execution.State = gatewayapi.EvaluationExecutionStateError
-			active--
-			execution.Message = new("Workflow run is no longer available.")
-			continue
-		}
+		model, err := json.Marshal(execution.Model)
 		if err != nil {
 			return err
 		}
-		owned := run.Labels[agentzv1alpha1.WorkflowRunLabelEvaluation] == result.Id.String()
-		matches := run.Spec.AgentName == job.AgentName && run.Spec.WorkflowName == job.WorkflowName
-		if !owned || !matches {
-			execution.State = gatewayapi.EvaluationExecutionStateError
-			active--
-			execution.Message = new("Workflow run does not belong to this evaluation.")
-			continue
+		name := execution.RunName
+		req := &pb.EvaluationCandidate{
+			Agent:          s.agent,
+			EvaluationId:   result.Id.String(),
+			WorkflowName:   s.job.WorkflowName,
+			Name:           name,
+			Uid:            s.uids[name],
+			ModelJson:      model,
+			TimeoutSeconds: result.Request.TimeoutSeconds,
 		}
-		execution.State = gatewayapi.EvaluationExecutionStateRunning
-		execution.RunStatus = new(workflow.RunStatus(run.Status.Phase))
-		if !run.Status.Phase.Terminal() {
-			continue
-		}
-		detail := workflow.RunDetail(&run)
-		execution.Run = &detail
-		execution.RunReason = new(detail.Message)
-		if run.Status.SessionID == "" {
-			execution.State = gatewayapi.EvaluationExecutionStateError
-			active--
-			execution.Message = new("The run ended before a transcript was recorded.")
-			continue
-		}
-		execution.SessionId = &run.Status.SessionID
-		runSteps, err := s.finishedSteps(ctx, &run)
-		if err == nil {
-			err = s.collectEvaluationTranscript(ctx, job.TenantNamespace, job.AgentName, execution)
-		}
-		if err != nil {
-			if run.Status.CompletedAt != nil && time.Since(run.Status.CompletedAt.Time) < 2*time.Minute {
-				continue
+		queued := execution.State == gatewayapi.EvaluationExecutionStateQueued
+		if queued && !slices.Contains(s.job.Issued, name) {
+			if req.InputsJson, err = json.Marshal(result.Request.Inputs); err != nil {
+				return err
 			}
-			slog.WarnContext(ctx, "collect evaluation execution", "run", run.Name, "error", err)
-			execution.State = gatewayapi.EvaluationExecutionStateError
-			active--
-			execution.Message = new("The complete execution record is unavailable.")
-			continue
+			req.Revision = result.Workflow.Publication.ActiveRevision.String()
+			if err := s.reserve(ctx, name); err != nil {
+				return err
+			}
 		}
-		countStepTokens(execution, runSteps)
-		execution.State = gatewayapi.EvaluationExecutionStateJudging
+		next, uid, err := s.candidate(ctx, req)
+		if err != nil {
+			if req.Revision != "" && link.Undelivered(err) {
+				return s.unissued(ctx, name, err)
+			}
+			return err
+		}
+		replaced := req.Uid != "" && req.Uid != uid
+		untracked := uid == "" && next.State != gatewayapi.EvaluationExecutionStateError
+		if next.RunName != name || replaced || untracked {
+			return errors.New("evaluation candidate identity changed")
+		}
+		s.uids[name] = uid
+		*execution = *next
+		if execution.State == gatewayapi.EvaluationExecutionStateError {
+			active--
+		}
 	}
+	s.recordCandidates(ctx, result.Executions)
 	return nil
 }
 
-// deleteEvaluation runs after the execution worker releases its lease. Keep the
-// cleanup record until every owned resource is gone so retries survive crashes.
-func (s *Service) deleteEvaluation(ctx context.Context, job workflowdb.WorkflowRunEvaluation) error {
-	var runs agentzv1alpha1.WorkflowRunList
-	err := s.kube.client.List(ctx, &runs, client.InNamespace(job.TenantNamespace), client.MatchingLabels{
-		agentzv1alpha1.WorkflowRunLabelEvaluation: job.ID.String(),
+// recordCandidates adds running placed candidates to the runs the control
+// plane knows, as startPlacedRun does, so they can be read and stopped offline.
+func (s *evaluationWork) recordCandidates(ctx context.Context, executions []gatewayapi.EvaluationExecution) {
+	running := map[string]string{}
+	for _, execution := range executions {
+		uid := s.uids[execution.RunName]
+		if uid != "" && execution.State == gatewayapi.EvaluationExecutionStateRunning {
+			running[uid] = execution.RunName
+		}
+	}
+	if s.access.installationID == "" || len(running) == 0 {
+		return
+	}
+	installation, err := uuid.Parse(s.access.installationID)
+	if err != nil {
+		slog.WarnContext(ctx, "record evaluation candidates", "evaluation", s.job.ID, "err", err)
+		return
+	}
+	recorded, err := s.db.queries.GatewayRecordedWorkflowRuns(ctx, gatewaydb.GatewayRecordedWorkflowRunsParams{
+		InstallationID: installation,
+		RunUids:        slices.Collect(maps.Keys(running)),
 	})
 	if err != nil {
-		return err
+		slog.WarnContext(ctx, "record evaluation candidates", "evaluation", s.job.ID, "err", err)
+		return
 	}
-	for i := range runs.Items {
-		run := &runs.Items[i]
-		if run.Spec.AgentName != job.AgentName || run.Spec.WorkflowName != job.WorkflowName {
-			return fmt.Errorf("evaluation run %q has a different owner", run.Name)
+	for _, uid := range recorded {
+		delete(running, uid)
+	}
+	for uid, name := range running {
+		readAt := time.Now()
+		item, err := s.livePlacedRun(ctx, s.access, s.job.AgentName, s.job.WorkflowName, name)
+		if err == nil && item.Uid != uid {
+			err = errors.New("the name belongs to another run")
 		}
-		if err := s.kube.client.Delete(ctx, run); err != nil && !apierrors.IsNotFound(err) {
-			return err
+		if err == nil {
+			err = s.observeRuns(ctx, s.access, readAt, item)
+		}
+		if err != nil {
+			slog.WarnContext(ctx, "record evaluation candidate", "evaluation", s.job.ID, "run", name, "err", err)
 		}
 	}
-	// Finalizers abort run sessions before removing them. Wait for them before
-	// sweeping judge sessions, including any left by a crashed worker.
-	if len(runs.Items) > 0 {
-		return nil
-	}
-	upstream, err := s.agentClient(ctx, job.TenantNamespace, job.AgentName, s.agents.http)
+}
+
+func (s *Service) deleteEvaluation(ctx context.Context, claim workflowdb.RunEvaluationClaimRow) error {
+	job := claim.WorkflowRunEvaluation
+	work, err := s.evaluationWork(ctx, claim)
 	if err != nil {
 		return err
 	}
-	params := gatewayapi.SessionListParams{
-		Limit:  new("100"),
-		Search: new("Judge workflow execution"),
+	var result gatewayapi.WorkflowEvaluation
+	if err := json.Unmarshal(job.Result, &result); err != nil {
+		return err
 	}
-	for {
-		page, err := upstream.SessionListWithResponse(ctx, job.AgentName, &params)
-		if err != nil {
-			return err
-		}
-		if page.JSON200 == nil {
-			return fmt.Errorf("list evaluation sessions: HTTP %d", page.StatusCode())
-		}
-		for _, item := range page.JSON200.Data {
-			session, err := upstream.SessionGetWithResponse(ctx, job.AgentName, item.Id)
-			if err != nil {
-				return err
-			}
-			if session.StatusCode() == http.StatusNotFound {
-				continue
-			}
-			if session.JSON200 == nil {
-				return fmt.Errorf("read evaluation session: HTTP %d", session.StatusCode())
-			}
-			metadata := session.JSON200.Data.Metadata
-			if metadata == nil || (*metadata)["agentz.evaluation_id"] != job.ID.String() {
-				continue
-			}
-			if err := removeSession(ctx, upstream, job.AgentName, item.Id); err != nil {
-				return err
-			}
-		}
-		params.Cursor = page.JSON200.Cursor.Next
-		if params.Cursor == nil {
-			break
-		}
+	complete, err := work.cleanup(ctx, &result, true)
+	if err != nil || !complete {
+		return err
 	}
 	_, err = workflowdb.New(s.db.pool).RunEvaluationDelete(ctx, workflowdb.RunEvaluationDeleteParams{
 		ID:         job.ID,
@@ -775,197 +671,44 @@ func (s *Service) deleteEvaluation(ctx context.Context, job workflowdb.WorkflowR
 	return err
 }
 
-func (s *Service) cancelEvaluation(ctx context.Context, job workflowdb.WorkflowRunEvaluation, result *gatewayapi.WorkflowEvaluation) error {
-	pending := false
+func (s *evaluationWork) cleanup(ctx context.Context, result *gatewayapi.WorkflowEvaluation, deleting bool) (bool, error) {
+	runs := map[string]string{}
+	for _, execution := range result.Executions {
+		active := execution.State == gatewayapi.EvaluationExecutionStateRunning || execution.State == gatewayapi.EvaluationExecutionStateQueued
+		if deleting || active {
+			runs[execution.RunName] = s.uids[execution.RunName]
+		}
+	}
+	removed, err := s.remove(ctx, &pb.EvaluationCleanup{
+		Agent:        s.agent,
+		EvaluationId: result.Id.String(),
+		WorkflowName: s.job.WorkflowName,
+		Runs:         runs,
+	})
+	if err != nil {
+		return false, err
+	}
+	if err := s.removeJudges(ctx, judgedExecutions(result)); err != nil {
+		return false, err
+	}
+	return removed.Complete, nil
+}
+
+func (s *evaluationWork) cancelEvaluation(ctx context.Context, result *gatewayapi.WorkflowEvaluation) error {
+	complete, err := s.cleanup(ctx, result, false)
+	if err != nil || !complete {
+		return err
+	}
 	for i := range result.Executions {
 		execution := &result.Executions[i]
 		switch execution.State {
-		case gatewayapi.EvaluationExecutionStateCompleted,
-			gatewayapi.EvaluationExecutionStateError,
-			gatewayapi.EvaluationExecutionStateCancelled:
-			continue
-		case gatewayapi.EvaluationExecutionStateJudging:
+		case gatewayapi.EvaluationExecutionStateRunning, gatewayapi.EvaluationExecutionStateQueued, gatewayapi.EvaluationExecutionStateJudging:
 			execution.State = gatewayapi.EvaluationExecutionStateCancelled
-			continue
 		}
-		var run agentzv1alpha1.WorkflowRun
-		runKey := client.ObjectKey{Namespace: job.TenantNamespace, Name: execution.RunName}
-		err := s.kube.client.Get(ctx, runKey, &run)
-		if apierrors.IsNotFound(err) {
-			execution.State = gatewayapi.EvaluationExecutionStateCancelled
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		owned := run.Labels[agentzv1alpha1.WorkflowRunLabelEvaluation] == result.Id.String()
-		matches := run.Spec.AgentName == job.AgentName && run.Spec.WorkflowName == job.WorkflowName
-		if !owned || !matches {
-			execution.State = gatewayapi.EvaluationExecutionStateError
-			execution.Message = new("Run identity changed. Cancellation skipped.")
-			continue
-		}
-		if err = s.kube.client.Delete(ctx, &run); err != nil && !apierrors.IsNotFound(err) {
-			return err
-		}
-		pending = true
 	}
-	if err := s.removeJudges(ctx, job, judgedExecutions(result)); err != nil {
-		return err
-	}
-	if !pending {
-		result.State = gatewayapi.WorkflowEvaluationStateCancelled
-	}
+	result.State = gatewayapi.WorkflowEvaluationStateCancelled
+	result.Message = new("Access to this agent was revoked.")
 	return nil
-}
-
-// finishedSteps returns a run's steps once every one has finished. A canceled
-// step can report its tokens after the run ends.
-func (s *Service) finishedSteps(ctx context.Context, run *agentzv1alpha1.WorkflowRun) ([]gatewayapi.RunStep, error) {
-	child, err := steps.ForWorkflow(ctx, s.kube.client, run)
-	if err != nil || child == nil {
-		return nil, err
-	}
-	batches, err := steps.Batches(ctx, s.kube.client, child)
-	if err != nil {
-		return nil, err
-	}
-	status, err := steps.Status(batches, nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	for _, step := range status.Steps {
-		if !steps.Finished(step.Status) {
-			return nil, fmt.Errorf("step %s has not finished", step.Id)
-		}
-	}
-	return status.Steps, nil
-}
-
-func (s *Service) collectEvaluationTranscript(ctx context.Context, namespace, agent string, execution *gatewayapi.EvaluationExecution) error {
-	httpClient := *s.agents.http
-	httpClient.Timeout = 30 * time.Second
-	upstream, err := s.agentClient(ctx, namespace, agent, &httpClient)
-	if err != nil {
-		return err
-	}
-	active, err := upstream.SessionActiveWithResponse(ctx, agent)
-	if err != nil {
-		return err
-	}
-	if active.JSON200 == nil {
-		return fmt.Errorf("read session status: HTTP %d", active.StatusCode())
-	}
-	if _, running := active.JSON200.Data[*execution.SessionId]; running {
-		return fmt.Errorf("session %s is still active", *execution.SessionId)
-	}
-	run, err := inputworkflow.ReadExecution(ctx, upstream, agent, *execution.SessionId)
-	if err != nil {
-		return err
-	}
-	if len(run.Missing) > 0 {
-		return fmt.Errorf("subagent sessions %v are gone", run.Missing)
-	}
-	transcript := []gatewayapi.EvaluationTranscriptSession{}
-	// Workflow bookkeeping is not work the model chose to do.
-	bookkeeping := []string{"get_workflow", "set_workflowrun_status", "report_progress"}
-	var calls int
-	for _, item := range run.Sessions {
-		if _, running := active.JSON200.Data[item.ID]; running {
-			return fmt.Errorf("session %s is still active", item.ID)
-		}
-		session, err := upstream.SessionGetWithResponse(ctx, agent, item.ID)
-		if err != nil {
-			return err
-		}
-		if session.JSON200 == nil {
-			return fmt.Errorf("read session: HTTP %d", session.StatusCode())
-		}
-		if len(item.Messages) == 0 {
-			return fmt.Errorf("session %s has no transcript", item.ID)
-		}
-		transcript = append(transcript, gatewayapi.EvaluationTranscriptSession{
-			SessionId: item.ID,
-			Session:   session.JSON200.Data,
-			Messages:  item.Messages,
-		})
-		answered := false
-		for _, message := range item.Messages {
-			kind, err := message.Discriminator()
-			if err != nil {
-				return err
-			}
-			if kind != "assistant" {
-				continue
-			}
-			info, err := message.AsOpencodeSessionMessageAssistant()
-			if err != nil {
-				return err
-			}
-			if info.Time.Completed == nil {
-				return errors.New("assistant response is incomplete")
-			}
-			answered = true
-			if info.Time.Created < run.Started {
-				continue
-			}
-			for _, content := range info.Content {
-				kind, err := content.Discriminator()
-				if err != nil {
-					return err
-				}
-				if kind != "tool" {
-					continue
-				}
-				tool, err := content.AsOpencodeSessionMessageAssistantTool()
-				if err != nil {
-					return err
-				}
-				state, err := tool.State.Discriminator()
-				if err != nil {
-					return err
-				}
-				if state != "completed" && state != "error" {
-					return fmt.Errorf("tool %s is incomplete", tool.Id)
-				}
-				if !slices.Contains(bookkeeping, tool.Name) {
-					calls++
-				}
-			}
-		}
-		if !answered {
-			return fmt.Errorf("session %s has no completed response", item.ID)
-		}
-	}
-	if run.Started == 0 || run.Completed < run.Started {
-		return errors.New("execution timestamps are unavailable")
-	}
-	// Zero tokens cannot establish completeness, so leave that metric unavailable.
-	execution.Transcript = &transcript
-	execution.ToolCalls = &calls
-	execution.DurationSeconds = new((run.Completed - run.Started) / 1000)
-	if run.Tokens > 0 {
-		execution.Tokens = &run.Tokens
-	}
-	return nil
-}
-
-// countStepTokens charges an execution for its steps, which report the tokens
-// they used outside the run's sessions.
-func countStepTokens(execution *gatewayapi.EvaluationExecution, runSteps []gatewayapi.RunStep) {
-	var used float64
-	for _, step := range runSteps {
-		if step.Tokens != nil {
-			used += float64(*step.Tokens)
-		}
-	}
-	if used == 0 {
-		return
-	}
-	execution.StepTokens = &used
-	if execution.Tokens != nil {
-		execution.Tokens = new(*execution.Tokens + used)
-	}
 }
 
 type evaluationJudgeInput struct {
@@ -990,7 +733,8 @@ type judgeFailure struct{ error }
 // waiting for them. Each judge's session and prompts are named after the
 // judgment they ask for, so a retry after a crash or a lost response finds
 // them instead of billing another judgment.
-func (s *Service) judgeEvaluation(ctx context.Context, job workflowdb.WorkflowRunEvaluation, result *gatewayapi.WorkflowEvaluation) error {
+func (s *evaluationWork) judgeEvaluation(ctx context.Context, result *gatewayapi.WorkflowEvaluation) error {
+	job := s.job
 	var judging []int
 	for i, execution := range result.Executions {
 		if len(judging) == result.Request.Concurrency {
@@ -1003,7 +747,7 @@ func (s *Service) judgeEvaluation(ctx context.Context, job workflowdb.WorkflowRu
 	if len(judging) == 0 {
 		return nil
 	}
-	upstream, err := s.judgeClient(ctx, job)
+	upstream, err := s.judge(ctx)
 	if err != nil {
 		return err
 	}
@@ -1015,13 +759,13 @@ func (s *Service) judgeEvaluation(ctx context.Context, job workflowdb.WorkflowRu
 		return fmt.Errorf("read session status: HTTP %d", active.StatusCode())
 	}
 	for _, i := range judging {
-		err := s.advanceJudge(ctx, upstream, job, result, i, active.JSON200.Data)
+		err := s.advanceJudge(ctx, upstream, result, i, active.JSON200.Data)
 		var failure judgeFailure
 		if errors.As(err, &failure) {
 			execution := &result.Executions[i]
 			slog.WarnContext(ctx, "judge workflow execution", "run", execution.RunName, "error", err)
 			execution.State = gatewayapi.EvaluationExecutionStateError
-			execution.Message = new("Judging failed. Retry with a judge that supports the full transcript.")
+			execution.Message = new("No valid judgment was confirmed. Judging this transcript again may incur another charge.")
 			continue
 		}
 		if err != nil {
@@ -1031,10 +775,8 @@ func (s *Service) judgeEvaluation(ctx context.Context, job workflowdb.WorkflowRu
 	return nil
 }
 
-func (s *Service) judgeClient(ctx context.Context, job workflowdb.WorkflowRunEvaluation) (*gatewayapi.ClientWithResponses, error) {
-	httpClient := *s.agents.http
-	httpClient.Timeout = 30 * time.Second
-	return s.agentClient(ctx, job.TenantNamespace, job.AgentName, &httpClient)
+func judgePrompt(job workflowdb.WorkflowRunEvaluation, index int) string {
+	return inputworkflow.MessageID(job.CreatedAt, strings.TrimPrefix(judgeSession(job, index), "ses_"))
 }
 
 // judgeSession names the session judging one execution after the evaluation's
@@ -1046,17 +788,21 @@ func judgeSession(job workflowdb.WorkflowRunEvaluation, index int) string {
 }
 
 // advanceJudge starts, polls or finishes one execution's judgment.
-func (s *Service) advanceJudge(ctx context.Context, upstream *gatewayapi.ClientWithResponses, job workflowdb.WorkflowRunEvaluation, result *gatewayapi.WorkflowEvaluation, index int, active map[string]gatewayapi.OpencodeSessionActive) error {
+func (s *evaluationWork) advanceJudge(ctx context.Context, upstream gatewayapi.ClientWithResponsesInterface, result *gatewayapi.WorkflowEvaluation, index int, active map[string]gatewayapi.OpencodeSessionActive) error {
+	job := s.job
 	agent := job.AgentName
 	session := judgeSession(job, index)
 	execution := &result.Executions[index]
-	prompt := inputworkflow.MessageID(job.CreatedAt, strings.TrimPrefix(session, "ses_"))
+	prompt := judgePrompt(job, index)
 	info, err := upstream.SessionGetWithResponse(ctx, agent, session)
 	if err != nil {
 		return err
 	}
 	if info.StatusCode() == http.StatusNotFound {
-		return s.startJudge(ctx, upstream, job, result, index, prompt)
+		if slices.Contains(job.Issued, prompt) {
+			return judgeFailure{errors.New("the issued judge session disappeared")}
+		}
+		return s.startJudge(ctx, upstream, result, index, prompt)
 	}
 	if info.JSON200 == nil {
 		return judgeResponse("read judge session", info.StatusCode())
@@ -1079,13 +825,20 @@ func (s *Service) advanceJudge(ctx context.Context, upstream *gatewayapi.ClientW
 		if expired {
 			return judgeFailure{errors.New("judge returned no response")}
 		}
-		// A lost response hides whether the prompt arrived. Its id makes
-		// sending it again safe.
-		return s.promptJudge(ctx, upstream, job, result, index, prompt, "workflow-evaluation.tmpl")
+		if slices.Contains(job.Issued, prompt) {
+			return nil
+		}
+		return s.promptJudge(ctx, upstream, result, index, prompt, "workflow-evaluation.tmpl")
 	}
 	answer, err := reply.AsOpencodeSessionMessageAssistant()
 	if err != nil {
 		return err
+	}
+	if answer.Time.Completed == nil {
+		if expired {
+			return judgeFailure{errors.New("judge response incomplete")}
+		}
+		return nil
 	}
 	judgment, invalid := parseJudgment(s.openAPI.Components.Schemas["EvaluationJudgment"].Value, answer)
 	if answer.Error == nil && invalid != nil {
@@ -1107,12 +860,11 @@ func (s *Service) advanceJudge(ctx context.Context, upstream *gatewayapi.ClientW
 			// Ask once more in the same session so a judge that answered in
 			// prose, or lost the format to compaction, can finish from its
 			// context. The resume sorts after the reply it follows.
-			answered := answer.Time.Created
-			if answer.Time.Completed != nil {
-				answered = *answer.Time.Completed
+			resume := inputworkflow.MessageID(time.UnixMilli(int64(*answer.Time.Completed)+1), strings.TrimPrefix(session, "ses_"))
+			if slices.Contains(job.Issued, resume) {
+				return nil
 			}
-			resume := inputworkflow.MessageID(time.UnixMilli(int64(answered)+1), strings.TrimPrefix(session, "ses_"))
-			return s.promptJudge(ctx, upstream, job, result, index, resume, "workflow-evaluation-resume")
+			return s.promptJudge(ctx, upstream, result, index, resume, "workflow-evaluation-resume")
 		}
 		if question.Id > answer.Id {
 			if expired {
@@ -1143,7 +895,8 @@ func (s *Service) advanceJudge(ctx context.Context, upstream *gatewayapi.ClientW
 	return nil
 }
 
-func (s *Service) startJudge(ctx context.Context, upstream *gatewayapi.ClientWithResponses, job workflowdb.WorkflowRunEvaluation, result *gatewayapi.WorkflowEvaluation, index int, prompt string) error {
+func (s *evaluationWork) startJudge(ctx context.Context, upstream gatewayapi.ClientWithResponsesInterface, result *gatewayapi.WorkflowEvaluation, index int, prompt string) error {
+	job := s.job
 	judge := result.Request.Judge
 	session, err := upstream.SessionCreateWithResponse(ctx, job.AgentName, gatewayapi.SessionCreateJSONRequestBody{
 		Agent:    new(inputworkflow.JudgeAgent),
@@ -1165,10 +918,10 @@ func (s *Service) startJudge(ctx context.Context, upstream *gatewayapi.ClientWit
 	if session.JSON200 == nil {
 		return judgeResponse("create judge session", session.StatusCode())
 	}
-	return s.promptJudge(ctx, upstream, job, result, index, prompt, "workflow-evaluation.tmpl")
+	return s.promptJudge(ctx, upstream, result, index, prompt, "workflow-evaluation.tmpl")
 }
 
-func (s *Service) promptJudge(ctx context.Context, upstream *gatewayapi.ClientWithResponses, job workflowdb.WorkflowRunEvaluation, result *gatewayapi.WorkflowEvaluation, index int, id, template string) error {
+func (s *evaluationWork) promptJudge(ctx context.Context, upstream gatewayapi.ClientWithResponsesInterface, result *gatewayapi.WorkflowEvaluation, index int, id, template string) error {
 	schema := s.openAPI.Components.Schemas["EvaluationJudgment"].Value
 	// The judge receives a standalone schema. Inline its evidence reference
 	// without modifying the OpenAPI document shared with request validation.
@@ -1199,8 +952,15 @@ func (s *Service) promptJudge(ctx context.Context, upstream *gatewayapi.ClientWi
 		return err
 	}
 	body := gatewayapi.SessionPromptJSONRequestBody{Id: &id, Text: prompt.String()}
-	response, err := upstream.SessionPromptWithResponse(ctx, job.AgentName, judgeSession(job, index), body)
+	if err := s.reserve(ctx, id); err != nil {
+		return err
+	}
+	response, err := upstream.SessionPromptWithResponse(ctx, s.job.AgentName, judgeSession(s.job, index), body)
 	if err != nil {
+		apiErr, ok := errors.AsType[*apiutil.APIError](err)
+		if ok && apiErr.Cause != nil && link.Undelivered(apiErr.Cause) {
+			return s.unissued(ctx, id, err)
+		}
 		return err
 	}
 	if response.JSON200 == nil {
@@ -1209,8 +969,12 @@ func (s *Service) promptJudge(ctx context.Context, upstream *gatewayapi.ClientWi
 	return nil
 }
 
-func lastJudgeMessage(ctx context.Context, upstream *gatewayapi.ClientWithResponses, agent, session, kind string) (*gatewayapi.OpencodeSessionMessageInfo, error) {
-	params := &gatewayapi.SessionMessageListParams{Limit: new("1"), Order: new("desc"), Type: &kind}
+func lastJudgeMessage(ctx context.Context, upstream gatewayapi.ClientWithResponsesInterface, agent, session, kind string) (*gatewayapi.OpencodeSessionMessageInfo, error) {
+	params := &gatewayapi.SessionMessageListParams{
+		Limit: new("1"),
+		Order: new("desc"),
+		Type:  &kind,
+	}
 	messages, err := upstream.SessionMessageListWithResponse(ctx, agent, session, params)
 	if err != nil {
 		return nil, err
@@ -1278,11 +1042,12 @@ func judgedExecutions(result *gatewayapi.WorkflowEvaluation) []int {
 }
 
 // removeJudges stops and deletes the judge sessions of executions.
-func (s *Service) removeJudges(ctx context.Context, job workflowdb.WorkflowRunEvaluation, executions []int) error {
+func (s *evaluationWork) removeJudges(ctx context.Context, executions []int) error {
+	job := s.job
 	if len(executions) == 0 {
 		return nil
 	}
-	upstream, err := s.judgeClient(ctx, job)
+	upstream, err := s.judge(ctx)
 	if err != nil {
 		return err
 	}
@@ -1295,7 +1060,7 @@ func (s *Service) removeJudges(ctx context.Context, job workflowdb.WorkflowRunEv
 }
 
 // interruptSession stops a session's agent. A missing session has nothing to stop.
-func interruptSession(ctx context.Context, upstream *gatewayapi.ClientWithResponses, agent, session string) error {
+func interruptSession(ctx context.Context, upstream gatewayapi.ClientWithResponsesInterface, agent, session string) error {
 	stopped, err := upstream.SessionInterruptWithResponse(ctx, agent, session, nil)
 	if err != nil {
 		return err
@@ -1307,7 +1072,7 @@ func interruptSession(ctx context.Context, upstream *gatewayapi.ClientWithRespon
 }
 
 // removeSession stops and deletes a session, if it still exists.
-func removeSession(ctx context.Context, upstream *gatewayapi.ClientWithResponses, agent, session string) error {
+func removeSession(ctx context.Context, upstream gatewayapi.ClientWithResponsesInterface, agent, session string) error {
 	if err := interruptSession(ctx, upstream, agent, session); err != nil {
 		return err
 	}

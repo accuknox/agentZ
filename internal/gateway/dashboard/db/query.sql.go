@@ -149,6 +149,45 @@ func (q *Queries) DashboardAggregateCategories(ctx context.Context, arg Dashboar
 	return items, nil
 }
 
+const dashboardBeginEdit = `-- name: DashboardBeginEdit :one
+UPDATE dashboards SET name = gen_random_uuid()::text
+WHERE tenant_namespace = $1 AND workspace_id = $2
+  AND agent_name = $3 AND name = $4 AND id = $5
+RETURNING id, tenant_namespace, organization_id, workspace_id, agent_name, name, title, created_at
+`
+
+type DashboardBeginEditParams struct {
+	TenantNamespace string    `json:"tenant_namespace"`
+	WorkspaceID     string    `json:"workspace_id"`
+	AgentName       string    `json:"agent_name"`
+	Name            string    `json:"name"`
+	Revision        uuid.UUID `json:"revision"`
+}
+
+// Vacate the name inside this transaction. The retiring row's delete trigger
+// accounts for just the widgets that do not move to the new definition.
+func (q *Queries) DashboardBeginEdit(ctx context.Context, arg DashboardBeginEditParams) (Dashboard, error) {
+	row := q.db.QueryRow(ctx, dashboardBeginEdit,
+		arg.TenantNamespace,
+		arg.WorkspaceID,
+		arg.AgentName,
+		arg.Name,
+		arg.Revision,
+	)
+	var i Dashboard
+	err := row.Scan(
+		&i.ID,
+		&i.TenantNamespace,
+		&i.OrganizationID,
+		&i.WorkspaceID,
+		&i.AgentName,
+		&i.Name,
+		&i.Title,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const dashboardBucketTimeSeries = `-- name: DashboardBucketTimeSeries :many
 WITH series AS (
   SELECT
@@ -426,24 +465,25 @@ func (q *Queries) DashboardCountInvalidRecords(ctx context.Context, arg Dashboar
 
 const dashboardCreate = `-- name: DashboardCreate :one
 INSERT INTO dashboards (
-  tenant_namespace, organization_id, workspace_id, agent_name, name, title
+  tenant_namespace, organization_id, workspace_id, agent_name, name, title, created_at
 )
-SELECT $1, o.organization_id, o.workspace_id, o.agent_name, $2, $3
+SELECT $1, o.organization_id, o.workspace_id, o.agent_name, $2, $3, coalesce($4::timestamptz, now())
 FROM agent_owners o
-WHERE o.organization_id = $4
-  AND o.workspace_id = $5
-  AND o.agent_name = $6
+WHERE o.organization_id = $5
+  AND o.workspace_id = $6
+  AND o.agent_name = $7
 FOR KEY SHARE
 RETURNING id, tenant_namespace, organization_id, workspace_id, agent_name, name, title, created_at
 `
 
 type DashboardCreateParams struct {
-	TenantNamespace string `json:"tenant_namespace"`
-	Name            string `json:"name"`
-	Title           string `json:"title"`
-	OrganizationID  string `json:"organization_id"`
-	WorkspaceID     string `json:"workspace_id"`
-	AgentName       string `json:"agent_name"`
+	TenantNamespace   string             `json:"tenant_namespace"`
+	Name              string             `json:"name"`
+	Title             string             `json:"title"`
+	OriginalCreatedAt pgtype.Timestamptz `json:"original_created_at"`
+	OrganizationID    string             `json:"organization_id"`
+	WorkspaceID       string             `json:"workspace_id"`
+	AgentName         string             `json:"agent_name"`
 }
 
 func (q *Queries) DashboardCreate(ctx context.Context, arg DashboardCreateParams) (Dashboard, error) {
@@ -451,6 +491,7 @@ func (q *Queries) DashboardCreate(ctx context.Context, arg DashboardCreateParams
 		arg.TenantNamespace,
 		arg.Name,
 		arg.Title,
+		arg.OriginalCreatedAt,
 		arg.OrganizationID,
 		arg.WorkspaceID,
 		arg.AgentName,
@@ -485,6 +526,7 @@ FROM jsonb_to_recordset($3::jsonb) AS input(
   width text,
   definition jsonb
 )
+ON CONFLICT (dashboard_id, name) DO NOTHING
 `
 
 type DashboardCreateWidgetsParams struct {
@@ -498,13 +540,38 @@ func (q *Queries) DashboardCreateWidgets(ctx context.Context, arg DashboardCreat
 	return err
 }
 
+const dashboardDefinitionReceipt = `-- name: DashboardDefinitionReceipt :one
+SELECT request_hash, revision FROM dashboard_definition_receipts
+WHERE tenant_namespace = $1 AND agent_name = $2
+  AND idempotency_key = $3
+`
+
+type DashboardDefinitionReceiptParams struct {
+	TenantNamespace string `json:"tenant_namespace"`
+	AgentName       string `json:"agent_name"`
+	IdempotencyKey  string `json:"idempotency_key"`
+}
+
+type DashboardDefinitionReceiptRow struct {
+	RequestHash []byte    `json:"request_hash"`
+	Revision    uuid.UUID `json:"revision"`
+}
+
+func (q *Queries) DashboardDefinitionReceipt(ctx context.Context, arg DashboardDefinitionReceiptParams) (DashboardDefinitionReceiptRow, error) {
+	row := q.db.QueryRow(ctx, dashboardDefinitionReceipt, arg.TenantNamespace, arg.AgentName, arg.IdempotencyKey)
+	var i DashboardDefinitionReceiptRow
+	err := row.Scan(&i.RequestHash, &i.Revision)
+	return i, err
+}
+
 const dashboardDelete = `-- name: DashboardDelete :one
 DELETE FROM dashboards d
 USING agent_owners o, agents a
-WHERE d.tenant_namespace = $1
-  AND d.workspace_id = $2
-  AND d.agent_name = $3
-  AND d.name = $4
+WHERE d.id = $1
+  AND d.tenant_namespace = $2
+  AND d.workspace_id = $3
+  AND d.agent_name = $4
+  AND d.name = $5
   AND (o.workspace_id, o.agent_name, o.organization_id) = (d.workspace_id, d.agent_name, d.organization_id)
   AND (a.tenant_namespace, a.agent_name) = (d.tenant_namespace, d.agent_name)
   AND a.deleting_at IS NULL
@@ -512,14 +579,16 @@ RETURNING d.id
 `
 
 type DashboardDeleteParams struct {
-	TenantNamespace string `json:"tenant_namespace"`
-	WorkspaceID     string `json:"workspace_id"`
-	AgentName       string `json:"agent_name"`
-	Name            string `json:"name"`
+	Revision        uuid.UUID `json:"revision"`
+	TenantNamespace string    `json:"tenant_namespace"`
+	WorkspaceID     string    `json:"workspace_id"`
+	AgentName       string    `json:"agent_name"`
+	Name            string    `json:"name"`
 }
 
 func (q *Queries) DashboardDelete(ctx context.Context, arg DashboardDeleteParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, dashboardDelete,
+		arg.Revision,
 		arg.TenantNamespace,
 		arg.WorkspaceID,
 		arg.AgentName,
@@ -1424,6 +1493,35 @@ func (q *Queries) DashboardReserveTemporalUsage(ctx context.Context, arg Dashboa
 	return i, err
 }
 
+const dashboardRetainWidgets = `-- name: DashboardRetainWidgets :exec
+UPDATE dashboard_widgets w
+SET dashboard_id = $1, position = input.position, title = input.title,
+    width = input.width, definition = input.definition
+FROM jsonb_to_recordset($4::jsonb) AS input(
+  position integer, name text, title text, width text, definition jsonb
+)
+WHERE w.tenant_namespace = $2 AND w.dashboard_id = $3
+  AND w.name = input.name
+  AND (w.definition - 'title' - 'width') = (input.definition - 'title' - 'width')
+`
+
+type DashboardRetainWidgetsParams struct {
+	DashboardID     uuid.UUID `json:"dashboard_id"`
+	TenantNamespace string    `json:"tenant_namespace"`
+	PreviousID      uuid.UUID `json:"previous_id"`
+	Widgets         []byte    `json:"widgets"`
+}
+
+func (q *Queries) DashboardRetainWidgets(ctx context.Context, arg DashboardRetainWidgetsParams) error {
+	_, err := q.db.Exec(ctx, dashboardRetainWidgets,
+		arg.DashboardID,
+		arg.TenantNamespace,
+		arg.PreviousID,
+		arg.Widgets,
+	)
+	return err
+}
+
 const dashboardSampleScatter = `-- name: DashboardSampleScatter :many
 WITH widget AS (
   SELECT revision, mode
@@ -1541,6 +1639,30 @@ func (q *Queries) DashboardSampleScatter(ctx context.Context, arg DashboardSampl
 		return nil, err
 	}
 	return items, nil
+}
+
+const dashboardSaveDefinitionReceipt = `-- name: DashboardSaveDefinitionReceipt :exec
+INSERT INTO dashboard_definition_receipts(tenant_namespace, agent_name, idempotency_key, request_hash, revision)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type DashboardSaveDefinitionReceiptParams struct {
+	TenantNamespace string    `json:"tenant_namespace"`
+	AgentName       string    `json:"agent_name"`
+	IdempotencyKey  string    `json:"idempotency_key"`
+	RequestHash     []byte    `json:"request_hash"`
+	Revision        uuid.UUID `json:"revision"`
+}
+
+func (q *Queries) DashboardSaveDefinitionReceipt(ctx context.Context, arg DashboardSaveDefinitionReceiptParams) error {
+	_, err := q.db.Exec(ctx, dashboardSaveDefinitionReceipt,
+		arg.TenantNamespace,
+		arg.AgentName,
+		arg.IdempotencyKey,
+		arg.RequestHash,
+		arg.Revision,
+	)
+	return err
 }
 
 const dashboardSavePublishReplay = `-- name: DashboardSavePublishReplay :exec

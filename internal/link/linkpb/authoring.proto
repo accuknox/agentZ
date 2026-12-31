@@ -1,0 +1,58 @@
+syntax = "proto3";
+
+package agentz.link.v1;
+option go_package = "github.com/accuknox/agentz/internal/link/linkpb";
+
+enum Operation {
+  OPERATION_UNSPECIFIED = 0;
+  LIST_DASHBOARDS = 1;
+  CREATE_DASHBOARD = 2;
+  GET_DASHBOARD = 3;
+  UPDATE_DASHBOARD = 4;
+  DELETE_DASHBOARD = 5;
+  PUBLISH_DASHBOARD_DATA = 6;
+  QUERY_DASHBOARD = 7;
+  LIST_DASHBOARD_ROWS = 8;
+  CREATE_WORKFLOW = 9;
+  DELETE_WORKFLOWS = 10;
+  CREATE_SCHEDULE = 11;
+  UPDATE_SCHEDULE = 12;
+  DELETE_SCHEDULE = 13;
+}
+
+// Only the named arguments of these OpenAPI operations cross the link.
+// No bearer, HTTP target, header map or user identity travels with them.
+message AuthorCall {
+  uint32 contract = 1;
+  int64 generation = 2;
+  string workspace_id = 3;
+  string workspace_uid = 4;
+  string agent_name = 5;
+  string agent_uid = 6;
+  Operation operation = 7;
+  string idempotency_key = 8;
+  string dashboard_name = 9;
+  string widget_name = 10;
+  string revision = 11;
+  string page_token = 12;
+  string event_time_after = 13;
+  string event_time_before = 14;
+  repeated string sort = 15;
+  string workflow_name = 16;
+  string schedule_name = 17;
+}
+
+// One call per stream. The first frame carries the arguments, followed
+// by bounded chunks of the operation's schema-validated JSON body.
+message AuthorRequest {
+  AuthorCall call = 1;
+  bytes body = 2;
+  bool last = 3;
+}
+
+message AuthorReply {
+  int32 status = 1;
+  bytes body = 2;
+  bool last = 3;
+  uint32 retry_after_seconds = 4;
+}

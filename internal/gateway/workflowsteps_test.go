@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,9 +21,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	nethttpmiddleware "github.com/oapi-codegen/nethttp-middleware"
 	corev1 "k8s.io/api/core/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -61,6 +63,11 @@ const runSession = "ses_run"
 // bucket that is never contacted.
 func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Object) stepsGateway {
 	t.Helper()
+	return stepsGatewayIn(t, testWorkspaceNS, caller, objects...)
+}
+
+func stepsGatewayIn(t *testing.T, namespaceName string, caller requestAuth, objects ...ctrlclient.Object) stepsGateway {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	builders := []func(*runtime.Scheme) error{
 		corev1.AddToScheme,
@@ -76,15 +83,13 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 	run := &agentzv1alpha1.WorkflowRun{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "triage-1",
-			Namespace: testWorkspaceNS,
+			Namespace: namespaceName,
 			UID:       "run-uid",
 		},
 		Spec: agentzv1alpha1.WorkflowRunSpec{
 			AgentName:    "helper",
 			WorkflowName: "triage",
-			Definition: apiextensionsv1.JSON{
-				Raw: []byte(`{"nodes":[{"name":"collect"},{"name":"report"}],"edges":[]}`),
-			},
+			NodeNames:    []string{"collect", "report"},
 		},
 		Status: agentzv1alpha1.WorkflowRunStatus{
 			Phase:     agentzv1alpha1.WorkflowRunPhaseRunning,
@@ -92,39 +97,53 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 		},
 	}
 	template := &wfv1.WorkflowTemplate{
-		ObjectMeta: metav1.ObjectMeta{Name: "helper-steps", Namespace: testWorkspaceNS},
-		Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{
-			{
-				Name: string(agentzv1alpha1.StepKindScript),
-				Metadata: wfv1.Metadata{Labels: map[string]string{
-					agentzv1alpha1.StepKindTaintKey: string(agentzv1alpha1.StepKindScript),
-				}},
-				Script: &wfv1.ScriptTemplate{Container: corev1.Container{
-					Image: "agent:v2",
-					Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
-						corev1.ResourceCPU:    resource.MustParse("250m"),
-						corev1.ResourceMemory: resource.MustParse("256Mi"),
-					}},
-				}},
+		ObjectMeta: metav1.ObjectMeta{Name: "helper-steps", Namespace: namespaceName},
+		Spec: wfv1.WorkflowSpec{
+			Templates: []wfv1.Template{
+				{
+					Name: string(agentzv1alpha1.StepKindScript),
+					Metadata: wfv1.Metadata{
+						Labels: map[string]string{
+							agentzv1alpha1.StepKindTaintKey: string(agentzv1alpha1.StepKindScript),
+						},
+					},
+					Script: &wfv1.ScriptTemplate{
+						Container: corev1.Container{
+							Image: "agent:v2",
+							Resources: corev1.ResourceRequirements{
+								Requests: corev1.ResourceList{
+									corev1.ResourceCPU:    resource.MustParse("250m"),
+									corev1.ResourceMemory: resource.MustParse("256Mi"),
+								},
+							},
+						},
+					},
+				},
+				{
+					Name: string(agentzv1alpha1.StepKindSubagent),
+					Metadata: wfv1.Metadata{
+						Labels: map[string]string{
+							agentzv1alpha1.StepKindTaintKey: string(agentzv1alpha1.StepKindSubagent),
+						},
+					},
+					Inputs: wfv1.Inputs{
+						Parameters: []wfv1.Parameter{{
+							Name:    agentzv1alpha1.StepParamModel,
+							Default: wfv1.AnyStringPtr("pool/default"),
+							Enum:    []wfv1.AnyString{"pool/default"},
+						}},
+					},
+					Script: &wfv1.ScriptTemplate{Container: corev1.Container{Image: "agent:v2"}},
+				},
 			},
-			{
-				Name: string(agentzv1alpha1.StepKindSubagent),
-				Metadata: wfv1.Metadata{Labels: map[string]string{
-					agentzv1alpha1.StepKindTaintKey: string(agentzv1alpha1.StepKindSubagent),
-				}},
-				Inputs: wfv1.Inputs{Parameters: []wfv1.Parameter{{
-					Name:    agentzv1alpha1.StepParamModel,
-					Default: wfv1.AnyStringPtr("pool/default"),
-					Enum:    []wfv1.AnyString{"pool/default"},
-				}}},
-				Script: &wfv1.ScriptTemplate{Container: corev1.Container{Image: "agent:v2"}},
-			},
-		}},
+		},
 	}
-	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name:   testWorkspaceNS,
-		Labels: map[string]string{agentzv1alpha1.TenantOrganizationIDLabel: testOrgNamespace},
-	}}
+	namespace := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   namespaceName,
+			Labels: map[string]string{agentzv1alpha1.TenantOrganizationIDLabel: testOrgNamespace},
+		},
+	}
 	scope := steps.WorkflowOwner(run)
 	scope.UID = "steps-" + run.UID
 	k8s := fake.NewClientBuilder().
@@ -132,6 +151,14 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 		WithObjects(append(objects, run, scope, template, namespace)...).
 		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}, &agentzv1alpha1.StepRun{}).
 		WithIndex(&kueue.Workload{}, workflowrun.WorkloadByBatchIndex, workflowrun.WorkloadBatch).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+				if obj.GetUID() == "" {
+					obj.SetUID(types.UID(uuid.NewString()))
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		}).
 		Build()
 	spec, err := gatewayapi.GetSwagger()
 	if err != nil {
@@ -287,6 +314,63 @@ func TestSubmitStepsIsIdempotent(t *testing.T) {
 	}
 }
 
+// TestSubmitStepsReleasesRegisteredBatches interrupts a submission before its
+// release. A replay registers and releases the same Workflow, and a run that
+// ended meanwhile never starts it.
+func TestSubmitStepsReleasesRegisteredBatches(t *testing.T) {
+	t.Parallel()
+	for _, ended := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ended=%v", ended), func(t *testing.T) {
+			t.Parallel()
+			g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
+			drop := true
+			g.svc.kube.client = interceptor.NewClient(g.k8s, interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c ctrlclient.Client, sub string, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.SubResourcePatchOption) error {
+					if _, run := obj.(*agentzv1alpha1.WorkflowRun); run && drop {
+						return errors.New("gateway lost the API server")
+					}
+					return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+				},
+			})
+			code, body := g.do(t, http.MethodPost, "batches", threeSteps)
+			if code < http.StatusInternalServerError {
+				t.Fatalf("submit without registration = %d %s", code, body)
+			}
+			var batches wfv1.WorkflowList
+			if err := g.k8s.List(t.Context(), &batches); err != nil || len(batches.Items) != 1 {
+				t.Fatalf("batches = %d %v", len(batches.Items), err)
+			}
+			if !steps.Held(&batches.Items[0]) {
+				t.Fatal("an unregistered batch was released")
+			}
+			drop = false
+			if ended {
+				run := g.run(t)
+				run.Status.Phase = agentzv1alpha1.WorkflowRunPhaseCanceled
+				if err := g.k8s.Status().Update(t.Context(), run); err != nil {
+					t.Fatal(err)
+				}
+			}
+			code, body = g.do(t, http.MethodPost, "batches", threeSteps)
+			if err := g.k8s.List(t.Context(), &batches); err != nil || len(batches.Items) != 1 {
+				t.Fatalf("batches after replay = %d %v", len(batches.Items), err)
+			}
+			wf := &batches.Items[0]
+			if ended {
+				labeled := wf.Labels[agentzv1alpha1.ArgoInstanceIDLabel] != ""
+				if code != http.StatusConflict || labeled || !steps.Settled(wf) {
+					t.Fatalf("replay on an ended run = %d %s, labels %v", code, body, wf.Labels)
+				}
+				return
+			}
+			unaccepted := code != http.StatusOK || steps.Held(wf)
+			if unaccepted || !slices.Contains(g.run(t).Status.Batches, wf.UID) {
+				t.Fatalf("replay = %d %s, labels %v, registered %v", code, body, wf.Labels, g.run(t).Status.Batches)
+			}
+		})
+	}
+}
+
 // TestSubmitStepsReusesSubsetWithoutGrowingBatch answers steps that match
 // finished ones with those attempts and leaves their batch untouched.
 func TestSubmitStepsReusesSubsetWithoutGrowingBatch(t *testing.T) {
@@ -304,9 +388,11 @@ func TestSubmitStepsReusesSubsetWithoutGrowingBatch(t *testing.T) {
 	before := annotations()
 	const reuse = `{"batch_key":"reuse","rationale":"check a","steps":[
         {"name":"a","node_name":"collect","kind":"script","script":{"interpreter":"bash","source":"echo a"},"timeout_seconds":30}]}`
-	want := gatewayapi.SubmitStepsResponse{Steps: []gatewayapi.SubmittedStep{
-		{Id: batch + ".a", Name: "a", BatchId: batch, Reused: true},
-	}}
+	want := gatewayapi.SubmitStepsResponse{
+		Steps: []gatewayapi.SubmittedStep{
+			{Id: batch + ".a", Name: "a", BatchId: batch, Reused: true},
+		},
+	}
 	for _, key := range []string{"reuse", "second", "third"} {
 		got := g.post(t, strings.Replace(reuse, "reuse", key, 1))
 		if !reflect.DeepEqual(got, want) {
@@ -887,16 +973,18 @@ func testCancelStepBatch(t *testing.T) {
 			Type:  wfv1.NodeTypePod,
 			Phase: wfv1.NodeRunning,
 		}
-		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-			Name:      batch.Steps[0].BatchId + "-script-" + task,
-			Namespace: testWorkspaceNS,
-			UID:       types.UID("pod-" + task),
-			Labels: map[string]string{
-				agentzv1alpha1.ArgoWorkflowLabel: batch.Steps[0].BatchId,
-				agentzv1alpha1.StepRunUIDLabel:   "steps-run-uid",
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      batch.Steps[0].BatchId + "-script-" + task,
+				Namespace: testWorkspaceNS,
+				UID:       types.UID("pod-" + task),
+				Labels: map[string]string{
+					agentzv1alpha1.ArgoWorkflowLabel: batch.Steps[0].BatchId,
+					agentzv1alpha1.StepRunUIDLabel:   "steps-run-uid",
+				},
+				Annotations: map[string]string{"workflows.argoproj.io/node-id": id},
 			},
-			Annotations: map[string]string{"workflows.argoproj.io/node-id": id},
-		}}
+		}
 		owner := metav1.OwnerReference{
 			APIVersion: "v1",
 			Kind:       "Pod",
@@ -904,11 +992,13 @@ func testCancelStepBatch(t *testing.T) {
 			UID:        pod.UID,
 			Controller: new(true),
 		}
-		workload := &kueue.Workload{ObjectMeta: metav1.ObjectMeta{
-			Name:            "pod-" + pod.Name,
-			Namespace:       testWorkspaceNS,
-			OwnerReferences: []metav1.OwnerReference{owner},
-		}}
+		workload := &kueue.Workload{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            "pod-" + pod.Name,
+				Namespace:       testWorkspaceNS,
+				OwnerReferences: []metav1.OwnerReference{owner},
+			},
+		}
 		for _, obj := range []ctrlclient.Object{pod, workload} {
 			if err := g.k8s.Create(t.Context(), obj); err != nil {
 				t.Fatal(err)
@@ -1003,11 +1093,13 @@ func testCancelStepBatch(t *testing.T) {
 // TestCancelStepBatchRejects leaves another run's batch running.
 func TestCancelStepBatchRejects(t *testing.T) {
 	t.Parallel()
-	foreign := &wfv1.Workflow{ObjectMeta: metav1.ObjectMeta{
-		Name:      "steps-foreign",
-		Namespace: testWorkspaceNS,
-		Labels:    map[string]string{agentzv1alpha1.StepRunUIDLabel: "other-run"},
-	}}
+	foreign := &wfv1.Workflow{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "steps-foreign",
+			Namespace: testWorkspaceNS,
+			Labels:    map[string]string{agentzv1alpha1.StepRunUIDLabel: "other-run"},
+		},
+	}
 	g := newStepsGateway(t, helperAgent, foreign)
 	code, body := g.do(t, http.MethodPost, "batches/steps-foreign/cancel", "")
 	if code != http.StatusNotFound {
@@ -1038,12 +1130,14 @@ func TestWatchWorkflowRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := batch.Steps[0].BatchId + "-a"
-	wf.Status.Nodes = wfv1.Nodes{id: {
-		ID:    id,
-		Name:  batch.Steps[0].BatchId + ".a",
-		Type:  wfv1.NodeTypePod,
-		Phase: wfv1.NodeRunning,
-	}}
+	wf.Status.Nodes = wfv1.Nodes{
+		id: {
+			ID:    id,
+			Name:  batch.Steps[0].BatchId + ".a",
+			Type:  wfv1.NodeTypePod,
+			Phase: wfv1.NodeRunning,
+		},
+	}
 	if err := g.k8s.Update(t.Context(), wf); err != nil {
 		t.Fatal(err)
 	}

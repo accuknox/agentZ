@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/accuknox/agentz/internal/resources"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/scope"
 	"github.com/accuknox/agentz/internal/skill"
 	"github.com/accuknox/agentz/internal/tool"
@@ -151,35 +152,12 @@ func (v *Validator) validateAgent(ctx context.Context, agt *agentzv1alpha1.Agent
 	for _, msg := range validation.IsDNS1123Label(agt.Name) {
 		allErrs = append(allErrs, field.Invalid(namePath, agt.Name, msg))
 	}
-	if agt.Name == agentzv1alpha1.AgentNameMCPConnection {
+	if agentzv1alpha1.IsReservedAgentName(agt.Name) {
 		allErrs = append(allErrs, field.Invalid(namePath, agt.Name, "reserved agent name"))
 	}
 
-	sandboxPath := specPath.Child("sandboxRef")
-	if strings.TrimSpace(agt.Spec.SandboxRef.Name) == "" {
-		allErrs = append(allErrs, field.Required(sandboxPath.Child("name"), "field is required"))
-	}
-	if agt.Spec.SandboxRef.Name != "" {
-		namespace, err := scope.SelectedNamespace(ctx, v.reader, agt.Namespace, scope.Selection{
-			Scope: agt.Spec.SandboxRef.Scope,
-			Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
-			Name:  agt.Spec.SandboxRef.Name,
-		})
-		if err != nil {
-			message := "scope cannot be resolved from the Agent namespace"
-			return append(allErrs, field.Invalid(sandboxPath.Child("scope"), agt.Spec.SandboxRef.Scope, message))
-		}
-		sandbox := &agentzv1alpha1.Sandbox{}
-		key := client.ObjectKey{Namespace: namespace, Name: agt.Spec.SandboxRef.Name}
-		err = v.reader.Get(ctx, key, sandbox)
-		switch {
-		case apierrors.IsNotFound(err):
-			allErrs = append(allErrs, field.NotFound(sandboxPath.Child("name"), agt.Spec.SandboxRef.Name))
-		case err != nil:
-			allErrs = append(allErrs, field.InternalError(sandboxPath.Child("name"), fmt.Errorf("get sandbox: %w", err)))
-		case !sandbox.DeletionTimestamp.IsZero():
-			allErrs = append(allErrs, field.Forbidden(sandboxPath.Child("name"), "referenced sandbox is terminating"))
-		}
+	if err := v.validateSandbox(ctx, agt.Namespace, agt.Spec.SandboxRef); err != nil {
+		allErrs = append(allErrs, err)
 	}
 
 	if utf8.RuneCountInString(agt.Spec.Instruction) > 32000 {
@@ -190,4 +168,32 @@ func (v *Validator) validateAgent(ctx context.Context, agt *agentzv1alpha1.Agent
 		allErrs = append(allErrs, field.Required(specPath.Child("instruction"), "add custom instructions to override the base instructions"))
 	}
 	return append(allErrs, skill.ValidateReferences(ctx, v.reader, agt.Namespace, agt.Spec.Skills)...)
+}
+
+func (v *Validator) validateSandbox(ctx context.Context, namespace string, ref agentzv1alpha1.ResourceReference) *field.Error {
+	path := field.NewPath("spec", "sandboxRef")
+	if strings.TrimSpace(ref.Name) == "" {
+		return field.Required(path.Child("name"), "field is required")
+	}
+	ns, err := scope.SelectedNamespace(ctx, v.reader, namespace, scope.Selection{
+		Scope: ref.Scope,
+		Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
+		Name:  ref.Name,
+	})
+	if err != nil {
+		return field.Invalid(path.Child("scope"), ref.Scope, "scope cannot be resolved from the Agent namespace")
+	}
+	sandbox := &agentzv1alpha1.Sandbox{}
+	err = v.reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: ref.Name}, sandbox)
+	switch {
+	case apierrors.IsNotFound(err):
+		return field.NotFound(path.Child("name"), ref.Name)
+	case err != nil:
+		return field.InternalError(path.Child("name"), fmt.Errorf("get sandbox: %w", err))
+	case configuration.Staged(sandbox):
+		return field.Forbidden(path.Child("name"), "sandbox has not been activated")
+	case !sandbox.DeletionTimestamp.IsZero():
+		return field.Forbidden(path.Child("name"), "referenced sandbox is terminating")
+	}
+	return nil
 }

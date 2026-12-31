@@ -1,12 +1,36 @@
 import type { AgentReadiness } from "@/components/agent-readiness"
 import { type PromptInputMessage } from "@/components/ai-elements/prompt-input"
 import type { ProviderModelItem } from "@/data/types"
-import { type ChatInput } from "@/lib/gateway/client"
+import { type ChatInput, type RemoteChatState } from "@/lib/gateway/client"
 import { useEffect } from "react"
 import { toast } from "sonner"
 import type { ChatIdentity } from "./chat-context"
 import { sessionDrafts } from "./drafts"
 import type { SendMessageInput } from "./use-opencode-send"
+
+export function remoteChatNotice(
+  remote: RemoteChatState | undefined,
+  stopSaved: boolean,
+  offline: boolean,
+  unsupported?: string
+) {
+  if (offline && stopSaved) return "Stop is saved. Work may continue until the cluster confirms it."
+  if (stopSaved && remote) return "Stopping."
+  if (offline) {
+    const asOf = remote?.last_updated
+      ? " Last conversation update " + new Date(remote.last_updated).toLocaleString() + "."
+      : ""
+    const cause = unsupported ?? "Cluster disconnected. Live history and files are unavailable."
+    return cause + asOf
+  }
+  if (remote?.stopped_at && !remote.active)
+    return (
+      "Stopped at " +
+      new Date(remote.stopped_at).toLocaleString() +
+      ". External actions may already have taken effect."
+    )
+  return undefined
+}
 
 type Delivery = ChatInput["delivery"]
 export function followUpDelivery(running: boolean, canSteer: boolean, preference: Delivery) {
@@ -120,10 +144,17 @@ export function createSubmitHandler(
     if (!live) wakeOnIntent()
 
     if (delivery === "steer") followSubmission()
-    const draft =
-      !sessionId && draftId && userID
-        ? { scope: `${userID}:${workspaceId}`, id: draftId, submission: message }
-        : undefined
+    let draft: SendMessageInput["draft"]
+    if (userID && sessionId && !coding) {
+      draft = {
+        scope: `${userID}:${workspaceId}:${agentName}:${sessionId}`,
+        id: sessionId,
+        submission: message,
+      }
+    }
+    if (userID && !sessionId && draftId) {
+      draft = { scope: `${userID}:${workspaceId}`, id: draftId, submission: message }
+    }
     const localDraft = draft && sessionDrafts.get(draft.scope, draft.id)
     await sendMessage({
       ...message,

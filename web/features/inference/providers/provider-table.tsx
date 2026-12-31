@@ -5,9 +5,10 @@ import dynamic from "next/dynamic"
 
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 
+import { useAttempt } from "@/hooks/use-attempt"
 import * as React from "react"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
-import { Brain, CircleAlert, MoreHorizontal, Pencil, Trash2 } from "lucide-react"
+import { Brain, CircleAlert, CircleX, MoreHorizontal, Pencil, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { AlertDescription, AlertTitle, Alert } from "@/components/ui/alert"
 import {
@@ -17,6 +18,8 @@ import {
   type AdminTableFeatures,
   whileHidden,
 } from "@/components/admin-data-grid"
+import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog"
+import { CredentialProgress } from "@/features/credentials/credential-progress"
 import { cn } from "@/lib/utils"
 import { AdministrationState } from "@/components/administration"
 import { Badge } from "@/components/ui/badge"
@@ -52,6 +55,7 @@ import {
   type WatchInferenceProvidersEvent,
 } from "@/lib/gateway/client"
 import { ProviderIcon, providerKindLabels } from "./provider-shared"
+import { cancelProviderCredential } from "./use-provider-credential"
 const ProviderSheet = dynamic(() => import("./provider-sheet").then((m) => m.ProviderSheet))
 
 const layout = {
@@ -220,10 +224,15 @@ export function InferenceProviderTable({
 function ProviderStatus({ provider }: { provider: InferenceProvider }) {
   const failing = provider.conditions.find((condition) => condition.status === "False")
   return (
-    <Status
-      {...statuses.provider[provider.state]}
-      message={provider.state === "Degraded" ? failing?.message : undefined}
-    />
+    <div className="flex flex-col gap-1">
+      {provider.resource_version ? (
+        <Status
+          {...statuses.provider[provider.state]}
+          message={provider.state === "Degraded" ? failing?.message : undefined}
+        />
+      ) : null}
+      <CredentialProgress credential={provider.credential} />
+    </div>
   )
 }
 
@@ -238,6 +247,8 @@ function ProviderActions({
   onEditAction: (provider: InferenceProvider) => void
 }) {
   const [deleteOpen, setDeleteOpen] = React.useState(false)
+  const [cancelOpen, setCancelOpen] = React.useState(false)
+  const credential = provider.credential?.can_cancel ? provider.credential : undefined
 
   return (
     <div
@@ -249,7 +260,7 @@ function ProviderActions({
         event.stopPropagation()
       }}
     >
-      {provider.can_modify || provider.can_delete ? (
+      {provider.can_modify || provider.can_delete || credential ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" className="size-8">
@@ -263,6 +274,12 @@ function ProviderActions({
                 <DropdownMenuItem onSelect={() => onEditAction(provider)}>
                   <Pencil />
                   Edit
+                </DropdownMenuItem>
+              ) : null}
+              {credential ? (
+                <DropdownMenuItem onSelect={() => setCancelOpen(true)}>
+                  <CircleX />
+                  Cancel saved credentials
                 </DropdownMenuItem>
               ) : null}
               {provider.can_delete ? (
@@ -281,6 +298,28 @@ function ProviderActions({
         scope={scope}
         setOpen={setDeleteOpen}
       />
+      {credential ? (
+        <ConfirmDeleteDialog
+          open={cancelOpen}
+          onOpenChange={setCancelOpen}
+          title={`Cancel the saved credentials for ${provider.display_name}?`}
+          description={
+            provider.resource_version
+              ? "The saved changes and encrypted credentials are discarded unless the cluster already uses them."
+              : "The provider and its encrypted credentials are discarded unless the cluster already uses them."
+          }
+          action={async () => {
+            const { error } = await cancelProviderCredential(
+              scope,
+              credential.id,
+              provider.resource_version ? provider.id : undefined
+            )
+            return error ? { error } : { success: true }
+          }}
+          confirm="Discard credentials"
+          success="Cancellation requested"
+        />
+      ) : null}
     </div>
   )
 }
@@ -302,6 +341,7 @@ function DeleteProviderDialog({
 }) {
   const [error, setError] = React.useState("")
   const [pending, startTransition] = React.useTransition()
+  const operation = useAttempt()
 
   return (
     <Dialog
@@ -337,7 +377,12 @@ function DeleteProviderDialog({
             variant="destructive"
             onConfirm={() => {
               startTransition(async () => {
-                const result = await deleteInferenceProviderAction(scope, provider.id)
+                const result = await deleteInferenceProviderAction(
+                  scope,
+                  provider.id,
+                  provider.resource_version,
+                  operation([provider.id, provider.resource_version])
+                )
                 if (result.error) {
                   const details = result.error.errors?.map(
                     (fieldError) => `${fieldError.field}: ${fieldError.message}`

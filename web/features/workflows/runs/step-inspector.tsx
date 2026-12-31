@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query"
 import { ArrowLeftIcon, RotateCcwIcon } from "lucide-react"
 import { CodeBlock } from "@/components/ai-elements/code-block"
 import { isBundledLanguage } from "@/components/ai-elements/message"
+import { useUnsupported } from "@/components/cluster-features"
 import { CopyButton } from "@/components/interior/copy-button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TabsContent } from "@/components/ui/tabs"
@@ -64,6 +65,8 @@ type StepProps = {
 
 /** StepPanels holds the inspector tabs of one attempt. Each tab loads only once opened. */
 export function StepPanels({ source, view, step, onSelectStep }: StepProps) {
+  const reason = useUnsupported("StepFiles")
+  const unavailable = reason ? <Note>{reason}</Note> : null
   return (
     <>
       <StepOverview view={view} step={step} onSelectStep={onSelectStep} />
@@ -71,10 +74,10 @@ export function StepPanels({ source, view, step, onSelectStep }: StepProps) {
         <StepDefinition source={source} step={step} />
       </TabsContent>
       <TabsContent value="transcript" className={panel}>
-        <StepTranscript source={source} step={step} />
+        {unavailable ?? <StepTranscript source={source} step={step} />}
       </TabsContent>
       <TabsContent value="logs" className={panel}>
-        <StepLog source={source} step={step} />
+        {unavailable ?? <StepLog source={source} step={step} />}
       </TabsContent>
       <TabsContent value="files" className={panel}>
         <StepFiles source={source} step={step} />

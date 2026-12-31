@@ -8,7 +8,7 @@ import {
   OctagonAlert,
   PinOff,
 } from "lucide-react"
-import { dayjs } from "@/lib/format"
+import { dayjs, formatBinary } from "@/lib/format"
 import type { AgentComputePoint as Point } from "@/lib/gateway/client"
 import { cn } from "@/lib/utils"
 
@@ -57,21 +57,19 @@ const metrics = [
 type Metric = (typeof metrics)[number]
 type MetricKey = Metric["key"]
 
-const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
 const reading = new Intl.NumberFormat("en", { maximumSignificantDigits: 4, useGrouping: false })
 const axis = new Intl.NumberFormat("en", { maximumSignificantDigits: 3, useGrouping: false })
 const percent = new Intl.NumberFormat("en", { style: "percent", maximumSignificantDigits: 3 })
 
 function format(value: number | undefined, metric: Metric, formatter = reading) {
   if (value === undefined) return { number: "—", unit: "" }
-  let index = 0
-  while (metric.key !== "cpu" && value >= 1024 && index < units.length - 1) {
-    value /= 1024
-    index++
-  }
-  const number = value > 0 && value < 0.001 ? "~0" : formatter.format(value)
-  if (metric.key === "cpu") return { number, unit: value === 1 ? "core" : "cores" }
-  return { number, unit: metric.limit ? units[index] : `${units[index]}/s` }
+  if (metric.key === "cpu")
+    return {
+      number: value > 0 && value < 0.001 ? "~0" : formatter.format(value),
+      unit: value === 1 ? "core" : "cores",
+    }
+  const { number, unit } = formatBinary(value, formatter)
+  return { number, unit: metric.limit ? unit : `${unit}/s` }
 }
 
 function timestamp(point: Point) {

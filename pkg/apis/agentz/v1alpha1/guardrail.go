@@ -38,6 +38,10 @@ type GuardrailConnectionSpec struct {
 	// Endpoint is the root URL for AccuKnox and custom webhook services.
 	// +optional
 	Endpoint string `json:"endpoint,omitempty"`
+	// AllowPrivateEndpoint lets Endpoint name a private destination. Only a
+	// customer cluster sets it, when an administrator enters a private address.
+	// +optional
+	AllowPrivateEndpoint bool `json:"allowPrivateEndpoint,omitempty"`
 	// Region selects the AWS or Google location.
 	// +optional
 	Region string `json:"region,omitempty"`
@@ -184,5 +188,10 @@ func init() {
 
 // CredentialPath identifies the active OpenBao key.
 func (c *GuardrailConnection) CredentialPath() string {
-	return c.Namespace + "/guardrail-connections/" + c.Name + "/" + c.Spec.CredentialRevision
+	return GuardrailCredentialPrefix(c.Namespace, c.Name) + "/" + c.Spec.CredentialRevision
+}
+
+// GuardrailCredentialPrefix holds every credential revision of one connection.
+func GuardrailCredentialPrefix(namespace, name string) string {
+	return namespace + "/guardrail-connections/" + name
 }

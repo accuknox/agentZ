@@ -97,7 +97,7 @@ export function APIKeyTable({
             <APIKeyMark kind={kind} />
             <div className="flex min-w-0 flex-col gap-0.5">
               <span className="truncate font-medium">{key.name}</span>
-              <code className="truncate text-xs text-muted-foreground">{key.start}…</code>
+              <code className="truncate text-xs text-muted-foreground">{key.start}...</code>
               {kind === "webhook" ? (
                 <span
                   className={cn("text-xs text-muted-foreground", whileHidden(layout.triggered))}

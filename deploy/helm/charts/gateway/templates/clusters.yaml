@@ -1,0 +1,67 @@
+{{- if and .Values.enabled .Values.clusters.enabled }}
+# Carries mutual TLS from customer clusters. Load balancers must not terminate it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ printf "%s-clusters" (include "gateway.fullname" . | trunc 54 | trimSuffix "-") }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+  {{- with .Values.clusters.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.clusters.service.type }}
+  ports:
+    - name: clusters
+      port: 443
+      targetPort: clusters
+      protocol: TCP
+  selector:
+    {{- include "gateway.selectorLabels" . | nindent 4 }}
+---
+# Only gateway replicas may reach the relay port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "gateway.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "gateway.selectorLabels" . | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - port: http
+        - port: opencode
+        - port: clusters
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "gateway.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: relay
+---
+# Every gateway replica shares the identity that customer clusters trust.
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: {{ include "gateway.clusterFullname" . }}
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  className: {{ .Values.clusters.spire.className }}
+  spiffeIDTemplate: {{ `spiffe://{{ .TrustDomain }}/gateway` | quote }}
+  # Creates and removes worker identities.
+  admin: true
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: {{ .Release.Namespace }}
+  podSelector:
+    matchLabels:
+      {{- include "gateway.selectorLabels" . | nindent 6 }}
+{{- end }}

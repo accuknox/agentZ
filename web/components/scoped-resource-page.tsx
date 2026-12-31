@@ -5,8 +5,11 @@ import {
   AdministrationState,
   type AdministrationPageScope,
 } from "@/components/administration"
+import { ClusterFeatures, type Feature } from "@/components/cluster-features"
 import { RequestError } from "@/components/request-error"
 import { ensureActiveTenant, resolveOrganizationSlug } from "@/data/organizations"
+import { resolveResourceTarget, type ResourceCluster } from "@/data/resource-target"
+import { missingRoute } from "@/data/route-memory"
 import { resolveWorkspace } from "@/data/workspaces"
 import { type ResourceCapabilities } from "@/lib/gateway/client"
 
@@ -18,10 +21,24 @@ const tenantCapabilities = {
   skills: "skill_capabilities",
 } as const
 
+const resourceFeatures: Record<keyof typeof tenantCapabilities, Feature> = {
+  inference_pools: "Inference",
+  inference_providers: "Inference",
+  mcp_connections: "MCPConnections",
+  sandboxes: "Sandboxes",
+  skills: "Skills",
+}
+
 type ResourceScope = {
   /** The Organization or Workspace route that owns the resource. */
   basePath: string
   capabilities: ResourceCapabilities
+  /** The organization's own cluster that holds the resource. Unset for Hosted. */
+  cluster?: ResourceCluster
+  /** Clusters an organization page can switch to. Empty where it cannot. */
+  clusters: ResourceCluster[]
+  /** The cluster that serves organization calls. Workspace calls are routed by workspace. */
+  installationId?: string
   organizationId: string
   pageScope: AdministrationPageScope
   workspaceId?: string
@@ -35,6 +52,8 @@ export function ScopedResourcePage(props: {
   resource: keyof typeof tenantCapabilities
   require?: "read" | "create"
   title: string
+  /** Set once every operation on the page works on a customer cluster. */
+  searchParams?: Promise<Record<string, string | string[] | undefined>>
   /** The page's own loading layout, when it knows more than its title. */
   fallback?: ReactNode
   children: (scope: ResourceScope) => ReactNode
@@ -51,6 +70,7 @@ async function ScopedResource({
   resource,
   require = "read",
   title,
+  searchParams,
   children,
 }: Parameters<typeof ScopedResourcePage>[0]) {
   const forbidden = (
@@ -69,6 +89,10 @@ async function ScopedResource({
     return children({
       basePath: `/orgs/${organization.slug}/workspaces/${scope.workspace.slug}`,
       capabilities: scope.workspace.capabilities[resource],
+      clusters: [],
+      cluster: scope.workspace.installation_id
+        ? { id: scope.workspace.installation_id, name: scope.workspace.placement }
+        : undefined,
       organizationId: organization.id,
       pageScope: {
         kind: "workspace",
@@ -86,10 +110,28 @@ async function ScopedResource({
     return <RequestError title="Could not load this organization" error={tenant.error} />
   const capabilities = tenant.data[tenantCapabilities[resource]]
   if (!capabilities[require]) return forbidden
-  return children({
-    basePath: `/orgs/${scope.organization.slug}`,
-    capabilities,
-    organizationId: scope.organization.id,
-    pageScope: { kind: "organization", organizationName: scope.organization.name },
-  })
+  const target = searchParams
+    ? await resolveResourceTarget(scope.organization, (await searchParams).cluster)
+    : { clusters: [], unavailable: [] }
+  if (!target) return missingRoute()
+  const { unavailable, ...selected } = target
+  if (selected.cluster?.readOnly && require === "create") return forbidden
+  return (
+    <ClusterFeatures
+      feature={resourceFeatures[resource]}
+      placement={selected.cluster?.name}
+      unavailable={unavailable}
+    >
+      {children({
+        basePath: `/orgs/${scope.organization.slug}`,
+        capabilities: selected.cluster?.readOnly
+          ? { ...capabilities, create: false, modify: false, delete: false }
+          : capabilities,
+        ...selected,
+        installationId: selected.cluster?.id,
+        organizationId: scope.organization.id,
+        pageScope: { kind: "organization", organizationName: scope.organization.name },
+      })}
+    </ClusterFeatures>
+  )
 }

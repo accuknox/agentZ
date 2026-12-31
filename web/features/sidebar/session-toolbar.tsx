@@ -160,7 +160,7 @@ export function SessionToolbar({
             }
           })}
           placeholder={participantFilters.length === 0 ? "No participants yet" : "All people"}
-          searchPlaceholder="Search people…"
+          searchPlaceholder="Search people..."
           value={preferences.participant_user_ids}
         />
       </Field>

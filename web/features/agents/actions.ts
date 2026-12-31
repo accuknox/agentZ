@@ -96,7 +96,8 @@ const deleteAgentShareFormSchema = z.object({
 
 export async function createAgentFormAction(
   scope: AgentActionScope,
-  values: AgentFormValues
+  values: AgentFormValues,
+  operation: string
 ): Promise<FormState> {
   const { error } = await gatewayAction(
     scope,
@@ -104,14 +105,21 @@ export async function createAgentFormAction(
     values,
     "Agent configuration is invalid",
     [agentsTag, skillsTag],
-    (call, data) => createAgent({ ...call, body: { name: data.name, ...agentBody(data) } })
+    (call, data) =>
+      createAgent({
+        ...call,
+        headers: { ...call.headers, "Idempotency-Key": operation },
+        body: { name: data.name, ...agentBody(data) },
+      })
   )
   return error ? { error } : { success: true }
 }
 export async function updateAgentFormAction(
   scope: AgentActionScope,
   agentName: string,
-  values: AgentFormValues
+  values: AgentFormValues,
+  operation: string,
+  revision?: string
 ): Promise<FormState> {
   const { error } = await gatewayAction(
     scope,
@@ -119,7 +127,17 @@ export async function updateAgentFormAction(
     values,
     "Agent configuration is invalid",
     [agentsTag, skillsTag],
-    (call, data) => updateAgent({ ...call, path: { agentName }, body: agentBody(data) })
+    (call, data) =>
+      updateAgent({
+        ...call,
+        headers: {
+          ...call.headers,
+          "Idempotency-Key": operation,
+          ...(revision && { "If-Match": revision }),
+        },
+        path: { agentName },
+        body: agentBody(data),
+      })
   )
   return error ? { error } : { success: true }
 }

@@ -208,6 +208,28 @@ export type GuardrailConnection = {
   canModify: boolean
   canDelete: boolean
   status: GuardrailStatus
+  /**
+   * Send as If-Match to edit or delete this configuration.
+   */
+  revision: string
+  credential?: Credential
+}
+
+export type GuardrailSummary = {
+  name: string
+  revision: string
+  state: string
+  confirmed_at: string
+}
+
+export type PrepareGuardrailConnectionCredentialRequest = {
+  id: string
+  name: string
+  displayName: string
+  description?: string
+  provider: "AccuKnox" | "OpenAI" | "Bedrock" | "ModelArmor" | "Webhook"
+  endpoint?: string
+  region?: string
 }
 
 export type GuardrailResourceDiscoveryInput = {
@@ -252,6 +274,10 @@ export type GuardrailPolicy = {
   canModify: boolean
   canDelete: boolean
   status: GuardrailStatus
+  /**
+   * Send as If-Match to edit or delete this configuration.
+   */
+  revision: string
 }
 
 export type GuardrailEffectiveInput = {
@@ -271,6 +297,10 @@ export type GuardrailEffectiveCheck = {
 export type GuardrailEffective = {
   revision: string
   checks: Array<GuardrailEffectiveCheck>
+  /**
+   * The sandbox's model gateway enforces this revision now.
+   */
+  applied: boolean
 }
 
 export type LensApp = {
@@ -384,9 +414,26 @@ export type AppPayload = {
 }
 
 /**
+ * Why some captured content was not returned. Without a gap, a null value means that nothing was captured.
+ *
+ */
+export type CapturedContentGap = {
+  code: "offline" | "incompatible" | "unavailable" | "expired" | "missing" | "too_large"
+  /**
+   * Show it as is.
+   */
+  message: string
+  /**
+   * When an offline cluster captured the newest activity shown here.
+   */
+  synced_at?: string
+}
+
+/**
  * Content fields contain serialized JSON, including the JSON literal null for absent values.
  */
 export type AppOperationResponse = {
+  gap?: CapturedContentGap
   span: AppSpan
   payload: AppPayload
   tool_error: string
@@ -414,7 +461,13 @@ export type DelegationApiCompatibility = {
   warning: string
 }
 
+export type DelegationOwner = {
+  uid: string
+  generation: number
+}
+
 export type DelegationModel = {
+  owner?: DelegationOwner
   provider_kind?: InferenceProviderKind
   model_info?: InferenceModel
   api_compatibility?: Array<DelegationApiCompatibility>
@@ -428,6 +481,7 @@ export type DelegationModel = {
 }
 
 export type DelegationMcp = {
+  owner?: DelegationOwner
   id: string
   workspace_id: string
   scope: ResourceScope
@@ -595,6 +649,24 @@ export type ChatInputs = {
   items: Array<ChatInput>
   stopping: boolean
   steps_active: boolean
+  remote?: RemoteChatState
+}
+
+export type RemoteChatState = {
+  connected: boolean
+  active: boolean
+  last_updated?: string
+  stopped_at?: string
+  /**
+   * Most recent delivered prompts, newest first. Only available while disconnected.
+   */
+  recent_inputs?: Array<RecentChatInput>
+}
+
+export type RecentChatInput = {
+  author: string
+  prompt: string
+  created_at: string
 }
 
 export type ChatInputUpdate = {
@@ -626,6 +698,7 @@ export type EventTrailResult = "succeeded" | "denied" | "failed"
 export type EventTrailTargetType =
   | "organization"
   | "organization_membership"
+  | "cluster"
   | "workspace"
   | "role"
   | "sandbox"
@@ -646,6 +719,7 @@ export type EventTrailField = {
     | "member_id"
     | "name"
     | "provisioning_attempt"
+    | "resource_id"
     | "role"
     | "slug"
     | "state"
@@ -773,7 +847,279 @@ export type ResourceActor = {
   image: string | null
 }
 
+/**
+ * Active means the worker joined with a verified identity. It does not mean that the worker is connected now.
+ *
+ */
+export type ClusterEnrollmentState = "pending" | "expired" | "active" | "disconnected" | "rejected"
+
+/**
+ * cluster_in_use means the cluster belongs to another installation. wrong_cluster means the installation belongs to another cluster.
+ *
+ */
+export type ClusterEnrollmentRejection = "cluster_in_use" | "wrong_cluster"
+
+export type ClusterEnrollment = {
+  id: string
+  state: ClusterEnrollmentState
+  rejection?: ClusterEnrollmentRejection
+  created_at: string
+  /**
+   * When an unused invitation stops working.
+   */
+  expires_at: string
+  /**
+   * When the worker first joined with this enrollment.
+   */
+  confirmed_at?: string
+  /**
+   * When this enrollment lost access.
+   */
+  retired_at?: string
+}
+
+export type Cluster = {
+  id: string
+  name: string
+  created_at: string
+  placement_enabled: boolean
+  /**
+   * Whether a cluster has ever joined this installation.
+   */
+  joined: boolean
+  enrollment?: ClusterEnrollment
+  connection: ClusterConnection
+  availability: ClusterAvailability
+  capacity?: ClusterCapacity
+  encryption_key?: ClusterEncryptionKeys
+  removal?: ClusterRemoval
+  dependencies?: ClusterDependencies
+}
+
+/**
+ * Absent unless the cluster is being deleted or was abandoned. A deleted cluster is no longer returned.
+ *
+ */
+export type ClusterRemoval = {
+  /**
+   * Abandoned means cleanup could not be verified, so data and work may remain there.
+   *
+   */
+  state: "pending" | "abandoned"
+  requested_at: string
+  finished_at?: string
+  /**
+   * Explains what a pending removal waits for. Show it as is.
+   */
+  message?: string
+}
+
+/**
+ * What still depends on the cluster. Returned when reading one cluster.
+ */
+export type ClusterDependencies = {
+  workspaces: number
+  /**
+   * Workspaces whose removal the cluster has not confirmed.
+   */
+  deleting_workspaces: number
+  agents: number
+  pending_credentials: number
+  pending_changes: number
+}
+
+/**
+ * Public keys that encrypt credentials for this cluster. Absent until it first connects.
+ */
+export type ClusterEncryptionKeys = {
+  active?: ClusterEncryptionKey
+  pending?: ClusterEncryptionKey
+}
+
+export type ClusterEncryptionKey = {
+  fingerprint: string
+  created_at: string
+  approved_at?: string
+  approved_by?: ResourceActor
+}
+
+export type ClusterEncryptionKeyRequest = {
+  /**
+   * The key shown to the person who made the request.
+   */
+  fingerprint: string
+}
+
+/**
+ * The worker's connection, with the readiness and features it last confirmed. They remain while the cluster is disconnected.
+ *
+ */
+export type ClusterConnection = {
+  /**
+   * Incompatible means the worker reached AgentZ but their versions cannot talk to each other. Work inside a disconnected cluster can continue.
+   *
+   */
+  state: "never_connected" | "connected" | "disconnected" | "incompatible"
+  last_contact_at?: string
+  worker_version?: string
+  /**
+   * How to resolve an incompatible connection. Show it as is.
+   */
+  guidance?: string
+  readiness: ClusterReadiness
+  features: Array<ClusterFeature>
+}
+
+export type ClusterReadiness = {
+  state: "ready" | "not_ready" | "unknown"
+  observed_at?: string
+  checks: Array<ClusterCheck>
+}
+
+export type ClusterCheck = {
+  name: string
+  ready: boolean
+  /**
+   * Explains a failure. Show it as is.
+   */
+  message: string
+}
+
+export type ClusterFeature = {
+  /**
+   * Stable identifier. Never show it.
+   */
+  name: string
+  /**
+   * What to call this feature. Show it as is.
+   */
+  label: string
+  /**
+   * Whether the worker supports the version of this feature that AgentZ uses. It does not say whether the worker is connected.
+   *
+   */
+  state: "available" | "incompatible" | "unknown"
+  /**
+   * How to make the feature available. Show it as is.
+   */
+  guidance?: string
+}
+
+/**
+ * Whether new work can be placed on the cluster now.
+ */
+export type ClusterAvailability = {
+  /**
+   * Full means the cluster is ready and every agent slot is in use. Workspaces can still be created there.
+   *
+   */
+  state: "available" | "full" | "unavailable"
+  /**
+   * Absent when the cluster is available.
+   */
+  code?:
+    "not_joined" | "disconnected" | "offline" | "incompatible" | "not_ready" | "agents" | "removed"
+  /**
+   * Explains the cause. Show it as is.
+   */
+  message?: string
+}
+
+/**
+ * The latest health of the place a Workspace runs. Each event replaces the one before it. Every member sees the same cause.
+ *
+ */
+export type WatchWorkspaceHealthEvent = {
+  placement: string
+  availability: ClusterAvailability
+  /**
+   * When the cluster last confirmed its state. Absent for hosted Workspaces.
+   */
+  confirmed_at?: string
+  /**
+   * Features this cluster's version of AgentZ cannot serve. Others keep working.
+   */
+  unavailable_features: Array<ClusterFeature>
+  capacity_confirmed_at?: string
+  /**
+   * Limits that are fully used.
+   */
+  exhausted: Array<ClusterExhaustedLimit>
+}
+
+export type ClusterUsage = {
+  limit: number
+  used: number
+}
+
+/**
+ * Limits set in the cluster's Helm values and what is taken out of them. Kept after the cluster disconnects.
+ *
+ */
+export type ClusterCapacity = {
+  /**
+   * When the worker measured these values.
+   */
+  observed_at: string
+  agents: {
+    limit: number
+    /**
+     * Includes sleeping and terminating agents.
+     */
+    allocated: number
+    awake: number
+  }
+  steps: {
+    running: number
+    queued: number
+    cpu: ClusterUsage
+    memory: ClusterUsage
+    subagents: ClusterUsage
+    scripts: ClusterUsage
+  }
+  /**
+   * Limits that are fully used.
+   */
+  exhausted: Array<ClusterExhaustedLimit>
+}
+
+export type ClusterExhaustedLimit = {
+  code: "agents" | "step_cpu" | "step_memory" | "subagent_steps" | "script_steps"
+  /**
+   * Show it as is.
+   */
+  message: string
+}
+
+export type ListClustersResponse = {
+  clusters: Array<Cluster>
+}
+
+export type WatchClustersEvent = {
+  /**
+   * Replace all previous rows when true, otherwise update the listed IDs.
+   */
+  snapshot: boolean
+  clusters: Array<Cluster>
+}
+
+export type CreateClusterEnrollmentResponse = {
+  cluster: Cluster
+  /**
+   * Single-use invitation token for the worker installation.
+   */
+  invitation: string
+}
+
 export type Tenant = {
+  /**
+   * Whether the organization can register clusters and place new General workspaces on them.
+   */
+  byoc_enabled: boolean
+  /**
+   * Host and port pairs that customer clusters connect out to. Absent when this installation accepts no clusters.
+   */
+  cluster_addresses?: Array<string>
   /**
    * Whether external Claude Code and Desktop agents may use Claude subscriptions.
    */
@@ -796,6 +1142,14 @@ export type WorkspaceState = "provisioning" | "ready" | "failed" | "deleting"
 export type WorkspaceType = "general" | "coding"
 
 export type Workspace = {
+  /**
+   * Customer installation for a General workspace. Omit for Hosted.
+   */
+  installation_id?: string
+  /**
+   * Hosted or the name of the installation.
+   */
+  placement: string
   type: WorkspaceType
   id: string
   name: string
@@ -837,6 +1191,10 @@ export type ListWorkspacesResponse = {
 }
 
 export type CreateWorkspaceRequest = {
+  /**
+   * Customer installation for a General workspace. Omit for Hosted.
+   */
+  installation_id?: string
   type?: WorkspaceType
   name: string
   admin_member_ids: Array<string>
@@ -865,7 +1223,7 @@ export type InheritedResourceConsumer = {
   name: string
 }
 
-export type ResourceLifecycle = "Accepted" | "Ready" | "NotReady" | "Degraded" | "Error"
+export type ResourceLifecycle = "Accepted" | "Ready" | "NotReady" | "Degraded" | "Error" | "Unknown"
 
 export type WorkspaceInheritedResource = {
   name: string
@@ -874,11 +1232,24 @@ export type WorkspaceInheritedResource = {
   selected: boolean
   consumers: Array<InheritedResourceConsumer>
   disabled_reason?: string
+  /**
+   * Name to show for a resource on a customer cluster.
+   */
+  display_name?: string
+  /**
+   * True until the Workspace's cluster confirms this selection.
+   */
+  pending?: boolean
 }
 
 export type ListWorkspaceInheritedResourcesResponse = {
   resource_type: InheritedResourceType
   resources: Array<WorkspaceInheritedResource>
+  /**
+   * Why the Workspace's cluster could not be read. The response then lists only the resources already selected, with unknown status.
+   *
+   */
+  unavailable?: string
 }
 
 export type ReplaceWorkspaceInheritedResourcesRequest = {
@@ -1214,6 +1585,11 @@ export type WorkflowRunNodePhase =
 
 export type WorkflowRunNodePatchPhase = "Skipped" | "Running" | "Succeeded" | "Failed"
 
+/**
+ * Delivery to the original conversation, independent of the execution outcome.
+ */
+export type WorkflowDeliveryStatus = "Pending" | "Enqueued" | "Undeliverable" | "Quiet"
+
 export type WorkflowRunStatus =
   "Pending" | "Running" | "Succeeded" | "Failed" | "Canceled" | "Unacked"
 
@@ -1310,7 +1686,8 @@ export type ArtifactUploadRequest = {
 
 export type ArtifactUrl = {
   /**
-   * Presigned URL for one object. Download with GET, upload with PUT.
+   * URL for one file, usable without other credentials. Download with GET, upload with PUT. Resolve a relative URL against the gateway.
+   *
    */
   url: string
   expires_at: string
@@ -1444,7 +1821,7 @@ export type RunStep = {
   kind: StepKind
   status: StepStatus
   /**
-   * Why the step is queued, failed or canceled, or why a succeeded step shows no result.
+   * Why the step is queued, has no machine to start on, failed or was canceled, or why a succeeded step shows no result.
    */
   reason?: string
   /**
@@ -1543,8 +1920,19 @@ export type ListMutableSkillsResponse = {
   next_page_token: string
 }
 
+export type SkillState = {
+  name: SkillName
+  revision: string
+  state: string
+  confirmed_at: string
+}
+
 export type ListImmutableSkillSummariesResponse = {
   skills: Array<ImmutableSkillSummary>
+  /**
+   * Last confirmed state. Returned with no skills while the cluster cannot be read.
+   */
+  summaries?: Array<SkillState>
   next_page_token: string
 }
 
@@ -1580,11 +1968,24 @@ export type Agent = {
   created_at: string
   modified_at: string
   skills: Array<ResourceReference>
+  /**
+   * Send as If-Match to edit this revision. Omitted while the agent's cluster cannot be reached.
+   */
+  revision?: string
+  /**
+   * Set when the agent's cluster cannot be reached. The agent is shown as its cluster last confirmed it, without its instructions.
+   *
+   */
+  observed_at?: string
   status: AgentStatus
   /**
    * When the current WAKING, PROGRESSING or DEGRADED status began. Omitted for other statuses and when unknown.
    */
   status_since?: string
+  /**
+   * Why the agent could not wake, in the same words for everyone who can see it.
+   */
+  status_message?: string
   wake_stage?: AgentWakeStage
   capabilities: AgentCapabilities
 }
@@ -1627,7 +2028,24 @@ export type AgentTools = {
   message: string
 }
 
+/**
+ * Why the usage is not current. A monitoring gap says nothing about whether the agent or its cluster works.
+ *
+ */
+export type AgentComputeGap = {
+  code: "offline" | "incompatible" | "not_configured" | "unavailable"
+  /**
+   * Show it as is.
+   */
+  message: string
+}
+
 export type AgentCompute = {
+  /**
+   * When the points were last confirmed. Absent if they never were.
+   */
+  observed_at?: string
+  gap?: AgentComputeGap
   status: AgentStatus
   points: Array<AgentComputePoint>
 }
@@ -1741,6 +2159,10 @@ export type ListAgentAccessTargetsResponse = {
 }
 
 export type Skill = {
+  /**
+   * Opaque precondition for edits and deletion.
+   */
+  revision: string
   name: SkillName
   scope: ResourceScope
   created_by: ResourceActor
@@ -1764,6 +2186,10 @@ export type SkillFileSummary = {
 export type MutableSkillSummary = SkillFileSummary
 
 export type ImmutableSkillSummary = SkillFileSummary & {
+  /**
+   * Opaque precondition for edits and deletion.
+   */
+  revision: string
   description: string
   created_by: ResourceActor
   last_modified_by: ResourceActor
@@ -1909,10 +2335,35 @@ export type Workflow = {
   summary: string
   inputs?: WorkflowInputs
   arbitrary_json?: WorkflowArbitraryJson
+  publication?: WorkflowPublication
   nodes: Array<WorkflowNode>
   edges: Array<WorkflowEdge>
   created_at: string
   updated_at: string
+}
+
+/**
+ * How a workflow was published to its execution cluster. New runs use the active revision until the cluster confirms the next one.
+ *
+ */
+export type WorkflowPublication = {
+  /**
+   * Absent until the cluster confirms the first revision.
+   */
+  active_revision?: string
+  published_at?: string
+  change?: WorkflowChange
+}
+
+/**
+ * A later publication or deletion that did not take effect, or not yet.
+ */
+export type WorkflowChange = {
+  revision: string
+  action: "publish" | "delete"
+  state: "pending" | "rejected"
+  actor: ResourceActor
+  at: string
 }
 
 export type WorkflowLock = {
@@ -1961,6 +2412,15 @@ export type WorkflowSchedule = {
    * Next time the schedule fires. Absent while suspended and after a one-off schedule ran.
    */
   next_run_at?: string
+  /**
+   * Send as If-Match to edit this revision. Omitted while the schedule's cluster cannot be reached.
+   */
+  revision?: string
+  /**
+   * When the schedule's cluster last confirmed these values. Present only while the cluster cannot be reached, and then inputs are null.
+   */
+  observed_at?: string
+  pending_change?: WorkflowSchedulePendingChange
 }
 
 /**
@@ -2111,16 +2571,33 @@ export type WorkflowRunSummary = {
   workflow_name: WorkflowName
   trigger_type: WorkflowRunTriggerType
   schedule_name?: WorkflowScheduleName
+  /**
+   * The occurrence this run or skip belongs to. Absent for runs started by hand.
+   */
+  scheduled_for?: string
   webhook_api_key_id?: ApiKeyId
   stage_counts: WorkflowRunStageCounts
   timeout_seconds: number
   status: WorkflowRunStatus
   reason: WorkflowRunReason
+  delivery_status?: WorkflowDeliveryStatus
   message: string
   /**
    * The run found nothing to report, so its result was not delivered.
    */
   quiet?: boolean
+  /**
+   * Published revision the run executes. Present for runs on a customer cluster.
+   */
+  revision?: string
+  /**
+   * When the cluster last confirmed this state. Present while the cluster cannot be reached.
+   */
+  observed_at?: string
+  /**
+   * A cancellation or deletion the cluster has not confirmed yet. The run may continue until then.
+   */
+  stop_requested?: "cancel" | "delete"
   created_at: string
   started_at?: string
   completed_at?: string
@@ -2133,12 +2610,17 @@ export type WorkflowRunDetail = {
   workflow_name: WorkflowName
   trigger_type: WorkflowRunTriggerType
   schedule_name?: WorkflowScheduleName
+  /**
+   * The occurrence this run or skip belongs to. Absent for runs started by hand.
+   */
+  scheduled_for?: string
   webhook_api_key_id?: ApiKeyId
   stage_counts: WorkflowRunStageCounts
   inputs: JsonValue
   timeout_seconds: number
   status: WorkflowRunStatus
   reason: WorkflowRunReason
+  delivery_status?: WorkflowDeliveryStatus
   message: string
   canceled_by?: ResourceActor
   session_id?: string
@@ -2160,6 +2642,18 @@ export type WorkflowRunDetail = {
    *
    */
   orchestrator_tokens_pending?: boolean
+  /**
+   * Published revision the run executes. Present for runs on a customer cluster.
+   */
+  revision?: string
+  /**
+   * When the cluster last confirmed this state. Present while the cluster cannot be reached.
+   */
+  observed_at?: string
+  /**
+   * A cancellation or deletion the cluster has not confirmed yet. The run may continue until then.
+   */
+  stop_requested?: "cancel" | "delete"
   created_at: string
   started_at?: string
   completed_at?: string
@@ -2188,6 +2682,15 @@ export type StartWorkflowRunRequest = {
    * Seconds a run may take. 0 means no timeout.
    */
   timeout_seconds?: number
+}
+
+/**
+ * A requested change the schedule's cluster has not confirmed. Until then the schedule keeps running as last confirmed.
+ *
+ */
+export type WorkflowSchedulePendingChange = {
+  action: "create" | "edit" | "suspend" | "delete"
+  requested_at: string
 }
 
 export type CreateWorkflowScheduleRequest = {
@@ -2246,6 +2749,7 @@ export type WorkflowSummary = {
   title: string
   summary: string
   updated_at: string
+  publication?: WorkflowPublication
 }
 
 export type WorkspaceWorkflow = {
@@ -2429,6 +2933,7 @@ export type SpanDetail = Span
  * Captured native activity with serialized JSON payloads for display without numeric precision loss.
  */
 export type SpanRecording = {
+  gap?: CapturedContentGap
   span: Span
   payload: AppPayload
   tool_error: string
@@ -2479,16 +2984,39 @@ export type McpGraphEdge = {
 export type SpanDetailResponse = {
   span: Span
   payload: SpanPayload
+  gap?: CapturedContentGap
+}
+
+/**
+ * Activity in the requested range that a cluster had no room to keep.
+ */
+export type ObservabilityGap = {
+  /**
+   * Events dropped in every interval that overlaps the range.
+   */
+  dropped: number
+  /**
+   * The latest intervals first. Older ones count only toward the total.
+   */
+  intervals: Array<ObservabilityGapInterval>
+}
+
+export type ObservabilityGapInterval = {
+  started_at: string
+  ended_at: string
+  dropped: number
 }
 
 export type ListProcessObservabilityResponse = {
   events: Array<ProcessObservabilityEvent>
   next_page_token: string
+  gap?: ObservabilityGap
 }
 
 export type ListProcessObservabilitySummaryResponse = {
   events: Array<ProcessObservabilityEventAggregated>
   next_page_token: string
+  gap?: ObservabilityGap
 }
 
 export type ProcessObservabilityEvent = {
@@ -2515,11 +3043,13 @@ export type ProcessObservabilityEventAggregated = {
 export type ListFileObservabilityResponse = {
   events: Array<FileObservabilityEvent>
   next_page_token: string
+  gap?: ObservabilityGap
 }
 
 export type ListFileObservabilitySummaryResponse = {
   events: Array<FileObservabilityEventAggregated>
   next_page_token: string
+  gap?: ObservabilityGap
 }
 
 export type FileObservabilityEvent = {
@@ -2546,11 +3076,13 @@ export type FileObservabilityEventAggregated = {
 export type ListNetworkObservabilityResponse = {
   events: Array<NetworkObservabilityEvent>
   next_page_token: string
+  gap?: ObservabilityGap
 }
 
 export type ListNetworkObservabilitySummaryResponse = {
   events: Array<NetworkObservabilityEventAggregated>
   next_page_token: string
+  gap?: ObservabilityGap
 }
 
 export type NetworkObservabilityEvent = {
@@ -2658,6 +3190,98 @@ export type CreateSecretRequest = {
   }
 }
 
+export type PrepareSecretCredentialRequest = {
+  /**
+   * New ID for this value. Reuse it only to repeat this request.
+   */
+  id: string
+  purpose: CredentialPurpose
+  key: SecretKey
+  /**
+   * Required for a new secret. A new value keeps the existing hosts.
+   */
+  hosts?: Array<SecretHost>
+  /**
+   * Required for a new value. ID of the credential to replace, from the secret's credential. The request is refused if another one is in use by now.
+   *
+   */
+  expected_revision?: string
+  /**
+   * Also allow the hosts in the agent's Workspace sandbox.
+   */
+  update_sandbox?: boolean
+}
+
+export type CredentialPurpose = "create" | "replace"
+
+export type PreparedCredential = {
+  id: string
+  /**
+   * Exact JSON bytes that authorize this credential. Check them, then include them unchanged in the encrypted value.
+   *
+   */
+  descriptor: string
+  encryption_key: JsonObject
+  /**
+   * RFC 7638 SHA-256 thumbprint of encryption_key.
+   */
+  fingerprint: string
+  cluster_name: string
+  warning?: SecretWarning
+}
+
+export type SubmitCredentialRequest = {
+  /**
+   * Compact JWE with RSA-OAEP-256 and A256GCM.
+   */
+  envelope: string
+}
+
+export type Credential = {
+  id: string
+  purpose: CredentialPurpose
+  state: CredentialState
+  problem?: CredentialProblem
+  /**
+   * Explanation to show as is.
+   */
+  message: string
+  can_cancel: boolean
+  submitted_at?: string
+  /**
+   * When AgentZ recorded that the cluster stored the value.
+   */
+  stored_at?: string
+  activated_at?: string
+}
+
+/**
+ * Queued values are encrypted in AgentZ. Stored values are in the cluster but not in use. The resource's own status reports whether an active value works.
+ *
+ */
+export type CredentialState =
+  | "prepared"
+  | "queued"
+  | "stored"
+  | "active"
+  | "replaced"
+  | "canceling"
+  | "canceled"
+  | "removing"
+  | "removed"
+  | "abandoned"
+
+/**
+ * Stops delivery until the credential is canceled.
+ */
+export type CredentialProblem =
+  | "invalid_envelope"
+  | "invalid_credential"
+  | "key_unavailable"
+  | "resource_gone"
+  | "conflict"
+  | "access_withdrawn"
+
 export type SecretListItem = {
   key: SecretKey
   created_by: ResourceActor
@@ -2671,6 +3295,7 @@ export type SecretListItem = {
   created_at: string
   last_refresh_time?: string
   token_expiry_time?: string
+  credential?: Credential
 }
 
 export type SecretWarning = {
@@ -2701,6 +3326,11 @@ export type WatchSecretsEvent = {
 }
 
 export type Sandbox = {
+  /**
+   * Opaque precondition for edits and deletion.
+   */
+  revision: string
+  state: "saved" | "applying" | "ready" | "failed"
   guardrails?: GuardrailAssignment
   name: SandboxName
   scope: ResourceScope
@@ -2738,8 +3368,19 @@ export type SandboxEnvironment = {
 }
 
 export type ListSandboxesResponse = {
+  /**
+   * Last confirmed state when live configuration is unavailable.
+   */
+  summaries?: Array<SandboxSummary>
   sandboxes: Array<Sandbox>
   next_page_token: string
+}
+
+export type SandboxSummary = {
+  name: SandboxName
+  revision: string
+  state: string
+  confirmed_at: string
 }
 
 export type CreateSandboxRequest = {
@@ -2856,14 +3497,20 @@ export type InferenceProviderFormats = Array<InferenceProviderFormat>
 
 export type OpenAiProviderConfig = {
   base_url?: string
+  allow_private_endpoint?: boolean
+  skip_tls_verify?: boolean
 }
 
 export type AnthropicProviderConfig = {
   base_url?: string
+  allow_private_endpoint?: boolean
+  skip_tls_verify?: boolean
 }
 
 export type GeminiProviderConfig = {
   base_url?: string
+  allow_private_endpoint?: boolean
+  skip_tls_verify?: boolean
 }
 
 export type VertexAiProviderConfig = {
@@ -2919,23 +3566,112 @@ export type InferenceProviderAzureCredentials = {
   client_secret?: string
 }
 
-export type InferenceProviderOAuthCredentials = {
-  access_token: string
-  refresh_token?: string
-  id_token?: string
-  expires_at?: string
+export type StartInferenceProviderAuthorizationRequest = {
+  id: string
+  kind: SubscriptionKind
 }
 
-export type CreateInferenceProviderOAuthTicketRequest = {
-  resource_version?: string
-  kind: "OpenAICodex" | "ClaudeSubscription"
+export type StartInferenceProviderReauthorizationRequest = {
+  id: string
+  kind: SubscriptionKind
+  resource_version: string
 }
 
-export type CreateInferenceProviderOAuthTicketResponse = {
-  ticket: string
-  expires_at: string
-  models: Array<InferenceModelSuggestion>
-  provenance: InferenceModelSuggestionsProvenance
+export type SubscriptionKind = "OpenAICodex" | "ClaudeSubscription"
+
+export type StartMcpConnectionAuthorizationRequest = {
+  /**
+   * New ID for this sign-in. Reuse it only to repeat this request.
+   */
+  id: string
+  name: McpConnectionName
+  endpoint: McpConnectionEndpoint
+  auth: McpConnectionOAuthAuth
+  client?: AuthorizationClient
+  redirect_url: AuthorizationRedirectUrl
+}
+
+export type StartMcpConnectionReauthorizationRequest = {
+  id: string
+  revision: string
+  client?: AuthorizationClient
+  redirect_url: AuthorizationRedirectUrl
+}
+
+export type StartSecretAuthorizationRequest = {
+  id: string
+  key: SecretKey
+  hosts: Array<SecretHost>
+  provider?: string
+  endpoint_url: string
+  auth: OAuthSettings
+  client?: AuthorizationClient
+  /**
+   * Also allow the hosts in the agent's Workspace sandbox.
+   */
+  update_sandbox?: boolean
+  redirect_url: AuthorizationRedirectUrl
+}
+
+/**
+ * The web app's OAuth callback address, at one of its allowed origins.
+ */
+export type AuthorizationRedirectUrl = string
+
+/**
+ * An OAuth client that was registered by hand. Hosted takes its values here. For a customer cluster send an empty object, then encrypt client_id and client_secret with the returned key.
+ *
+ */
+export type AuthorizationClient = {
+  client_id?: string
+}
+
+export type OAuthSettings = {
+  issuer?: string
+  authorization_endpoint?: string
+  token_endpoint?: string
+  registration_endpoint?: string
+  resource?: string
+  scopes?: Array<string>
+}
+
+export type DiscoverAuthorizationRequest = {
+  endpoint_url: string
+}
+
+export type DiscoveredAuthorization = {
+  oauth: OAuthSettings
+  supported_scopes: Array<string>
+}
+
+export type CompleteAuthorizationRequest = {
+  state: string
+  issuer?: string
+  error?: string
+}
+
+/**
+ * client_required waits for an encrypted client. failed is final, so start again.
+ *
+ */
+export type AuthorizationState = "client_required" | "waiting" | "completed" | "failed"
+
+export type AuthorizationChallenge = {
+  url: string
+  user_code?: string
+  interval_seconds?: number
+}
+
+export type Authorization = {
+  id: string
+  state: AuthorizationState
+  message: string
+  challenge?: AuthorizationChallenge
+  prepared?: PreparedCredential
+  credential?: Credential
+  models?: Array<InferenceModelSuggestion>
+  provenance?: InferenceModelSuggestionsProvenance
+  warning?: SecretWarning
 }
 
 export type InferenceProviderReadFields = {
@@ -3134,12 +3870,28 @@ export type InferenceProviderReadDiscriminator =
       kind: "AnthropicCompatible"
     } & AnthropicCompatibleInferenceProviderRead)
 
+export type PrepareInferenceProviderCredentialRequest = {
+  id: string
+  /**
+   * Required when replacing credentials on an existing provider.
+   */
+  resource_version?: string
+  provider: InferenceProviderWriteDiscriminator
+}
+
 export type CreateInferenceProviderRequest = {
   provider: InferenceProviderWriteDiscriminator
+  /**
+   * ID of the completed subscription sign-in.
+   */
   oauth_ticket?: string
 }
 
 export type UpdateInferenceProviderRequest = {
+  /**
+   * ID of the completed subscription sign-in.
+   */
+  oauth_ticket?: string
   resource_version: string
   provider: InferenceProviderWriteDiscriminator
 }
@@ -3157,7 +3909,11 @@ export type InferenceProvider = InferenceProviderReadFields &
     scope: ResourceScope
     created_by: ResourceActor
     last_modified_by: ResourceActor
+    /**
+     * Precondition for an edit or deletion. Empty until the cluster has created the provider.
+     */
     resource_version: string
+    credential?: Credential
     state: "Accepted" | "Ready" | "Degraded"
     conditions: Array<InferenceProviderCondition>
     model_count: number
@@ -3313,7 +4069,11 @@ export type McpConnectionTool = {
 }
 
 export type McpConnectionDetail = {
-  resource_version: string
+  /**
+   * Opaque precondition for deletion and new credentials.
+   */
+  revision: string
+  credential?: Credential
   can_reauthenticate: boolean
   /**
    * Whether the current principal may delete this connection in the selected scope.
@@ -3330,10 +4090,20 @@ export type McpConnectionDetail = {
   reason: McpConnectionReason
   message: string
   tool_catalog_ready: boolean
+  /**
+   * Tools found by the last successful discovery. While tool_catalog_ready is false they may be out of date, and an empty list does not mean the server has none.
+   *
+   */
   tools: Array<McpConnectionTool>
 }
 
 export type McpConnectionSummary = {
+  /**
+   * Opaque precondition for deletion. Empty until the cluster has created the connection.
+   *
+   */
+  revision: string
+  credential?: Credential
   /**
    * Whether the current principal may delete this connection in the selected scope.
    */
@@ -3349,6 +4119,9 @@ export type McpConnectionSummary = {
   reason: McpConnectionReason
   message: string
   tool_catalog_ready: boolean
+  /**
+   * Tools found by the last successful discovery.
+   */
   tool_count: number
 }
 
@@ -3402,6 +4175,7 @@ export type McpConnectionCookieLocation = {
 export type McpConnectionReason =
   | "Ready"
   | "ProbePending"
+  | "CredentialPending"
   | "Unreachable"
   | "InvalidCredentials"
   | "ProtocolError"
@@ -3410,6 +4184,10 @@ export type McpConnectionReason =
 export type McpConnectionLifecycle = "Accepted" | "Ready" | "Error"
 
 export type ListMcpConnectionsResponse = {
+  /**
+   * Last confirmed state when live configuration is unavailable.
+   */
+  summaries?: Array<McpConnectionConfirmation>
   mcp_connections: Array<McpConnectionSummary>
   next_page_token: string
 }
@@ -3420,6 +4198,28 @@ export type WatchMcpConnectionsRequest = {
 
 export type WatchMcpConnectionsEvent = {
   mcp_connections: Array<McpConnectionSummary>
+}
+
+export type McpConnectionConfirmation = {
+  name: McpConnectionName
+  state: McpConnectionLifecycle
+  confirmed_at: string
+}
+
+export type PrepareMcpConnectionCredentialRequest = {
+  id: string
+  name: McpConnectionName
+  endpoint: McpConnectionEndpoint
+  auth: McpConnectionBearerAuth
+}
+
+export type PrepareMcpConnectionReplacementRequest = {
+  id: string
+  /**
+   * ID of the credential to replace, from the connection's credential. The request is refused if another one is in use by now.
+   *
+   */
+  expected_revision: string
 }
 
 export type CreateMcpConnectionRequest = {
@@ -3523,6 +4323,7 @@ export type DashboardWidget = DashboardWidgetDefinition & {
 }
 
 export type Dashboard = {
+  revision: string
   name: DashboardName
   title: string
   agent_name: AgentName
@@ -3997,6 +4798,7 @@ export type GuardrailEvent = {
    * Complete JSON request captured before gateway checks. Returned only on event detail with authorized Lens access.
    */
   request_body?: string
+  request_gap?: CapturedContentGap
 }
 
 /**
@@ -4542,10 +5344,54 @@ export type JsonObjectWritable = {
   [key: string]: JsonValueWritable
 }
 
-export type CreateInferenceProviderOAuthTicketRequestWritable = {
-  resource_version?: string
-  kind: "OpenAICodex" | "ClaudeSubscription"
-  credentials: InferenceProviderOAuthCredentials
+export type StartMcpConnectionAuthorizationRequestWritable = {
+  /**
+   * New ID for this sign-in. Reuse it only to repeat this request.
+   */
+  id: string
+  name: McpConnectionName
+  endpoint: McpConnectionEndpoint
+  auth: McpConnectionOAuthAuth
+  client?: AuthorizationClientWritable
+  redirect_url: AuthorizationRedirectUrl
+}
+
+export type StartMcpConnectionReauthorizationRequestWritable = {
+  id: string
+  revision: string
+  client?: AuthorizationClientWritable
+  redirect_url: AuthorizationRedirectUrl
+}
+
+export type StartSecretAuthorizationRequestWritable = {
+  id: string
+  key: SecretKey
+  hosts: Array<SecretHost>
+  provider?: string
+  endpoint_url: string
+  auth: OAuthSettings
+  client?: AuthorizationClientWritable
+  /**
+   * Also allow the hosts in the agent's Workspace sandbox.
+   */
+  update_sandbox?: boolean
+  redirect_url: AuthorizationRedirectUrl
+}
+
+/**
+ * An OAuth client that was registered by hand. Hosted takes its values here. For a customer cluster send an empty object, then encrypt client_id and client_secret with the returned key.
+ *
+ */
+export type AuthorizationClientWritable = {
+  client_id?: string
+  client_secret?: string
+}
+
+export type CompleteAuthorizationRequestWritable = {
+  state: string
+  code?: string
+  issuer?: string
+  error?: string
 }
 
 export type OpenAiInferenceProviderWriteWritable = {
@@ -4652,22 +5498,85 @@ export type InferenceProviderWriteDiscriminatorWritable =
       kind: "AnthropicCompatible"
     } & AnthropicCompatibleInferenceProviderWriteWritable)
 
+export type PrepareInferenceProviderCredentialRequestWritable = {
+  id: string
+  /**
+   * Required when replacing credentials on an existing provider.
+   */
+  resource_version?: string
+  provider: InferenceProviderWriteDiscriminatorWritable
+}
+
 export type CreateInferenceProviderRequestWritable = {
   provider: InferenceProviderWriteDiscriminatorWritable
+  /**
+   * ID of the completed subscription sign-in.
+   */
   oauth_ticket?: string
 }
 
 export type UpdateInferenceProviderRequestWritable = {
+  /**
+   * ID of the completed subscription sign-in.
+   */
   oauth_ticket?: string
   resource_version: string
   provider: InferenceProviderWriteDiscriminatorWritable
 }
 
 /**
+ * Use the same UUID and unchanged request to resolve an interrupted save.
+ */
+export type ConfigurationOperation = string
+
+/**
+ * Use the same UUID and unchanged request to resolve an interrupted save.
+ */
+export type AgentOperation = string
+
+/**
+ * Use the same UUID and unchanged request to resolve an interrupted save. Applies to schedules on customer clusters.
+ */
+export type WorkflowScheduleOperation = string
+
+/**
+ * The schedule's `revision` the edit was based on. Omit it to edit the current revision. Applies to schedules on customer clusters.
+ */
+export type WorkflowScheduleRevision = string
+
+/**
+ * Revision the edit was based on. Omit it to edit the current revision.
+ */
+export type AgentRevision = string
+
+/**
+ * Exact revision from the original live configuration, including quotes.
+ */
+export type ConfigurationRevision = string
+
+/**
  * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
  *
  */
 export type WorkspaceIdHeader = string
+
+/**
+ * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+ *
+ */
+export type InstallationIdHeader = string
+
+export type AuthorizationIdPath = string
+
+/**
+ * Stable installation ID.
+ */
+export type ClusterIdPath = string
+
+/**
+ * ID the client chose when preparing the credential.
+ */
+export type CredentialIdPath = string
 
 /**
  * Stable Workspace ID.
@@ -4899,6 +5808,11 @@ export type FromDateQuery = string
  * Inclusive upper bound for MCP tool activity date.
  */
 export type ToDateQuery = string
+
+/**
+ * Definition revision returned by getDashboard.
+ */
+export type DashboardRevisionQuery = string
 
 /**
  * Dashboard name.
@@ -5553,6 +6467,14 @@ export type GetDelegationCatalogData = {
      * Include unhealthy resources when rechecking an existing grant's permissions. New consent must use the healthy catalog.
      */
     include_unavailable?: boolean
+    /**
+     * Restrict a refresh check to the approved Copilot export grant. Requires client_id.
+     */
+    refresh_grant_id?: string
+    /**
+     * Registered client that owns the grant being refreshed.
+     */
+    client_id?: string
   }
   url: "/api/delegations/catalog"
 }
@@ -6686,6 +7608,616 @@ export type EnsureTenantResponses = {
 
 export type EnsureTenantResponse = EnsureTenantResponses[keyof EnsureTenantResponses]
 
+export type ListClustersData = {
+  body?: never
+  path?: never
+  query?: never
+  url: "/api/cluster"
+}
+
+export type ListClustersErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type ListClustersError = ListClustersErrors[keyof ListClustersErrors]
+
+export type ListClustersResponses = {
+  /**
+   * Registered clusters and their current enrollments.
+   */
+  200: ListClustersResponse
+}
+
+export type ListClustersResponse2 = ListClustersResponses[keyof ListClustersResponses]
+
+export type WatchClustersData = {
+  body?: never
+  path?: never
+  query?: {
+    cluster_id?: string
+  }
+  url: "/api/cluster/watch"
+}
+
+export type WatchClustersErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type WatchClustersError = WatchClustersErrors[keyof WatchClustersErrors]
+
+export type WatchClustersResponses = {
+  /**
+   * Cluster snapshots and changes.
+   */
+  200: WatchClustersEvent
+}
+
+export type WatchClustersResponse = WatchClustersResponses[keyof WatchClustersResponses]
+
+export type DeleteClusterData = {
+  body?: never
+  path: {
+    /**
+     * Stable installation ID.
+     */
+    clusterId: string
+  }
+  query?: never
+  url: "/api/cluster/{clusterId}"
+}
+
+export type DeleteClusterErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type DeleteClusterError = DeleteClusterErrors[keyof DeleteClusterErrors]
+
+export type DeleteClusterResponses = {
+  /**
+   * Deletion was requested.
+   */
+  202: Cluster
+}
+
+export type DeleteClusterResponse = DeleteClusterResponses[keyof DeleteClusterResponses]
+
+export type GetClusterData = {
+  body?: never
+  path: {
+    /**
+     * Stable installation ID.
+     */
+    clusterId: string
+  }
+  query?: never
+  url: "/api/cluster/{clusterId}"
+}
+
+export type GetClusterErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type GetClusterError = GetClusterErrors[keyof GetClusterErrors]
+
+export type GetClusterResponses = {
+  /**
+   * Registered cluster and its current enrollment.
+   */
+  200: Cluster
+}
+
+export type GetClusterResponse = GetClusterResponses[keyof GetClusterResponses]
+
+export type AbandonClusterData = {
+  body?: never
+  path: {
+    /**
+     * Stable installation ID.
+     */
+    clusterId: string
+  }
+  query?: never
+  url: "/api/cluster/{clusterId}/abandon"
+}
+
+export type AbandonClusterErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type AbandonClusterError = AbandonClusterErrors[keyof AbandonClusterErrors]
+
+export type AbandonClusterResponses = {
+  /**
+   * The cluster was abandoned.
+   */
+  200: Cluster
+}
+
+export type AbandonClusterResponse = AbandonClusterResponses[keyof AbandonClusterResponses]
+
+export type ListClusterInheritedResourcesData = {
+  body?: never
+  path: {
+    /**
+     * Stable installation ID.
+     */
+    clusterId: string
+    resourceType: InheritedResourceType
+  }
+  query?: never
+  url: "/api/cluster/{clusterId}/inherited-resource/{resourceType}"
+}
+
+export type ListClusterInheritedResourcesErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type ListClusterInheritedResourcesError =
+  ListClusterInheritedResourcesErrors[keyof ListClusterInheritedResourcesErrors]
+
+export type ListClusterInheritedResourcesResponses = {
+  /**
+   * Organisation resources on this cluster.
+   */
+  200: ListWorkspaceInheritedResourcesResponse
+}
+
+export type ListClusterInheritedResourcesResponse =
+  ListClusterInheritedResourcesResponses[keyof ListClusterInheritedResourcesResponses]
+
+export type ListUnavailableClusterFeaturesData = {
+  body?: never
+  path: {
+    /**
+     * Stable installation ID.
+     */
+    clusterId: string
+  }
+  query?: never
+  url: "/api/cluster/{clusterId}/unavailable-features"
+}
+
+export type ListUnavailableClusterFeaturesErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type ListUnavailableClusterFeaturesError =
+  ListUnavailableClusterFeaturesErrors[keyof ListUnavailableClusterFeaturesErrors]
+
+export type ListUnavailableClusterFeaturesResponses = {
+  /**
+   * Features incompatible with this version of AgentZ.
+   */
+  200: Array<ClusterFeature>
+}
+
+export type ListUnavailableClusterFeaturesResponse =
+  ListUnavailableClusterFeaturesResponses[keyof ListUnavailableClusterFeaturesResponses]
+
+export type GetClusterReadinessData = {
+  body?: never
+  path: {
+    /**
+     * Stable installation ID.
+     */
+    clusterId: string
+  }
+  query?: never
+  url: "/api/cluster/{clusterId}/readiness"
+}
+
+export type GetClusterReadinessErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type GetClusterReadinessError = GetClusterReadinessErrors[keyof GetClusterReadinessErrors]
+
+export type GetClusterReadinessResponses = {
+  /**
+   * Readiness reported by the worker for this request.
+   */
+  200: ClusterReadiness
+}
+
+export type GetClusterReadinessResponse =
+  GetClusterReadinessResponses[keyof GetClusterReadinessResponses]
+
+export type SetClusterPlacementData = {
+  body: {
+    enabled: boolean
+  }
+  path: {
+    /**
+     * Stable installation ID.
+     */
+    clusterId: string
+  }
+  query?: never
+  url: "/api/cluster/{clusterId}/placement"
+}
+
+export type SetClusterPlacementErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type SetClusterPlacementError = SetClusterPlacementErrors[keyof SetClusterPlacementErrors]
+
+export type SetClusterPlacementResponses = {
+  /**
+   * Updated cluster.
+   */
+  200: Cluster
+}
+
+export type SetClusterPlacementResponse =
+  SetClusterPlacementResponses[keyof SetClusterPlacementResponses]
+
+export type CreateClusterEnrollmentData = {
+  body?: never
+  path: {
+    /**
+     * Stable installation ID.
+     */
+    clusterId: string
+  }
+  query?: never
+  url: "/api/cluster/{clusterId}/enrollment"
+}
+
+export type CreateClusterEnrollmentErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type CreateClusterEnrollmentError =
+  CreateClusterEnrollmentErrors[keyof CreateClusterEnrollmentErrors]
+
+export type CreateClusterEnrollmentResponses = {
+  /**
+   * Invitation issued. The invitation token is returned only once.
+   */
+  201: CreateClusterEnrollmentResponse
+}
+
+export type CreateClusterEnrollmentResponse2 =
+  CreateClusterEnrollmentResponses[keyof CreateClusterEnrollmentResponses]
+
+export type DisconnectClusterData = {
+  body?: never
+  path: {
+    /**
+     * Stable installation ID.
+     */
+    clusterId: string
+  }
+  query?: never
+  url: "/api/cluster/{clusterId}/disconnect"
+}
+
+export type DisconnectClusterErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type DisconnectClusterError = DisconnectClusterErrors[keyof DisconnectClusterErrors]
+
+export type DisconnectClusterResponses = {
+  /**
+   * Cluster access has ended.
+   */
+  200: Cluster
+}
+
+export type DisconnectClusterResponse = DisconnectClusterResponses[keyof DisconnectClusterResponses]
+
+export type ApproveClusterEncryptionKeyData = {
+  body: ClusterEncryptionKeyRequest
+  path: {
+    /**
+     * Stable installation ID.
+     */
+    clusterId: string
+  }
+  query?: never
+  url: "/api/cluster/{clusterId}/encryption-key/approve"
+}
+
+export type ApproveClusterEncryptionKeyErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type ApproveClusterEncryptionKeyError =
+  ApproveClusterEncryptionKeyErrors[keyof ApproveClusterEncryptionKeyErrors]
+
+export type ApproveClusterEncryptionKeyResponses = {
+  /**
+   * Updated cluster.
+   */
+  200: Cluster
+}
+
+export type ApproveClusterEncryptionKeyResponse =
+  ApproveClusterEncryptionKeyResponses[keyof ApproveClusterEncryptionKeyResponses]
+
+export type ReplaceClusterEncryptionKeyData = {
+  body: ClusterEncryptionKeyRequest
+  path: {
+    /**
+     * Stable installation ID.
+     */
+    clusterId: string
+  }
+  query?: never
+  url: "/api/cluster/{clusterId}/encryption-key/replace"
+}
+
+export type ReplaceClusterEncryptionKeyErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type ReplaceClusterEncryptionKeyError =
+  ReplaceClusterEncryptionKeyErrors[keyof ReplaceClusterEncryptionKeyErrors]
+
+export type ReplaceClusterEncryptionKeyResponses = {
+  /**
+   * The cluster was asked for a new key.
+   */
+  202: Cluster
+}
+
+export type ReplaceClusterEncryptionKeyResponse =
+  ReplaceClusterEncryptionKeyResponses[keyof ReplaceClusterEncryptionKeyResponses]
+
 export type ListWorkspacesData = {
   body?: never
   path?: never
@@ -6726,6 +8258,9 @@ export type ListWorkspacesResponse2 = ListWorkspacesResponses[keyof ListWorkspac
 
 export type CreateWorkspaceData = {
   body: CreateWorkspaceRequest
+  headers?: {
+    "Idempotency-Key"?: string
+  }
   path?: never
   query?: never
   url: "/api/workspace"
@@ -6769,6 +8304,52 @@ export type CreateWorkspaceResponses = {
 }
 
 export type CreateWorkspaceResponse = CreateWorkspaceResponses[keyof CreateWorkspaceResponses]
+
+export type WatchWorkspaceHealthData = {
+  body?: never
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+  }
+  path?: never
+  query?: never
+  url: "/api/workspace/health/watch"
+}
+
+export type WatchWorkspaceHealthErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type WatchWorkspaceHealthError = WatchWorkspaceHealthErrors[keyof WatchWorkspaceHealthErrors]
+
+export type WatchWorkspaceHealthResponses = {
+  /**
+   * Workspace health changes.
+   */
+  200: WatchWorkspaceHealthEvent
+}
+
+export type WatchWorkspaceHealthResponse =
+  WatchWorkspaceHealthResponses[keyof WatchWorkspaceHealthResponses]
 
 export type ListWorkspaceMemberCandidatesData = {
   body?: never
@@ -6924,6 +8505,10 @@ export type ListWorkspaceInheritedResourcesErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type ListWorkspaceInheritedResourcesError =
@@ -6979,6 +8564,10 @@ export type ReplaceWorkspaceInheritedResourcesErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type ReplaceWorkspaceInheritedResourcesError =
@@ -7144,6 +8733,12 @@ export type ListAgentsResponse2 = ListAgentsResponses[keyof ListAgentsResponses]
 
 export type CreateAgentData = {
   body: CreateAgentRequest
+  headers?: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key"?: string
+  }
   path?: never
   query?: never
   url: "/api/agent"
@@ -7175,6 +8770,10 @@ export type CreateAgentErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type CreateAgentError = CreateAgentErrors[keyof CreateAgentErrors]
@@ -7380,6 +8979,16 @@ export type DeleteAgentResponses = {
 
 export type UpdateAgentData = {
   body: UpdateAgentRequest
+  headers?: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key"?: string
+    /**
+     * Revision the edit was based on. Omit it to edit the current revision.
+     */
+    "If-Match"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -7421,6 +9030,10 @@ export type UpdateAgentErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type UpdateAgentError = UpdateAgentErrors[keyof UpdateAgentErrors]
@@ -8009,6 +9622,10 @@ export type StatAgentFileResponse = StatAgentFileResponses[keyof StatAgentFileRe
 
 export type ReadAgentFileRawData = {
   body?: never
+  headers?: {
+    Range?: string
+    "If-Match"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -8035,9 +9652,17 @@ export type ReadAgentFileRawErrors = {
    */
   404: Error
   /**
+   * The file changed since the ETag was read.
+   */
+  412: unknown
+  /**
    * Request validation failed.
    */
   413: Error
+  /**
+   * The range is outside the file.
+   */
+  416: unknown
   /**
    * Unexpected server error.
    */
@@ -8051,6 +9676,10 @@ export type ReadAgentFileRawResponses = {
    * Raw file content.
    */
   200: Blob | File
+  /**
+   * The requested range.
+   */
+  206: Blob | File
 }
 
 export type ReadAgentFileRawResponse = ReadAgentFileRawResponses[keyof ReadAgentFileRawResponses]
@@ -8415,9 +10044,23 @@ export type WakeAgentErrors = {
    */
   403: Error
   /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type WakeAgentError = WakeAgentErrors[keyof WakeAgentErrors]
@@ -8926,6 +10569,11 @@ export type PreviewImmutableSkillImportData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
   query?: never
@@ -8949,6 +10597,10 @@ export type PreviewImmutableSkillImportErrors = {
    * The request body does not match the operation schema.
    */
   422: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type PreviewImmutableSkillImportError =
@@ -8982,6 +10634,15 @@ export type ImportImmutableSkillsData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key"?: string
   }
   path?: never
   query?: never
@@ -8994,6 +10655,11 @@ export type ImportImmutableSkillsErrors = {
    */
   400: Error
   /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
    * Request body or expanded content exceeds a documented limit.
    */
   413: Error
@@ -9005,6 +10671,10 @@ export type ImportImmutableSkillsErrors = {
    * The request body does not match the operation schema.
    */
   422: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type ImportImmutableSkillsError =
@@ -9028,6 +10698,15 @@ export type DeleteImmutableSkillsData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key"?: string
   }
   path?: never
   query?: never
@@ -9061,12 +10740,20 @@ export type DeleteImmutableSkillsErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type DeleteImmutableSkillsError =
   DeleteImmutableSkillsErrors[keyof DeleteImmutableSkillsErrors]
 
 export type DeleteImmutableSkillsResponses = {
+  /**
+   * Deletion requested. Cleanup awaits confirmation from the target.
+   */
+  202: unknown
   /**
    * Skills deleted.
    */
@@ -9084,6 +10771,11 @@ export type ListSkillsData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
   query?: {
@@ -9125,6 +10817,10 @@ export type ListSkillsErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type ListSkillsError = ListSkillsErrors[keyof ListSkillsErrors]
@@ -9146,6 +10842,15 @@ export type CreateSkillData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key"?: string
   }
   path?: never
   query?: never
@@ -9157,6 +10862,11 @@ export type CreateSkillErrors = {
    * Request validation failed.
    */
   400: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
   /**
    * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
    *
@@ -9174,6 +10884,10 @@ export type CreateSkillErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type CreateSkillError = CreateSkillErrors[keyof CreateSkillErrors]
@@ -9195,9 +10909,18 @@ export type ListImmutableSkillSummariesData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
   query?: {
+    /**
+     * Return dated summaries if the live configuration cannot be read.
+     */
+    allow_summary?: boolean
     /**
      * Optional Agent name.
      */
@@ -9236,6 +10959,10 @@ export type ListImmutableSkillSummariesErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type ListImmutableSkillSummariesError =
@@ -9259,6 +10986,11 @@ export type ExportImmutableSkillsData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
   query?: never
@@ -9287,6 +11019,10 @@ export type ExportImmutableSkillsErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type ExportImmutableSkillsError =
@@ -9310,6 +11046,19 @@ export type DeleteSkillData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key"?: string
+    /**
+     * Revision the edit was based on. Omit it to edit the current revision.
+     */
+    "If-Match"?: string
   }
   path: {
     /**
@@ -9340,11 +11089,19 @@ export type DeleteSkillErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type DeleteSkillError = DeleteSkillErrors[keyof DeleteSkillErrors]
 
 export type DeleteSkillResponses = {
+  /**
+   * Deletion requested. Cleanup awaits confirmation from the target.
+   */
+  202: unknown
   /**
    * Skill deleted.
    */
@@ -9361,6 +11118,19 @@ export type UpdateSkillData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key"?: string
+    /**
+     * Revision the edit was based on. Omit it to edit the current revision.
+     */
+    "If-Match"?: string
   }
   path: {
     /**
@@ -9399,6 +11169,10 @@ export type UpdateSkillErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type UpdateSkillError = UpdateSkillErrors[keyof UpdateSkillErrors]
@@ -9420,6 +11194,11 @@ export type GetSkillReferencesData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path: {
     /**
@@ -9447,6 +11226,10 @@ export type GetSkillReferencesErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type GetSkillReferencesError = GetSkillReferencesErrors[keyof GetSkillReferencesErrors]
@@ -9469,6 +11252,11 @@ export type ListImmutableSkillVersionsData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path: {
     /**
@@ -9496,6 +11284,10 @@ export type ListImmutableSkillVersionsErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type ListImmutableSkillVersionsError =
@@ -10318,6 +12110,376 @@ export type DeleteSecretResponses = {
 
 export type DeleteSecretResponse = DeleteSecretResponses[keyof DeleteSecretResponses]
 
+export type StartSecretAuthorizationData = {
+  body: StartSecretAuthorizationRequestWritable
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+  }
+  query?: never
+  url: "/api/secret/{agentName}/authorization"
+}
+
+export type StartSecretAuthorizationErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type StartSecretAuthorizationError =
+  StartSecretAuthorizationErrors[keyof StartSecretAuthorizationErrors]
+
+export type StartSecretAuthorizationResponses = {
+  /**
+   * What the person needs to approve access.
+   */
+  200: Authorization
+}
+
+export type StartSecretAuthorizationResponse =
+  StartSecretAuthorizationResponses[keyof StartSecretAuthorizationResponses]
+
+export type DiscoverSecretAuthorizationData = {
+  body: DiscoverAuthorizationRequest
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+  }
+  query?: never
+  url: "/api/secret/{agentName}/authorization/discovery"
+}
+
+export type DiscoverSecretAuthorizationErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type DiscoverSecretAuthorizationError =
+  DiscoverSecretAuthorizationErrors[keyof DiscoverSecretAuthorizationErrors]
+
+export type DiscoverSecretAuthorizationResponses = {
+  /**
+   * Public OAuth settings.
+   */
+  200: DiscoveredAuthorization
+}
+
+export type DiscoverSecretAuthorizationResponse =
+  DiscoverSecretAuthorizationResponses[keyof DiscoverSecretAuthorizationResponses]
+
+export type PrepareSecretCredentialData = {
+  body: PrepareSecretCredentialRequest
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+  }
+  query?: never
+  url: "/api/secret/{agentName}/credential"
+}
+
+export type PrepareSecretCredentialErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type PrepareSecretCredentialError =
+  PrepareSecretCredentialErrors[keyof PrepareSecretCredentialErrors]
+
+export type PrepareSecretCredentialResponses = {
+  /**
+   * The authorized descriptor and encryption key.
+   */
+  200: PreparedCredential
+}
+
+export type PrepareSecretCredentialResponse =
+  PrepareSecretCredentialResponses[keyof PrepareSecretCredentialResponses]
+
+export type GetSecretCredentialData = {
+  body?: never
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/secret/{agentName}/credential/{credentialId}"
+}
+
+export type GetSecretCredentialErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type GetSecretCredentialError = GetSecretCredentialErrors[keyof GetSecretCredentialErrors]
+
+export type GetSecretCredentialResponses = {
+  /**
+   * Current progress.
+   */
+  200: Credential
+}
+
+export type GetSecretCredentialResponse =
+  GetSecretCredentialResponses[keyof GetSecretCredentialResponses]
+
+export type SubmitSecretCredentialData = {
+  body: SubmitCredentialRequest
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/secret/{agentName}/credential/{credentialId}"
+}
+
+export type SubmitSecretCredentialErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Request body or expanded content exceeds a documented limit.
+   */
+  413: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type SubmitSecretCredentialError =
+  SubmitSecretCredentialErrors[keyof SubmitSecretCredentialErrors]
+
+export type SubmitSecretCredentialResponses = {
+  /**
+   * The encrypted value is saved.
+   */
+  202: Credential
+}
+
+export type SubmitSecretCredentialResponse =
+  SubmitSecretCredentialResponses[keyof SubmitSecretCredentialResponses]
+
+export type CancelSecretCredentialData = {
+  body?: never
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/secret/{agentName}/credential/{credentialId}/cancel"
+}
+
+export type CancelSecretCredentialErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type CancelSecretCredentialError =
+  CancelSecretCredentialErrors[keyof CancelSecretCredentialErrors]
+
+export type CancelSecretCredentialResponses = {
+  /**
+   * Cancellation is saved.
+   */
+  202: Credential
+}
+
+export type CancelSecretCredentialResponse =
+  CancelSecretCredentialResponses[keyof CancelSecretCredentialResponses]
+
 export type ListSandboxesData = {
   body?: never
   headers?: {
@@ -10326,9 +12488,18 @@ export type ListSandboxesData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
   query?: {
+    /**
+     * Return dated summaries if the live configuration cannot be read.
+     */
+    allow_summary?: boolean
     /**
      * Maximum number of items to return.
      */
@@ -10366,6 +12537,10 @@ export type ListSandboxesErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type ListSandboxesError = ListSandboxesErrors[keyof ListSandboxesErrors]
@@ -10381,12 +12556,21 @@ export type ListSandboxesResponse2 = ListSandboxesResponses[keyof ListSandboxesR
 
 export type CreateSandboxData = {
   body: CreateSandboxRequest
-  headers?: {
+  headers: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
   query?: never
@@ -10423,6 +12607,10 @@ export type CreateSandboxErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type CreateSandboxError = CreateSandboxErrors[keyof CreateSandboxErrors]
@@ -10436,6 +12624,563 @@ export type CreateSandboxResponses = {
 
 export type CreateSandboxResponse = CreateSandboxResponses[keyof CreateSandboxResponses]
 
+export type PrepareInferenceProviderCredentialData = {
+  body: PrepareInferenceProviderCredentialRequestWritable
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path?: never
+  query?: never
+  url: "/api/inference/provider/credential"
+}
+
+export type PrepareInferenceProviderCredentialErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type PrepareInferenceProviderCredentialError =
+  PrepareInferenceProviderCredentialErrors[keyof PrepareInferenceProviderCredentialErrors]
+
+export type PrepareInferenceProviderCredentialResponses = {
+  /**
+   * The authorized descriptor and encryption key.
+   */
+  200: PreparedCredential
+}
+
+export type PrepareInferenceProviderCredentialResponse =
+  PrepareInferenceProviderCredentialResponses[keyof PrepareInferenceProviderCredentialResponses]
+
+export type GetInferenceProviderCredentialData = {
+  body?: never
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/inference/provider/credential/{credentialId}"
+}
+
+export type GetInferenceProviderCredentialErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type GetInferenceProviderCredentialError =
+  GetInferenceProviderCredentialErrors[keyof GetInferenceProviderCredentialErrors]
+
+export type GetInferenceProviderCredentialResponses = {
+  /**
+   * Current progress.
+   */
+  200: Credential
+}
+
+export type GetInferenceProviderCredentialResponse =
+  GetInferenceProviderCredentialResponses[keyof GetInferenceProviderCredentialResponses]
+
+export type SubmitInferenceProviderCredentialData = {
+  body: SubmitCredentialRequest
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/inference/provider/credential/{credentialId}"
+}
+
+export type SubmitInferenceProviderCredentialErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Request body or expanded content exceeds a documented limit.
+   */
+  413: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type SubmitInferenceProviderCredentialError =
+  SubmitInferenceProviderCredentialErrors[keyof SubmitInferenceProviderCredentialErrors]
+
+export type SubmitInferenceProviderCredentialResponses = {
+  /**
+   * The encrypted value is saved.
+   */
+  202: Credential
+}
+
+export type SubmitInferenceProviderCredentialResponse =
+  SubmitInferenceProviderCredentialResponses[keyof SubmitInferenceProviderCredentialResponses]
+
+export type CancelInferenceProviderCredentialData = {
+  body?: never
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/inference/provider/credential/{credentialId}/cancel"
+}
+
+export type CancelInferenceProviderCredentialErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type CancelInferenceProviderCredentialError =
+  CancelInferenceProviderCredentialErrors[keyof CancelInferenceProviderCredentialErrors]
+
+export type CancelInferenceProviderCredentialResponses = {
+  /**
+   * Cancellation is saved.
+   */
+  202: Credential
+}
+
+export type CancelInferenceProviderCredentialResponse =
+  CancelInferenceProviderCredentialResponses[keyof CancelInferenceProviderCredentialResponses]
+
+export type PrepareInferenceProviderReplacementData = {
+  body: PrepareInferenceProviderCredentialRequestWritable
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * Stable inference provider ID.
+     */
+    providerName: InferenceProviderName
+  }
+  query?: never
+  url: "/api/inference/provider/{providerName}/credential"
+}
+
+export type PrepareInferenceProviderReplacementErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type PrepareInferenceProviderReplacementError =
+  PrepareInferenceProviderReplacementErrors[keyof PrepareInferenceProviderReplacementErrors]
+
+export type PrepareInferenceProviderReplacementResponses = {
+  /**
+   * The authorized descriptor and encryption key.
+   */
+  200: PreparedCredential
+}
+
+export type PrepareInferenceProviderReplacementResponse =
+  PrepareInferenceProviderReplacementResponses[keyof PrepareInferenceProviderReplacementResponses]
+
+export type GetInferenceProviderReplacementData = {
+  body?: never
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * Stable inference provider ID.
+     */
+    providerName: InferenceProviderName
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/inference/provider/{providerName}/credential/{credentialId}"
+}
+
+export type GetInferenceProviderReplacementErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type GetInferenceProviderReplacementError =
+  GetInferenceProviderReplacementErrors[keyof GetInferenceProviderReplacementErrors]
+
+export type GetInferenceProviderReplacementResponses = {
+  /**
+   * Current progress.
+   */
+  200: Credential
+}
+
+export type GetInferenceProviderReplacementResponse =
+  GetInferenceProviderReplacementResponses[keyof GetInferenceProviderReplacementResponses]
+
+export type SubmitInferenceProviderReplacementData = {
+  body: SubmitCredentialRequest
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * Stable inference provider ID.
+     */
+    providerName: InferenceProviderName
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/inference/provider/{providerName}/credential/{credentialId}"
+}
+
+export type SubmitInferenceProviderReplacementErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Request body or expanded content exceeds a documented limit.
+   */
+  413: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type SubmitInferenceProviderReplacementError =
+  SubmitInferenceProviderReplacementErrors[keyof SubmitInferenceProviderReplacementErrors]
+
+export type SubmitInferenceProviderReplacementResponses = {
+  /**
+   * The encrypted value is saved.
+   */
+  202: Credential
+}
+
+export type SubmitInferenceProviderReplacementResponse =
+  SubmitInferenceProviderReplacementResponses[keyof SubmitInferenceProviderReplacementResponses]
+
+export type CancelInferenceProviderReplacementData = {
+  body?: never
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * Stable inference provider ID.
+     */
+    providerName: InferenceProviderName
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/inference/provider/{providerName}/credential/{credentialId}/cancel"
+}
+
+export type CancelInferenceProviderReplacementErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type CancelInferenceProviderReplacementError =
+  CancelInferenceProviderReplacementErrors[keyof CancelInferenceProviderReplacementErrors]
+
+export type CancelInferenceProviderReplacementResponses = {
+  /**
+   * Cancellation is saved.
+   */
+  202: Credential
+}
+
+export type CancelInferenceProviderReplacementResponse =
+  CancelInferenceProviderReplacementResponses[keyof CancelInferenceProviderReplacementResponses]
+
 export type ListInferenceProvidersData = {
   body?: never
   headers?: {
@@ -10444,6 +13189,11 @@ export type ListInferenceProvidersData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
   query?: {
@@ -10485,12 +13235,21 @@ export type ListInferenceProvidersResponse2 =
 
 export type CreateInferenceProviderData = {
   body: CreateInferenceProviderRequestWritable
-  headers?: {
+  headers: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
   query?: never
@@ -10534,21 +13293,26 @@ export type CreateInferenceProviderResponses = {
 export type CreateInferenceProviderResponse =
   CreateInferenceProviderResponses[keyof CreateInferenceProviderResponses]
 
-export type CreateInferenceProviderOAuthTicketData = {
-  body: CreateInferenceProviderOAuthTicketRequestWritable
+export type StartInferenceProviderAuthorizationData = {
+  body: StartInferenceProviderAuthorizationRequest
   headers?: {
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
   query?: never
-  url: "/api/inference/provider/oauth-ticket"
+  url: "/api/inference/provider/authorization"
 }
 
-export type CreateInferenceProviderOAuthTicketErrors = {
+export type StartInferenceProviderAuthorizationErrors = {
   /**
    * Request validation failed.
    */
@@ -10558,60 +13322,14 @@ export type CreateInferenceProviderOAuthTicketErrors = {
    */
   401: Error
   /**
-   * The request Content-Type is not supported by this operation.
+   * The authenticated principal lacks authority for this operation.
    */
-  415: Error
+  403: Error
   /**
-   * The request body does not match the operation schema.
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
    */
-  422: Error
-  /**
-   * Unexpected server error.
-   */
-  500: Error
-}
-
-export type CreateInferenceProviderOAuthTicketError =
-  CreateInferenceProviderOAuthTicketErrors[keyof CreateInferenceProviderOAuthTicketErrors]
-
-export type CreateInferenceProviderOAuthTicketResponses = {
-  /**
-   * Single-use provider ticket and non-secret model metadata.
-   */
-  201: CreateInferenceProviderOAuthTicketResponse
-}
-
-export type CreateInferenceProviderOAuthTicketResponse2 =
-  CreateInferenceProviderOAuthTicketResponses[keyof CreateInferenceProviderOAuthTicketResponses]
-
-export type ReauthenticateInferenceProviderOAuthTicketData = {
-  body: CreateInferenceProviderOAuthTicketRequestWritable
-  headers?: {
-    /**
-     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
-     *
-     */
-    "X-AgentZ-Workspace-ID"?: string
-  }
-  path: {
-    /**
-     * Stable inference provider ID.
-     */
-    providerName: InferenceProviderName
-  }
-  query?: never
-  url: "/api/inference/provider/{providerName}/oauth-ticket"
-}
-
-export type ReauthenticateInferenceProviderOAuthTicketErrors = {
-  /**
-   * Request validation failed.
-   */
-  400: Error
-  /**
-   * Request authentication failed.
-   */
-  401: Error
+  404: Error
   /**
    * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
    *
@@ -10629,29 +13347,124 @@ export type ReauthenticateInferenceProviderOAuthTicketErrors = {
    * Unexpected server error.
    */
   500: Error
-}
-
-export type ReauthenticateInferenceProviderOAuthTicketError =
-  ReauthenticateInferenceProviderOAuthTicketErrors[keyof ReauthenticateInferenceProviderOAuthTicketErrors]
-
-export type ReauthenticateInferenceProviderOAuthTicketResponses = {
   /**
-   * Single-use provider ticket and non-secret model metadata.
+   * The service this operation depends on is not configured or not reachable.
    */
-  201: CreateInferenceProviderOAuthTicketResponse
+  503: Error
 }
 
-export type ReauthenticateInferenceProviderOAuthTicketResponse =
-  ReauthenticateInferenceProviderOAuthTicketResponses[keyof ReauthenticateInferenceProviderOAuthTicketResponses]
+export type StartInferenceProviderAuthorizationError =
+  StartInferenceProviderAuthorizationErrors[keyof StartInferenceProviderAuthorizationErrors]
 
-export type DeleteInferenceProviderData = {
-  body?: never
+export type StartInferenceProviderAuthorizationResponses = {
+  /**
+   * What the person needs to approve access.
+   */
+  200: Authorization
+}
+
+export type StartInferenceProviderAuthorizationResponse =
+  StartInferenceProviderAuthorizationResponses[keyof StartInferenceProviderAuthorizationResponses]
+
+export type StartInferenceProviderReauthorizationData = {
+  body: StartInferenceProviderReauthorizationRequest
   headers?: {
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * Stable inference provider ID.
+     */
+    providerName: InferenceProviderName
+  }
+  query?: never
+  url: "/api/inference/provider/{providerName}/authorization"
+}
+
+export type StartInferenceProviderReauthorizationErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type StartInferenceProviderReauthorizationError =
+  StartInferenceProviderReauthorizationErrors[keyof StartInferenceProviderReauthorizationErrors]
+
+export type StartInferenceProviderReauthorizationResponses = {
+  /**
+   * What the person needs to approve access.
+   */
+  200: Authorization
+}
+
+export type StartInferenceProviderReauthorizationResponse =
+  StartInferenceProviderReauthorizationResponses[keyof StartInferenceProviderReauthorizationResponses]
+
+export type DeleteInferenceProviderData = {
+  body?: never
+  headers: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
+    /**
+     * Exact revision from the original live configuration, including quotes.
+     */
+    "If-Match": string
   }
   path: {
     /**
@@ -10685,6 +13498,10 @@ export type DeleteInferenceProviderError =
 
 export type DeleteInferenceProviderResponses = {
   /**
+   * Removal is pending on the cluster.
+   */
+  202: unknown
+  /**
    * Provider deletion accepted.
    */
   204: void
@@ -10701,6 +13518,11 @@ export type GetInferenceProviderData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path: {
     /**
@@ -10740,12 +13562,21 @@ export type GetInferenceProviderResponse =
 
 export type UpdateInferenceProviderData = {
   body: UpdateInferenceProviderRequestWritable
-  headers?: {
+  headers: {
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
   }
   path: {
     /**
@@ -10807,6 +13638,11 @@ export type WatchInferenceProvidersData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
   query?: never
@@ -10853,6 +13689,11 @@ export type GetInferenceProviderUsageData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path: {
     /**
@@ -10899,6 +13740,11 @@ export type RefreshInferenceProviderModelsData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path: {
     /**
@@ -10957,6 +13803,11 @@ export type ListInferenceProviderCatalogData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
   query?: {
@@ -10997,6 +13848,11 @@ export type ListInferenceModelSuggestionsData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path: {
     catalogProvider: string
@@ -11129,6 +13985,10 @@ export type ListInferencePoolsResponse2 =
 export type CreateInferencePoolData = {
   body: InferencePoolWrite
   headers: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
     "X-AgentZ-Workspace-ID": string
   }
   path?: never
@@ -11176,6 +14036,14 @@ export type DeleteInferencePoolData = {
   body?: never
   headers: {
     "X-AgentZ-Workspace-ID": string
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
+    /**
+     * Exact revision from the original live configuration, including quotes.
+     */
+    "If-Match": string
   }
   path: {
     /**
@@ -11207,6 +14075,10 @@ export type DeleteInferencePoolErrors = {
 export type DeleteInferencePoolError = DeleteInferencePoolErrors[keyof DeleteInferencePoolErrors]
 
 export type DeleteInferencePoolResponses = {
+  /**
+   * Removal is pending on the cluster.
+   */
+  202: unknown
   /**
    * Pool deletion accepted.
    */
@@ -11258,6 +14130,10 @@ export type UpdateInferencePoolData = {
   body: UpdateInferencePoolRequest
   headers: {
     "X-AgentZ-Workspace-ID": string
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
   }
   path: {
     /**
@@ -11393,12 +14269,25 @@ export type WatchInferencePoolsResponse =
 
 export type DeleteSandboxData = {
   body?: never
-  headers?: {
+  headers: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
+    /**
+     * Exact revision from the original live configuration, including quotes.
+     */
+    "If-Match": string
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path: {
     /**
@@ -11429,14 +14318,27 @@ export type DeleteSandboxErrors = {
    */
   404: Error
   /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type DeleteSandboxError = DeleteSandboxErrors[keyof DeleteSandboxErrors]
 
 export type DeleteSandboxResponses = {
+  /**
+   * Deletion requested. Cleanup awaits confirmation from the target.
+   */
+  202: unknown
   /**
    * Sandbox deleted.
    */
@@ -11447,12 +14349,25 @@ export type DeleteSandboxResponse = DeleteSandboxResponses[keyof DeleteSandboxRe
 
 export type UpdateSandboxData = {
   body: UpdateSandboxRequest
-  headers?: {
+  headers: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
+    /**
+     * Exact revision from the original live configuration, including quotes.
+     */
+    "If-Match": string
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path: {
     /**
@@ -11483,6 +14398,11 @@ export type UpdateSandboxErrors = {
    */
   404: Error
   /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
    * The request Content-Type is not supported by this operation.
    */
   415: Error
@@ -11494,6 +14414,10 @@ export type UpdateSandboxErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type UpdateSandboxError = UpdateSandboxErrors[keyof UpdateSandboxErrors]
@@ -11507,6 +14431,277 @@ export type UpdateSandboxResponses = {
 
 export type UpdateSandboxResponse = UpdateSandboxResponses[keyof UpdateSandboxResponses]
 
+export type CompleteAuthorizationData = {
+  body: CompleteAuthorizationRequestWritable
+  path?: never
+  query?: never
+  url: "/api/authorization/complete"
+}
+
+export type CompleteAuthorizationErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type CompleteAuthorizationError =
+  CompleteAuthorizationErrors[keyof CompleteAuthorizationErrors]
+
+export type CompleteAuthorizationResponses = {
+  /**
+   * Result of the sign-in.
+   */
+  200: Authorization
+}
+
+export type CompleteAuthorizationResponse =
+  CompleteAuthorizationResponses[keyof CompleteAuthorizationResponses]
+
+export type GetAuthorizationData = {
+  body?: never
+  path: {
+    authorizationId: string
+  }
+  query?: never
+  url: "/api/authorization/{authorizationId}"
+}
+
+export type GetAuthorizationErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type GetAuthorizationError = GetAuthorizationErrors[keyof GetAuthorizationErrors]
+
+export type GetAuthorizationResponses = {
+  /**
+   * Current progress.
+   */
+  200: Authorization
+}
+
+export type GetAuthorizationResponse = GetAuthorizationResponses[keyof GetAuthorizationResponses]
+
+export type SubmitAuthorizationClientData = {
+  body: SubmitCredentialRequest
+  path: {
+    authorizationId: string
+  }
+  query?: never
+  url: "/api/authorization/{authorizationId}/client"
+}
+
+export type SubmitAuthorizationClientErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Request body or expanded content exceeds a documented limit.
+   */
+  413: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type SubmitAuthorizationClientError =
+  SubmitAuthorizationClientErrors[keyof SubmitAuthorizationClientErrors]
+
+export type SubmitAuthorizationClientResponses = {
+  /**
+   * What the person needs to approve access.
+   */
+  200: Authorization
+}
+
+export type SubmitAuthorizationClientResponse =
+  SubmitAuthorizationClientResponses[keyof SubmitAuthorizationClientResponses]
+
+export type PollAuthorizationData = {
+  body?: never
+  path: {
+    authorizationId: string
+  }
+  query?: never
+  url: "/api/authorization/{authorizationId}/poll"
+}
+
+export type PollAuthorizationErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type PollAuthorizationError = PollAuthorizationErrors[keyof PollAuthorizationErrors]
+
+export type PollAuthorizationResponses = {
+  /**
+   * Current progress.
+   */
+  200: Authorization
+}
+
+export type PollAuthorizationResponse = PollAuthorizationResponses[keyof PollAuthorizationResponses]
+
+export type CancelAuthorizationData = {
+  body?: never
+  path: {
+    authorizationId: string
+  }
+  query?: never
+  url: "/api/authorization/{authorizationId}/cancel"
+}
+
+export type CancelAuthorizationErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type CancelAuthorizationError = CancelAuthorizationErrors[keyof CancelAuthorizationErrors]
+
+export type CancelAuthorizationResponses = {
+  /**
+   * The sign-in has ended.
+   */
+  200: Authorization
+}
+
+export type CancelAuthorizationResponse =
+  CancelAuthorizationResponses[keyof CancelAuthorizationResponses]
+
 export type ListMcpConnectionsData = {
   body?: never
   headers?: {
@@ -11515,9 +14710,18 @@ export type ListMcpConnectionsData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
   query?: {
+    /**
+     * Return dated summaries if the live configuration cannot be read.
+     */
+    allow_summary?: boolean
     /**
      * Maximum number of items to return.
      */
@@ -11555,6 +14759,10 @@ export type ListMcpConnectionsErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type ListMcpConnectionsError = ListMcpConnectionsErrors[keyof ListMcpConnectionsErrors]
@@ -11571,12 +14779,21 @@ export type ListMcpConnectionsResponse2 =
 
 export type CreateMcpConnectionData = {
   body: CreateMcpConnectionRequest
-  headers?: {
+  headers: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
   query?: never
@@ -11613,6 +14830,10 @@ export type CreateMcpConnectionErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type CreateMcpConnectionError = CreateMcpConnectionErrors[keyof CreateMcpConnectionErrors]
@@ -11627,7 +14848,304 @@ export type CreateMcpConnectionResponses = {
 export type CreateMcpConnectionResponse =
   CreateMcpConnectionResponses[keyof CreateMcpConnectionResponses]
 
-export type DeleteMcpConnectionData = {
+export type StartMcpConnectionAuthorizationData = {
+  body: StartMcpConnectionAuthorizationRequestWritable
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path?: never
+  query?: never
+  url: "/api/mcp-connection/authorization"
+}
+
+export type StartMcpConnectionAuthorizationErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type StartMcpConnectionAuthorizationError =
+  StartMcpConnectionAuthorizationErrors[keyof StartMcpConnectionAuthorizationErrors]
+
+export type StartMcpConnectionAuthorizationResponses = {
+  /**
+   * What the person needs to approve access.
+   */
+  200: Authorization
+}
+
+export type StartMcpConnectionAuthorizationResponse =
+  StartMcpConnectionAuthorizationResponses[keyof StartMcpConnectionAuthorizationResponses]
+
+export type DiscoverMcpConnectionAuthorizationData = {
+  body: DiscoverAuthorizationRequest
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path?: never
+  query?: never
+  url: "/api/mcp-connection/authorization/discovery"
+}
+
+export type DiscoverMcpConnectionAuthorizationErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type DiscoverMcpConnectionAuthorizationError =
+  DiscoverMcpConnectionAuthorizationErrors[keyof DiscoverMcpConnectionAuthorizationErrors]
+
+export type DiscoverMcpConnectionAuthorizationResponses = {
+  /**
+   * Public OAuth settings.
+   */
+  200: DiscoveredAuthorization
+}
+
+export type DiscoverMcpConnectionAuthorizationResponse =
+  DiscoverMcpConnectionAuthorizationResponses[keyof DiscoverMcpConnectionAuthorizationResponses]
+
+export type StartMcpConnectionReauthorizationData = {
+  body: StartMcpConnectionReauthorizationRequestWritable
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * MCPConnection name.
+     */
+    name: McpConnectionName
+  }
+  query?: never
+  url: "/api/mcp-connection/{name}/authorization"
+}
+
+export type StartMcpConnectionReauthorizationErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type StartMcpConnectionReauthorizationError =
+  StartMcpConnectionReauthorizationErrors[keyof StartMcpConnectionReauthorizationErrors]
+
+export type StartMcpConnectionReauthorizationResponses = {
+  /**
+   * What the person needs to approve access.
+   */
+  200: Authorization
+}
+
+export type StartMcpConnectionReauthorizationResponse =
+  StartMcpConnectionReauthorizationResponses[keyof StartMcpConnectionReauthorizationResponses]
+
+export type PrepareMcpConnectionCredentialData = {
+  body: PrepareMcpConnectionCredentialRequest
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path?: never
+  query?: never
+  url: "/api/mcp-connection/credential"
+}
+
+export type PrepareMcpConnectionCredentialErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type PrepareMcpConnectionCredentialError =
+  PrepareMcpConnectionCredentialErrors[keyof PrepareMcpConnectionCredentialErrors]
+
+export type PrepareMcpConnectionCredentialResponses = {
+  /**
+   * The authorized descriptor and encryption key.
+   */
+  200: PreparedCredential
+}
+
+export type PrepareMcpConnectionCredentialResponse =
+  PrepareMcpConnectionCredentialResponses[keyof PrepareMcpConnectionCredentialResponses]
+
+export type GetMcpConnectionCredentialData = {
   body?: never
   headers?: {
     /**
@@ -11635,6 +15153,503 @@ export type DeleteMcpConnectionData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/mcp-connection/credential/{credentialId}"
+}
+
+export type GetMcpConnectionCredentialErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type GetMcpConnectionCredentialError =
+  GetMcpConnectionCredentialErrors[keyof GetMcpConnectionCredentialErrors]
+
+export type GetMcpConnectionCredentialResponses = {
+  /**
+   * Current progress.
+   */
+  200: Credential
+}
+
+export type GetMcpConnectionCredentialResponse =
+  GetMcpConnectionCredentialResponses[keyof GetMcpConnectionCredentialResponses]
+
+export type SubmitMcpConnectionCredentialData = {
+  body: SubmitCredentialRequest
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/mcp-connection/credential/{credentialId}"
+}
+
+export type SubmitMcpConnectionCredentialErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Request body or expanded content exceeds a documented limit.
+   */
+  413: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type SubmitMcpConnectionCredentialError =
+  SubmitMcpConnectionCredentialErrors[keyof SubmitMcpConnectionCredentialErrors]
+
+export type SubmitMcpConnectionCredentialResponses = {
+  /**
+   * The encrypted value is saved.
+   */
+  202: Credential
+}
+
+export type SubmitMcpConnectionCredentialResponse =
+  SubmitMcpConnectionCredentialResponses[keyof SubmitMcpConnectionCredentialResponses]
+
+export type CancelMcpConnectionCredentialData = {
+  body?: never
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/mcp-connection/credential/{credentialId}/cancel"
+}
+
+export type CancelMcpConnectionCredentialErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type CancelMcpConnectionCredentialError =
+  CancelMcpConnectionCredentialErrors[keyof CancelMcpConnectionCredentialErrors]
+
+export type CancelMcpConnectionCredentialResponses = {
+  /**
+   * Cancellation is saved.
+   */
+  202: Credential
+}
+
+export type CancelMcpConnectionCredentialResponse =
+  CancelMcpConnectionCredentialResponses[keyof CancelMcpConnectionCredentialResponses]
+
+export type PrepareMcpConnectionReplacementData = {
+  body: PrepareMcpConnectionReplacementRequest
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * MCPConnection name.
+     */
+    name: McpConnectionName
+  }
+  query?: never
+  url: "/api/mcp-connection/{name}/credential"
+}
+
+export type PrepareMcpConnectionReplacementErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
+}
+
+export type PrepareMcpConnectionReplacementError =
+  PrepareMcpConnectionReplacementErrors[keyof PrepareMcpConnectionReplacementErrors]
+
+export type PrepareMcpConnectionReplacementResponses = {
+  /**
+   * The authorized descriptor and encryption key.
+   */
+  200: PreparedCredential
+}
+
+export type PrepareMcpConnectionReplacementResponse =
+  PrepareMcpConnectionReplacementResponses[keyof PrepareMcpConnectionReplacementResponses]
+
+export type GetMcpConnectionReplacementData = {
+  body?: never
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * MCPConnection name.
+     */
+    name: McpConnectionName
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/mcp-connection/{name}/credential/{credentialId}"
+}
+
+export type GetMcpConnectionReplacementErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type GetMcpConnectionReplacementError =
+  GetMcpConnectionReplacementErrors[keyof GetMcpConnectionReplacementErrors]
+
+export type GetMcpConnectionReplacementResponses = {
+  /**
+   * Current progress.
+   */
+  200: Credential
+}
+
+export type GetMcpConnectionReplacementResponse =
+  GetMcpConnectionReplacementResponses[keyof GetMcpConnectionReplacementResponses]
+
+export type SubmitMcpConnectionReplacementData = {
+  body: SubmitCredentialRequest
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * MCPConnection name.
+     */
+    name: McpConnectionName
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/mcp-connection/{name}/credential/{credentialId}"
+}
+
+export type SubmitMcpConnectionReplacementErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Request body or expanded content exceeds a documented limit.
+   */
+  413: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type SubmitMcpConnectionReplacementError =
+  SubmitMcpConnectionReplacementErrors[keyof SubmitMcpConnectionReplacementErrors]
+
+export type SubmitMcpConnectionReplacementResponses = {
+  /**
+   * The encrypted value is saved.
+   */
+  202: Credential
+}
+
+export type SubmitMcpConnectionReplacementResponse =
+  SubmitMcpConnectionReplacementResponses[keyof SubmitMcpConnectionReplacementResponses]
+
+export type CancelMcpConnectionReplacementData = {
+  body?: never
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * MCPConnection name.
+     */
+    name: McpConnectionName
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/mcp-connection/{name}/credential/{credentialId}/cancel"
+}
+
+export type CancelMcpConnectionReplacementErrors = {
+  /**
+   * Request authentication failed.
+   */
+  401: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type CancelMcpConnectionReplacementError =
+  CancelMcpConnectionReplacementErrors[keyof CancelMcpConnectionReplacementErrors]
+
+export type CancelMcpConnectionReplacementResponses = {
+  /**
+   * Cancellation is saved.
+   */
+  202: Credential
+}
+
+export type CancelMcpConnectionReplacementResponse =
+  CancelMcpConnectionReplacementResponses[keyof CancelMcpConnectionReplacementResponses]
+
+export type DeleteMcpConnectionData = {
+  body?: never
+  headers: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
+    /**
+     * Exact revision from the original live configuration, including quotes.
+     */
+    "If-Match": string
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path: {
     /**
@@ -11673,11 +15688,19 @@ export type DeleteMcpConnectionErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type DeleteMcpConnectionError = DeleteMcpConnectionErrors[keyof DeleteMcpConnectionErrors]
 
 export type DeleteMcpConnectionResponses = {
+  /**
+   * Deletion requested. Cleanup awaits confirmation from the target.
+   */
+  202: unknown
   /**
    * MCPConnection deleted.
    */
@@ -11695,6 +15718,11 @@ export type GetMcpConnectionData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path: {
     /**
@@ -11730,6 +15758,10 @@ export type GetMcpConnectionErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type GetMcpConnectionError = GetMcpConnectionErrors[keyof GetMcpConnectionErrors]
@@ -11745,15 +15777,27 @@ export type GetMcpConnectionResponse = GetMcpConnectionResponses[keyof GetMcpCon
 
 export type ReauthenticateMcpConnectionData = {
   body: {
-    resource_version: string
     credentials: McpConnectionCredentials
   }
-  headers?: {
+  headers: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
+    /**
+     * Exact revision from the original live configuration, including quotes.
+     */
+    "If-Match": string
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path: {
     /**
@@ -11792,6 +15836,10 @@ export type ReauthenticateMcpConnectionErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type ReauthenticateMcpConnectionError =
@@ -11815,6 +15863,11 @@ export type WatchMcpConnectionsData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
   query?: never
@@ -11898,6 +15951,12 @@ export type ListWorkspaceWorkflowsResponse =
 
 export type DeleteWorkflowsData = {
   body: DeleteWorkflowsRequest
+  headers?: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -11943,6 +16002,10 @@ export type DeleteWorkflowsErrors = {
 export type DeleteWorkflowsError = DeleteWorkflowsErrors[keyof DeleteWorkflowsErrors]
 
 export type DeleteWorkflowsResponses = {
+  /**
+   * Deletion recorded. It finishes when the cluster confirms it.
+   */
+  202: unknown
   /**
    * Workflows deleted.
    */
@@ -11993,6 +16056,12 @@ export type ListWorkflowSummariesResponse =
 
 export type CreateWorkflowData = {
   body: CreateWorkflowRequest
+  headers?: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -12271,6 +16340,12 @@ export type ListWorkflowSchedulesResponse2 =
 
 export type CreateWorkflowScheduleData = {
   body: CreateWorkflowScheduleRequest
+  headers?: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save. Applies to schedules on customer clusters.
+     */
+    "Idempotency-Key"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -12316,6 +16391,10 @@ export type CreateWorkflowScheduleErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type CreateWorkflowScheduleError =
@@ -12366,6 +16445,11 @@ export type DeleteWorkflowScheduleErrors = {
    */
   404: Error
   /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
    * Unexpected server error.
    */
   500: Error
@@ -12375,6 +16459,10 @@ export type DeleteWorkflowScheduleError =
   DeleteWorkflowScheduleErrors[keyof DeleteWorkflowScheduleErrors]
 
 export type DeleteWorkflowScheduleResponses = {
+  /**
+   * Deletion saved. The cluster has not confirmed it yet, so it can still start runs.
+   */
+  202: unknown
   /**
    * Workflow schedule deleted.
    */
@@ -12386,6 +16474,16 @@ export type DeleteWorkflowScheduleResponse =
 
 export type UpdateWorkflowScheduleData = {
   body: UpdateWorkflowScheduleRequest
+  headers?: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save. Applies to schedules on customer clusters.
+     */
+    "Idempotency-Key"?: string
+    /**
+     * The schedule's `revision` the edit was based on. Omit it to edit the current revision. Applies to schedules on customer clusters.
+     */
+    "If-Match"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -12435,6 +16533,10 @@ export type UpdateWorkflowScheduleErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type UpdateWorkflowScheduleError =
@@ -12452,6 +16554,12 @@ export type UpdateWorkflowScheduleResponse =
 
 export type CreateWorkflowRunData = {
   body?: never
+  headers?: {
+    /**
+     * Stable identifier of one call, reused when the call is retried.
+     */
+    "Idempotency-Key"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -12493,6 +16601,10 @@ export type CreateWorkflowRunErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type CreateWorkflowRunError = CreateWorkflowRunErrors[keyof CreateWorkflowRunErrors]
@@ -12926,6 +17038,10 @@ export type StartWorkflowRunData = {
      * Stable identifier of one call, reused when the call is retried.
      */
     "Idempotency-Key": string
+    /**
+     * Gateway-assigned input that initiated this chat operation.
+     */
+    "X-AgentZ-Input-ID"?: string
   }
   path: {
     /**
@@ -13075,6 +17191,10 @@ export type DeleteWorkflowRunErrors = {
 export type DeleteWorkflowRunError = DeleteWorkflowRunErrors[keyof DeleteWorkflowRunErrors]
 
 export type DeleteWorkflowRunResponses = {
+  /**
+   * Deletion recorded. It finishes when the cluster confirms it.
+   */
+  202: unknown
   /**
    * Workflow run deleted.
    */
@@ -13235,6 +17355,10 @@ export type CancelWorkflowRunErrors = {
 export type CancelWorkflowRunError = CancelWorkflowRunErrors[keyof CancelWorkflowRunErrors]
 
 export type CancelWorkflowRunResponses = {
+  /**
+   * Cancellation recorded. The run may continue until the cluster confirms it.
+   */
+  202: unknown
   /**
    * WorkflowRun canceled.
    */
@@ -14050,12 +18174,16 @@ export type ListAgentDashboardsResponse =
 
 export type CreateDashboardData = {
   body: CreateDashboardRequest
-  headers?: {
+  headers: {
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable identifier of one call, reused when the call is retried.
+     */
+    "Idempotency-Key": string
   }
   path: {
     /**
@@ -14121,7 +18249,12 @@ export type DeleteDashboardData = {
      */
     dashboardName: DashboardName
   }
-  query?: never
+  query: {
+    /**
+     * Definition revision returned by getDashboard.
+     */
+    revision: string
+  }
   url: "/api/agent/{agentName}/dashboard/{dashboardName}"
 }
 
@@ -14135,6 +18268,11 @@ export type DeleteDashboardErrors = {
    *
    */
   404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
   /**
    * Unexpected server error.
    */
@@ -14201,6 +18339,78 @@ export type GetDashboardResponses = {
 }
 
 export type GetDashboardResponse = GetDashboardResponses[keyof GetDashboardResponses]
+
+export type UpdateDashboardData = {
+  body: CreateDashboardRequest
+  headers: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable identifier of one call, reused when the call is retried.
+     */
+    "Idempotency-Key": string
+  }
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    /**
+     * Dashboard name.
+     */
+    dashboardName: DashboardName
+  }
+  query: {
+    /**
+     * Definition revision returned by getDashboard.
+     */
+    revision: string
+  }
+  url: "/api/agent/{agentName}/dashboard/{dashboardName}"
+}
+
+export type UpdateDashboardErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type UpdateDashboardError = UpdateDashboardErrors[keyof UpdateDashboardErrors]
+
+export type UpdateDashboardResponses = {
+  /**
+   * Dashboard saved.
+   */
+  200: Dashboard
+}
+
+export type UpdateDashboardResponse = UpdateDashboardResponses[keyof UpdateDashboardResponses]
 
 export type PublishDashboardDataData = {
   body: PublishDashboardDataRequest
@@ -14292,7 +18502,12 @@ export type QueryDashboardData = {
      */
     dashboardName: DashboardName
   }
-  query?: never
+  query?: {
+    /**
+     * Return data only for this dashboard revision.
+     */
+    revision?: string
+  }
   url: "/api/agent/{agentName}/dashboard/{dashboardName}/query"
 }
 
@@ -14301,6 +18516,11 @@ export type QueryDashboardErrors = {
    * The authenticated principal lacks authority for this operation.
    */
   403: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
   /**
    * The request body does not match the operation schema.
    */
@@ -14355,6 +18575,10 @@ export type ListDashboardTableRowsData = {
   }
   query?: {
     /**
+     * Return data only for this dashboard revision.
+     */
+    revision?: string
+    /**
      * Inclusive lower bound for event time.
      */
     event_time_after?: string
@@ -14385,6 +18609,11 @@ export type ListDashboardTableRowsErrors = {
    *
    */
   404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
   /**
    * The request body does not match the operation schema.
    */
@@ -14424,9 +18653,19 @@ export type ListGuardrailConnectionsData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
-  query?: never
+  query?: {
+    /**
+     * Return dated summaries if the live configuration cannot be read.
+     */
+    allow_summary?: boolean
+  }
   url: "/api/guardrails/connections"
 }
 
@@ -14446,6 +18685,10 @@ export type ListGuardrailConnectionsResponses = {
    */
   200: {
     items: Array<GuardrailConnection>
+    /**
+     * Last confirmed state, returned when the cluster is unavailable.
+     */
+    summaries?: Array<GuardrailSummary>
   }
 }
 
@@ -14454,12 +18697,21 @@ export type ListGuardrailConnectionsResponse =
 
 export type CreateGuardrailConnectionData = {
   body: GuardrailConnectionInputWritable
-  headers?: {
+  headers: {
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
   }
   path?: never
   query?: never
@@ -14488,12 +18740,25 @@ export type CreateGuardrailConnectionResponse =
 
 export type DeleteGuardrailConnectionData = {
   body?: never
-  headers?: {
+  headers: {
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
+    /**
+     * Exact revision from the original live configuration, including quotes.
+     */
+    "If-Match": string
   }
   path: {
     name: string
@@ -14514,6 +18779,10 @@ export type DeleteGuardrailConnectionError =
 
 export type DeleteGuardrailConnectionResponses = {
   /**
+   * Deletion is saved. It finishes when the cluster confirms it.
+   */
+  202: unknown
+  /**
    * Unreferenced resource deleted.
    */
   204: void
@@ -14530,6 +18799,11 @@ export type GetGuardrailConnectionData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path: {
     name: string
@@ -14560,12 +18834,25 @@ export type GetGuardrailConnectionResponse =
 
 export type UpdateGuardrailConnectionData = {
   body: GuardrailConnectionInputWritable
-  headers?: {
+  headers: {
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
+    /**
+     * Exact revision from the original live configuration, including quotes.
+     */
+    "If-Match": string
   }
   path: {
     name: string
@@ -14594,6 +18881,357 @@ export type UpdateGuardrailConnectionResponses = {
 export type UpdateGuardrailConnectionResponse =
   UpdateGuardrailConnectionResponses[keyof UpdateGuardrailConnectionResponses]
 
+export type PrepareGuardrailConnectionCredentialData = {
+  body: PrepareGuardrailConnectionCredentialRequest
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path?: never
+  query?: never
+  url: "/api/guardrails/connections/credential"
+}
+
+export type PrepareGuardrailConnectionCredentialErrors = {
+  /**
+   * Unexpected server error.
+   */
+  default: Error
+}
+
+export type PrepareGuardrailConnectionCredentialError =
+  PrepareGuardrailConnectionCredentialErrors[keyof PrepareGuardrailConnectionCredentialErrors]
+
+export type PrepareGuardrailConnectionCredentialResponses = {
+  /**
+   * The authorized descriptor and encryption key.
+   */
+  200: PreparedCredential
+}
+
+export type PrepareGuardrailConnectionCredentialResponse =
+  PrepareGuardrailConnectionCredentialResponses[keyof PrepareGuardrailConnectionCredentialResponses]
+
+export type GetGuardrailConnectionCredentialData = {
+  body?: never
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/guardrails/connections/credential/{credentialId}"
+}
+
+export type GetGuardrailConnectionCredentialErrors = {
+  /**
+   * Unexpected server error.
+   */
+  default: Error
+}
+
+export type GetGuardrailConnectionCredentialError =
+  GetGuardrailConnectionCredentialErrors[keyof GetGuardrailConnectionCredentialErrors]
+
+export type GetGuardrailConnectionCredentialResponses = {
+  /**
+   * Current progress.
+   */
+  200: Credential
+}
+
+export type GetGuardrailConnectionCredentialResponse =
+  GetGuardrailConnectionCredentialResponses[keyof GetGuardrailConnectionCredentialResponses]
+
+export type SubmitGuardrailConnectionCredentialData = {
+  body: SubmitCredentialRequest
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/guardrails/connections/credential/{credentialId}"
+}
+
+export type SubmitGuardrailConnectionCredentialErrors = {
+  /**
+   * Unexpected server error.
+   */
+  default: Error
+}
+
+export type SubmitGuardrailConnectionCredentialError =
+  SubmitGuardrailConnectionCredentialErrors[keyof SubmitGuardrailConnectionCredentialErrors]
+
+export type SubmitGuardrailConnectionCredentialResponses = {
+  /**
+   * The encrypted value is saved.
+   */
+  202: Credential
+}
+
+export type SubmitGuardrailConnectionCredentialResponse =
+  SubmitGuardrailConnectionCredentialResponses[keyof SubmitGuardrailConnectionCredentialResponses]
+
+export type CancelGuardrailConnectionCredentialData = {
+  body?: never
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/guardrails/connections/credential/{credentialId}/cancel"
+}
+
+export type CancelGuardrailConnectionCredentialErrors = {
+  /**
+   * Unexpected server error.
+   */
+  default: Error
+}
+
+export type CancelGuardrailConnectionCredentialError =
+  CancelGuardrailConnectionCredentialErrors[keyof CancelGuardrailConnectionCredentialErrors]
+
+export type CancelGuardrailConnectionCredentialResponses = {
+  /**
+   * Cancellation is saved.
+   */
+  202: Credential
+}
+
+export type CancelGuardrailConnectionCredentialResponse =
+  CancelGuardrailConnectionCredentialResponses[keyof CancelGuardrailConnectionCredentialResponses]
+
+export type PrepareGuardrailConnectionReplacementData = {
+  body: PrepareGuardrailConnectionCredentialRequest
+  headers: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+    /**
+     * Exact revision from the original live configuration, including quotes.
+     */
+    "If-Match": string
+  }
+  path: {
+    name: string
+  }
+  query?: never
+  url: "/api/guardrails/connections/{name}/credential"
+}
+
+export type PrepareGuardrailConnectionReplacementErrors = {
+  /**
+   * Unexpected server error.
+   */
+  default: Error
+}
+
+export type PrepareGuardrailConnectionReplacementError =
+  PrepareGuardrailConnectionReplacementErrors[keyof PrepareGuardrailConnectionReplacementErrors]
+
+export type PrepareGuardrailConnectionReplacementResponses = {
+  /**
+   * The authorized descriptor and encryption key.
+   */
+  200: PreparedCredential
+}
+
+export type PrepareGuardrailConnectionReplacementResponse =
+  PrepareGuardrailConnectionReplacementResponses[keyof PrepareGuardrailConnectionReplacementResponses]
+
+export type GetGuardrailConnectionReplacementData = {
+  body?: never
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    name: string
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/guardrails/connections/{name}/credential/{credentialId}"
+}
+
+export type GetGuardrailConnectionReplacementErrors = {
+  /**
+   * Unexpected server error.
+   */
+  default: Error
+}
+
+export type GetGuardrailConnectionReplacementError =
+  GetGuardrailConnectionReplacementErrors[keyof GetGuardrailConnectionReplacementErrors]
+
+export type GetGuardrailConnectionReplacementResponses = {
+  /**
+   * Current progress.
+   */
+  200: Credential
+}
+
+export type GetGuardrailConnectionReplacementResponse =
+  GetGuardrailConnectionReplacementResponses[keyof GetGuardrailConnectionReplacementResponses]
+
+export type SubmitGuardrailConnectionReplacementData = {
+  body: SubmitCredentialRequest
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    name: string
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/guardrails/connections/{name}/credential/{credentialId}"
+}
+
+export type SubmitGuardrailConnectionReplacementErrors = {
+  /**
+   * Unexpected server error.
+   */
+  default: Error
+}
+
+export type SubmitGuardrailConnectionReplacementError =
+  SubmitGuardrailConnectionReplacementErrors[keyof SubmitGuardrailConnectionReplacementErrors]
+
+export type SubmitGuardrailConnectionReplacementResponses = {
+  /**
+   * The encrypted value is saved.
+   */
+  202: Credential
+}
+
+export type SubmitGuardrailConnectionReplacementResponse =
+  SubmitGuardrailConnectionReplacementResponses[keyof SubmitGuardrailConnectionReplacementResponses]
+
+export type CancelGuardrailConnectionReplacementData = {
+  body?: never
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+  }
+  path: {
+    name: string
+    /**
+     * ID the client chose when preparing the credential.
+     */
+    credentialId: string
+  }
+  query?: never
+  url: "/api/guardrails/connections/{name}/credential/{credentialId}/cancel"
+}
+
+export type CancelGuardrailConnectionReplacementErrors = {
+  /**
+   * Unexpected server error.
+   */
+  default: Error
+}
+
+export type CancelGuardrailConnectionReplacementError =
+  CancelGuardrailConnectionReplacementErrors[keyof CancelGuardrailConnectionReplacementErrors]
+
+export type CancelGuardrailConnectionReplacementResponses = {
+  /**
+   * Cancellation is saved.
+   */
+  202: Credential
+}
+
+export type CancelGuardrailConnectionReplacementResponse =
+  CancelGuardrailConnectionReplacementResponses[keyof CancelGuardrailConnectionReplacementResponses]
+
 export type DiscoverGuardrailConnectionResourcesData = {
   body: GuardrailResourceDiscoveryInput
   headers?: {
@@ -14602,6 +19240,11 @@ export type DiscoverGuardrailConnectionResourcesData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path: {
     name: string
@@ -14671,9 +19314,19 @@ export type ListGuardrailPoliciesData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
-  query?: never
+  query?: {
+    /**
+     * Return dated summaries if the live configuration cannot be read.
+     */
+    allow_summary?: boolean
+  }
   url: "/api/guardrails/policies"
 }
 
@@ -14693,6 +19346,10 @@ export type ListGuardrailPoliciesResponses = {
    */
   200: {
     items: Array<GuardrailPolicy>
+    /**
+     * Last confirmed state, returned when the cluster is unavailable.
+     */
+    summaries?: Array<GuardrailSummary>
   }
 }
 
@@ -14701,12 +19358,21 @@ export type ListGuardrailPoliciesResponse =
 
 export type CreateGuardrailPolicyData = {
   body: GuardrailPolicyInput
-  headers?: {
+  headers: {
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
   }
   path?: never
   query?: never
@@ -14735,12 +19401,25 @@ export type CreateGuardrailPolicyResponse =
 
 export type DeleteGuardrailPolicyData = {
   body?: never
-  headers?: {
+  headers: {
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
+    /**
+     * Exact revision from the original live configuration, including quotes.
+     */
+    "If-Match": string
   }
   path: {
     name: string
@@ -14761,6 +19440,10 @@ export type DeleteGuardrailPolicyError =
 
 export type DeleteGuardrailPolicyResponses = {
   /**
+   * Deletion is saved. It finishes when the cluster confirms it.
+   */
+  202: unknown
+  /**
    * Unreferenced resource deleted.
    */
   204: void
@@ -14777,6 +19460,11 @@ export type GetGuardrailPolicyData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path: {
     name: string
@@ -14806,12 +19494,25 @@ export type GetGuardrailPolicyResponse =
 
 export type UpdateGuardrailPolicyData = {
   body: GuardrailPolicyInput
-  headers?: {
+  headers: {
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key": string
+    /**
+     * Exact revision from the original live configuration, including quotes.
+     */
+    "If-Match": string
   }
   path: {
     name: string
@@ -14915,6 +19616,11 @@ export type GetEffectiveGuardrailsData = {
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+     *
+     */
+    "X-AgentZ-Installation-ID"?: string
   }
   path?: never
   query?: never

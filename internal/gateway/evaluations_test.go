@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -21,11 +22,17 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	workflowdb "github.com/accuknox/agentz/internal/gateway/workflow/db"
+	worker "github.com/accuknox/agentz/internal/runtime"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
+	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	"github.com/accuknox/agentz/internal/steps"
 	inputworkflow "github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -189,6 +196,35 @@ func TestEvaluationReferencesWaitForExecution(t *testing.T) {
 	}
 }
 
+func testEvaluationWork(s *Service, job workflowdb.WorkflowRunEvaluation) *evaluationWork {
+	s.kube.clientset = kubefake.NewClientset()
+	local := worker.HostedEvaluations(
+		configuration.Target{Reader: s.kube.client, Writer: s.kube.client}, job.TenantNamespace, s.execution(),
+	)
+	ref := &pb.AgentRef{
+		Scope: &pb.ConfigurationScope{
+			ActorId:   "actor",
+			Workspace: &pb.WorkspaceRef{WorkspaceId: "workspace"},
+		},
+		Name: job.AgentName,
+		Uid:  "agent-uid",
+	}
+	return &evaluationWork{
+		Service: s,
+		job:     job,
+		uids:    map[string]string{},
+		evaluationTarget: evaluationTarget{
+			agent:     ref,
+			candidate: local.Advance,
+			remove:    local.Remove,
+			judge: func(ctx context.Context) (gatewayapi.ClientWithResponsesInterface, error) {
+				return s.agentClient(ctx, job.TenantNamespace, job.AgentName, s.agents.http)
+			},
+		},
+		issue: func(context.Context, workflowdb.RunEvaluationIssueParams) (int64, error) { return 1, nil },
+	}
+}
+
 // TestEvaluationParallelRuns checks admission, recovery, slot refill and cancellation.
 func TestEvaluationParallelRuns(t *testing.T) {
 	concurrencyLevels := []int{1, 3}
@@ -201,7 +237,26 @@ func TestEvaluationParallelRuns(t *testing.T) {
 			agent := &agentzv1alpha1.Agent{
 				ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "agent", UID: "agent-uid"},
 			}
-			k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agent).Build()
+			revision := uuid.New()
+			current := &agentzv1alpha1.Workflow{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace:       "test",
+					Name:            "agent.workflow",
+					UID:             "workflow-uid",
+					OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(agent, agentzv1alpha1.SchemeGroupVersion.WithKind("Agent"))},
+				},
+				Spec: agentzv1alpha1.WorkflowSpec{
+					AgentName:    "agent",
+					WorkflowName: "workflow",
+					Revision:     revision.String(),
+				},
+			}
+			k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agent, current).WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					obj.SetUID(types.UID(uuid.NewString()))
+					return c.Create(ctx, obj, opts...)
+				},
+			}).Build()
 			service := &Service{kube: kubeClients{client: k8s}}
 			job := workflowdb.WorkflowRunEvaluation{
 				TenantNamespace: "test",
@@ -209,6 +264,9 @@ func TestEvaluationParallelRuns(t *testing.T) {
 				WorkflowName:    "workflow",
 			}
 			evaluation := gatewayapi.WorkflowEvaluation{
+				Workflow: gatewayapi.Workflow{
+					Publication: &gatewayapi.WorkflowPublication{ActiveRevision: &revision},
+				},
 				Id: uuid.New(),
 				Request: gatewayapi.WorkflowEvaluationRequest{
 					Concurrency: concurrency,
@@ -221,9 +279,10 @@ func TestEvaluationParallelRuns(t *testing.T) {
 					Model:   gatewayapi.EvaluationModel{ProviderId: "provider", ModelId: fmt.Sprint(i)},
 				})
 			}
+			work := testEvaluationWork(service, job)
 			ctx := t.Context()
 			for attempt := range 3 {
-				if err := service.advanceEvaluationRuns(ctx, job, &evaluation); err != nil {
+				if err := work.advanceEvaluationRuns(ctx, &evaluation); err != nil {
 					t.Fatal(err)
 				}
 				var runs agentzv1alpha1.WorkflowRunList
@@ -234,9 +293,9 @@ func TestEvaluationParallelRuns(t *testing.T) {
 					t.Fatalf("attempt %d: created %d runs, limit %d", attempt, len(runs.Items), concurrency)
 				}
 				for _, run := range runs.Items {
-					// Deleting the Agent by any route must collect its evaluation runs.
-					if !metav1.IsControlledBy(&run, agent) {
-						t.Fatalf("run %s is not controlled by its Agent: %+v", run.Name, run.OwnerReferences)
+					// Every candidate keeps its original revision even after a replacement.
+					if !metav1.IsControlledBy(&run, current) || run.Spec.Revision != revision.String() {
+						t.Fatalf("run %s is not pinned to its workflow: %+v", run.Name, run.OwnerReferences)
 					}
 				}
 				// Recover a claim whose Kubernetes writes succeeded before its database save.
@@ -251,7 +310,7 @@ func TestEvaluationParallelRuns(t *testing.T) {
 				evaluation.Executions[i].State = gatewayapi.EvaluationExecutionStateJudging
 			}
 			for range 2 {
-				if err := service.advanceEvaluationRuns(ctx, job, &evaluation); err != nil {
+				if err := work.advanceEvaluationRuns(ctx, &evaluation); err != nil {
 					t.Fatal(err)
 				}
 				var runs agentzv1alpha1.WorkflowRunList
@@ -277,7 +336,7 @@ func TestEvaluationParallelRuns(t *testing.T) {
 			if err := k8s.Delete(ctx, &finished); err != nil {
 				t.Fatal(err)
 			}
-			if err := service.advanceEvaluationRuns(ctx, job, &evaluation); err != nil {
+			if err := work.advanceEvaluationRuns(ctx, &evaluation); err != nil {
 				t.Fatal(err)
 			}
 			if evaluation.Executions[concurrency-1].State != gatewayapi.EvaluationExecutionStateError {
@@ -289,7 +348,7 @@ func TestEvaluationParallelRuns(t *testing.T) {
 			// Cancellation must also discover runs whose admission was not saved.
 			evaluation.Executions[concurrency].State = gatewayapi.EvaluationExecutionStateQueued
 			for range 2 {
-				if err := service.cancelEvaluation(ctx, job, &evaluation); err != nil {
+				if err := work.cancelEvaluation(ctx, &evaluation); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -311,7 +370,10 @@ func TestEvaluationDeletion(t *testing.T) {
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	k8s := fake.NewClientBuilder().WithScheme(scheme).Build()
+	agent := &agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "agent", UID: "agent-uid"},
+	}
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agent).Build()
 	service := &Service{kube: kubeClients{client: k8s}}
 	job := workflowdb.WorkflowRunEvaluation{
 		ID:              uuid.New(),
@@ -319,8 +381,12 @@ func TestEvaluationDeletion(t *testing.T) {
 		AgentName:       "agent",
 		WorkflowName:    "workflow",
 	}
-	names := []string{"running", "completed", "unrelated"}
+	work := testEvaluationWork(service, job)
+	result := gatewayapi.WorkflowEvaluation{Id: job.ID}
+	work.uids["replaced"] = "old-run-uid"
+	names := []string{"running", "completed", "unrelated", "replaced"}
 	for _, name := range names {
+		result.Executions = append(result.Executions, gatewayapi.EvaluationExecution{RunName: name})
 		id := job.ID.String()
 		if name == "unrelated" {
 			id = uuid.NewString()
@@ -331,6 +397,9 @@ func TestEvaluationDeletion(t *testing.T) {
 				Name:       name,
 				Labels:     map[string]string{agentzv1alpha1.WorkflowRunLabelEvaluation: id},
 				Finalizers: []string{"test/session-cleanup"},
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(
+					agent, agentzv1alpha1.SchemeGroupVersion.WithKind("Agent"),
+				)},
 			},
 			Spec: agentzv1alpha1.WorkflowRunSpec{AgentName: "agent", WorkflowName: "workflow"},
 		}
@@ -342,8 +411,8 @@ func TestEvaluationDeletion(t *testing.T) {
 		}
 	}
 	for range 2 {
-		if err := service.deleteEvaluation(t.Context(), job); err != nil {
-			t.Fatal(err)
+		if complete, err := work.cleanup(t.Context(), &result, true); err != nil || complete {
+			t.Fatalf("premature completion %t: %v", complete, err)
 		}
 		var runs agentzv1alpha1.WorkflowRunList
 		if err := k8s.List(t.Context(), &runs); err != nil {
@@ -351,14 +420,14 @@ func TestEvaluationDeletion(t *testing.T) {
 		}
 		for _, run := range runs.Items {
 			deleting := !run.DeletionTimestamp.IsZero()
-			if deleting != (run.Name != "unrelated") {
+			if deleting != (run.Name == "running" || run.Name == "completed") {
 				t.Fatalf("run %s: deleting = %v", run.Name, deleting)
 			}
 		}
 	}
-	job.WorkflowName = "other-workflow"
-	if err := service.deleteEvaluation(t.Context(), job); err == nil {
-		t.Fatal("cleanup accepted runs belonging to another workflow")
+	work.job.WorkflowName = "other-workflow"
+	if complete, err := work.cleanup(t.Context(), &result, true); err != nil || !complete {
+		t.Fatal("cleanup waited on runs belonging to another workflow")
 	}
 }
 
@@ -394,7 +463,9 @@ type evaluationAgent struct {
 	// active keeps the run's session running, and deleted removes the child's.
 	active  bool
 	deleted bool
-	reads   atomic.Int32
+	// failedCall adds an errored subagent call with this state to the run.
+	failedCall string
+	reads      atomic.Int32
 }
 
 // ServeHTTP answers the native session routes the transcript collector reads.
@@ -412,7 +483,12 @@ func (a *evaluationAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"data":{"id":%q,"projectID":"p","cost":0,"time":{"created":1,"updated":1},"location":{"directory":"/home/agentz"}}}`, id)
 	case "/api/session/ses_run/message":
 		a.reads.Add(1)
-		fmt.Fprintf(w, `{"data":`+evaluationRun+`,"cursor":{"next":null,"previous":null}}`, cmp.Or(a.lastTool, "completed"))
+		run := fmt.Sprintf(evaluationRun, cmp.Or(a.lastTool, "completed"))
+		if a.failedCall != "" {
+			const last = `{"type":"tool","id":"call_4"`
+			run = strings.Replace(run, last, `{"type":"tool","id":"call_6","name":"subagent","state":`+a.failedCall+`},`+last, 1)
+		}
+		fmt.Fprint(w, `{"data":`+run+`,"cursor":{"next":null,"previous":null}}`)
 	case "/api/session/ses_child/message":
 		a.reads.Add(1)
 		if a.deleted {
@@ -427,28 +503,51 @@ func (a *evaluationAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type transcriptCase struct {
-	name     string
-	lastTool string
-	active   bool
-	deleted  bool
-	ok       bool
+	name       string
+	lastTool   string
+	active     bool
+	deleted    bool
+	failedCall string
+	calls      int
+	partial    bool
+	ok         bool
 }
 
 // TestEvaluationTranscriptFollowsSubagents reads the run's v2 transcript and
 // the child sessions its subagent calls started, counting only chosen work.
 func TestEvaluationTranscriptFollowsSubagents(t *testing.T) {
 	tests := []transcriptCase{
-		{name: "settled", lastTool: "completed", ok: true},
+		{name: "settled", lastTool: "completed", calls: 3, ok: true},
 		{name: "tool still running", lastTool: "running"},
 		{name: "session still active", lastTool: "completed", active: true},
 		{name: "subagent session deleted", lastTool: "completed", deleted: true},
+		{
+			name:       "failed subagent call left a session",
+			failedCall: `{"status":"error","input":{},"error":{"type":"aborted","message":"Tool execution interrupted (sessionID: ses_lost)"},"metadata":{"sessionID":"ses_lost","status":"running"}}`,
+			calls:      4,
+			partial:    true,
+			ok:         true,
+		},
+		{
+			name:       "failed follow-up to a counted subagent",
+			failedCall: `{"status":"error","input":{},"error":{"type":"aborted","message":"Tool execution interrupted (sessionID: ses_child)"},"metadata":{"sessionID":"ses_child","status":"running"}}`,
+			calls:      4,
+			ok:         true,
+		},
+		{
+			name:       "denied subagent call",
+			failedCall: `{"status":"error","input":{},"error":{"type":"unknown","message":"denied"}}`,
+			calls:      4,
+			ok:         true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			handler := &evaluationAgent{
-				lastTool: tt.lastTool,
-				active:   tt.active,
-				deleted:  tt.deleted,
+				lastTool:   tt.lastTool,
+				active:     tt.active,
+				deleted:    tt.deleted,
+				failedCall: tt.failedCall,
 			}
 			agent := httptest.NewServer(handler)
 			defer agent.Close()
@@ -460,7 +559,11 @@ func TestEvaluationTranscriptFollowsSubagents(t *testing.T) {
 			service.agents.http = agent.Client()
 			execution := gatewayapi.EvaluationExecution{SessionId: new("ses_run")}
 
-			err = service.collectEvaluationTranscript(t.Context(), testWorkspaceNS, "coder", &execution)
+			upstream, err := service.agentClient(t.Context(), testWorkspaceNS, "coder", service.agents.http)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = worker.CollectEvaluationTranscript(t.Context(), upstream, "coder", &execution)
 			if tt.active && handler.reads.Load() != 0 {
 				t.Fatal("read the transcript of an active session")
 			}
@@ -480,8 +583,20 @@ func TestEvaluationTranscriptFollowsSubagents(t *testing.T) {
 			if !slices.Equal(sessions, []string{"ses_run", "ses_child"}) {
 				t.Fatalf("transcript sessions = %v", sessions)
 			}
-			if *execution.ToolCalls != 3 || *execution.DurationSeconds != 4 || *execution.Tokens != 25 {
-				t.Fatalf("metrics = %d calls, %vs, %v tokens", *execution.ToolCalls, *execution.DurationSeconds, *execution.Tokens)
+			if *execution.ToolCalls != tt.calls || *execution.DurationSeconds != 4 {
+				t.Fatalf("metrics = %d calls, %vs", *execution.ToolCalls, *execution.DurationSeconds)
+			}
+			if tt.partial {
+				if execution.Tokens != nil {
+					t.Fatalf("partial total reported as complete: %v tokens", *execution.Tokens)
+				}
+				return
+			}
+			if execution.Tokens == nil {
+				t.Fatal("complete total is unavailable")
+			}
+			if *execution.Tokens != 25 {
+				t.Fatalf("tokens = %v, want 25", *execution.Tokens)
 			}
 		})
 	}
@@ -527,7 +642,7 @@ func TestEvaluationWaitsForSteps(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			handler := &evaluationAgent{}
 			g := evaluationGateway(t, handler)
-			g.submit(t, tt.phases)
+			batch := g.submit(t, tt.phases)
 			id := uuid.New()
 			run := &agentzv1alpha1.WorkflowRun{}
 			key := client.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}
@@ -543,6 +658,16 @@ func TestEvaluationWaitsForSteps(t *testing.T) {
 			if err := g.k8s.Update(t.Context(), scope); err != nil {
 				t.Fatal(err)
 			}
+			agt := &agentzv1alpha1.Agent{
+				ObjectMeta: metav1.ObjectMeta{Name: "coder", Namespace: testWorkspaceNS, UID: "agent-uid"},
+			}
+			if err := g.k8s.Create(t.Context(), agt); err != nil {
+				t.Fatal(err)
+			}
+			run.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(
+				agt, agentzv1alpha1.SchemeGroupVersion.WithKind("Agent"),
+			)}
+			run.Spec.Model = &agentzv1alpha1.WorkflowRunModel{}
 			run.Spec.AgentName = "coder"
 			if err := g.k8s.Update(t.Context(), run); err != nil {
 				t.Fatal(err)
@@ -566,12 +691,42 @@ func TestEvaluationWaitsForSteps(t *testing.T) {
 				}},
 			}
 
-			if err := g.svc.advanceEvaluationRuns(t.Context(), job, &evaluation); err != nil {
+			work := testEvaluationWork(g.svc, job)
+			if err := work.advanceEvaluationRuns(t.Context(), &evaluation); err != nil {
 				t.Fatal(err)
 			}
 			execution := evaluation.Executions[0]
 			if execution.State != tt.state || (handler.reads.Load() > 0) != tt.reads {
 				t.Fatalf("state = %s after %d transcript reads", execution.State, handler.reads.Load())
+			}
+			if tt.state != gatewayapi.EvaluationExecutionStateRunning {
+				return
+			}
+			var wf wfv1.Workflow
+			err = g.k8s.Get(t.Context(), client.ObjectKey{Namespace: testWorkspaceNS, Name: batch}, &wf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, step := range []string{"b", "c"} {
+				node := wfv1.NodeStatus{
+					ID:    batch + "-" + step,
+					Name:  batch + "." + step,
+					Phase: wfv1.NodeSucceeded,
+				}
+				node.Outputs = &wfv1.Outputs{
+					Parameters: []wfv1.Parameter{{Name: "tokens", Value: wfv1.AnyStringPtr("13")}},
+				}
+				wf.Status.Nodes[node.ID] = node
+			}
+			if err := g.k8s.Update(t.Context(), &wf); err != nil {
+				t.Fatal(err)
+			}
+			if err := work.advanceEvaluationRuns(t.Context(), &evaluation); err != nil {
+				t.Fatal(err)
+			}
+			got := evaluation.Executions[0]
+			if got.State != "judging" || got.StepTokens == nil || *got.StepTokens != 26 {
+				t.Fatalf("late step usage: %+v", got)
 			}
 		})
 	}
@@ -626,6 +781,21 @@ func TestEvaluationCountsStepTokens(t *testing.T) {
 			stepTokens:   new(500.0),
 		},
 		{
+			name:         "missing subagent usage leaves total unavailable",
+			orchestrator: new(1000.0),
+			steps: []gatewayapi.RunStep{tokens(
+				300,
+			), {Kind: agentzv1alpha1.StepKindSubagent, Status: gatewayapi.StepStatusSucceeded}},
+			stepTokens: new(300.0),
+		},
+		{
+			name:         "reported zero",
+			orchestrator: new(1000.0),
+			steps:        []gatewayapi.RunStep{tokens(0)},
+			tokens:       new(1000.0),
+			stepTokens:   new(0.0),
+		},
+		{
 			name:         "no steps",
 			orchestrator: new(1000.0),
 			tokens:       new(1000.0),
@@ -639,7 +809,7 @@ func TestEvaluationCountsStepTokens(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			execution := gatewayapi.EvaluationExecution{Tokens: tt.orchestrator}
-			countStepTokens(&execution, tt.steps)
+			worker.CountStepTokens(&execution, tt.steps)
 			if !equalTokens(execution.Tokens, tt.tokens) || !equalTokens(execution.StepTokens, tt.stepTokens) {
 				t.Fatalf("tokens = %v, step tokens = %v", execution.Tokens, execution.StepTokens)
 			}
@@ -708,7 +878,10 @@ func (a *judgeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *judgeAgent) writeSession(w http.ResponseWriter, id string) {
-	fmt.Fprintf(w, `{"data":{"id":%q,"projectID":"p","cost":0,"time":{"created":%d,"updated":0},"location":{"directory":"/"}}}`, id, time.Now().UnixMilli())
+	fmt.Fprintf(w,
+		`{"data":{"id":%q,"projectID":"p","cost":0,"time":{"created":%d,"updated":0},"location":{"directory":"/"}}}`,
+		id, time.Now().UnixMilli(),
+	)
 }
 
 func (a *judgeAgent) prompt(w http.ResponseWriter, r *http.Request, session string) {
@@ -723,7 +896,10 @@ func (a *judgeAgent) prompt(w http.ResponseWriter, r *http.Request, session stri
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	fmt.Fprintf(w, `{"data":{"id":%q,"sessionID":%q,"type":"user","time":{"created":0},"payload":{"text":""},"delivery":"queue"}}`, id, session)
+	fmt.Fprintf(w,
+		`{"data":{"id":%q,"sessionID":%q,"type":"user","time":{"created":0},"payload":{"text":""},"delivery":"queue"}}`,
+		id, session,
+	)
 	messages := a.sessions[session]
 	if slices.ContainsFunc(messages, func(m judgeMessage) bool { return m.id == id }) {
 		return
@@ -731,8 +907,11 @@ func (a *judgeAgent) prompt(w http.ResponseWriter, r *http.Request, session stri
 	a.prompts++
 	reply := a.replies[0]
 	a.replies = a.replies[1:]
-	asked := prefix >> 12
-	answered := max(time.Now().UnixMilli(), asked+1)
+	// Message ids keep only the low 36 bits of their time. A resume is stamped
+	// 1 ms after the reply it follows, so its answer can be due before it.
+	now := time.Now().UnixMilli()
+	asked := now>>36<<36 | prefix>>12
+	answered := max(now, asked+1)
 	question := judgeMessage{id: id, kind: "user", text: body.Text, created: asked}
 	answer := judgeMessage{
 		id:      inputworkflow.MessageID(time.UnixMilli(answered), fmt.Sprint("reply", len(messages))),
@@ -837,9 +1016,10 @@ func TestEvaluationJudgeResumesOnce(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			agent, service := judgeTestService(t, tt.replies)
 			job := judgeJob()
+			work := testEvaluationWork(service, job)
 			evaluation := judgingEvaluation(job, 1)
 			for range 4 {
-				if err := service.judgeEvaluation(t.Context(), job, &evaluation); err != nil {
+				if err := work.judgeEvaluation(t.Context(), &evaluation); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -859,33 +1039,59 @@ func TestEvaluationJudgeResumesOnce(t *testing.T) {
 func TestEvaluationJudgeRetryDoesNotBill(t *testing.T) {
 	agent, service := judgeTestService(t, slices.Repeat([]string{validJudgment}, 4))
 	job := judgeJob()
+	work := testEvaluationWork(service, job)
 	saved := judgingEvaluation(job, 2)
 	for range 3 {
 		lost := judgingEvaluation(job, 2)
-		if err := service.judgeEvaluation(t.Context(), job, &lost); err != nil {
+		if err := work.judgeEvaluation(t.Context(), &lost); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for range 2 {
-		if err := service.judgeEvaluation(t.Context(), job, &saved); err != nil {
+		if err := work.judgeEvaluation(t.Context(), &saved); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if agent.prompts != 2 || len(agent.sessions) != 2 || saved.Executions[1].Judgment == nil {
 		t.Fatalf("%d prompts in %d sessions", agent.prompts, len(agent.sessions))
 	}
-	if err := service.removeJudges(t.Context(), job, []int{0, 1}); err != nil {
+	if err := work.removeJudges(t.Context(), []int{0, 1}); err != nil {
 		t.Fatal(err)
 	}
 	if len(agent.sessions) != 0 {
 		t.Fatal("judge sessions remain after the evaluation finished")
 	}
 	job.JudgeKey = uuid.New()
+	work = testEvaluationWork(service, job)
 	again := judgingEvaluation(job, 2)
-	if err := service.judgeEvaluation(t.Context(), job, &again); err != nil {
+	if err := work.judgeEvaluation(t.Context(), &again); err != nil {
 		t.Fatal(err)
 	}
 	if agent.prompts != 4 {
 		t.Fatalf("judging again sent %d prompts", agent.prompts-2)
+	}
+}
+
+// TestEvaluationJudgeMissingAfterDispatch guards against sending the same judgment request twice.
+func TestEvaluationJudgeMissingAfterDispatch(t *testing.T) {
+	agent, service := judgeTestService(t, []string{validJudgment})
+	job := judgeJob()
+	job.Issued = []string{judgePrompt(job, 0)}
+	work := testEvaluationWork(service, job)
+	result := judgingEvaluation(job, 1)
+	session := judgeSession(job, 0)
+	agent.sessions[session] = []judgeMessage{}
+	if err := work.judgeEvaluation(t.Context(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if agent.prompts != 0 || result.Executions[0].State != "judging" {
+		t.Fatal("retried a prompt with no confirmed response")
+	}
+	delete(agent.sessions, session)
+	if err := work.judgeEvaluation(t.Context(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if agent.prompts != 0 || result.Executions[0].State != "error" {
+		t.Fatal("recreated a lost judge")
 	}
 }

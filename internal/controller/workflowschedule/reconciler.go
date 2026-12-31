@@ -19,6 +19,7 @@ limitations under the License.
 package workflowschedule
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -43,6 +44,7 @@ import (
 
 	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/resources"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/scope"
 	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -61,7 +63,7 @@ type Reconciler struct {
 	Tiers            resources.Tiers
 }
 
-// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowschedules,verbs=get;list;watch
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowschedules,verbs=get;list;watch;delete
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowschedules/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowruns,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=tenants,verbs=get;list;watch
@@ -79,6 +81,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if !schedule.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
+	}
+	if configuration.Staged(schedule) {
+		return ctrlutil.CollectStage(ctx, r.Client, schedule)
 	}
 
 	var workspace agentzv1alpha1.Workspace
@@ -155,10 +160,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 // is named after that time, and LastScheduledAt records it, so the run starts
 // once even after history pruning deletes it. A new RunAt runs it again.
 func (r *Reconciler) reconcileOnce(ctx context.Context, schedule *agentzv1alpha1.WorkflowSchedule) (ctrl.Result, error) {
-	cronJob := &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{
-		Name:      schedule.Name,
-		Namespace: schedule.Namespace,
-	}}
+	cronJob := &batchv1.CronJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      schedule.Name,
+			Namespace: schedule.Namespace,
+		},
+	}
 	err := r.Get(ctx, client.ObjectKeyFromObject(cronJob), cronJob)
 	if err == nil && metav1.IsControlledBy(cronJob, schedule) {
 		err = r.Delete(ctx, cronJob, client.PropagationPolicy(metav1.DeletePropagationBackground))
@@ -172,8 +179,8 @@ func (r *Reconciler) reconcileOnce(ctx context.Context, schedule *agentzv1alpha1
 	due := !schedule.Spec.Suspend && (last == nil || last.Before(runAt))
 	wait := time.Until(runAt.Time)
 	if due && wait <= 0 {
-		run := workflow.ScheduledRun(schedule, fmt.Sprintf("%s-%d", schedule.Name, runAt.Unix()))
-		if -wait > startingDeadlineSeconds*time.Second+missedTickSlack {
+		run := workflow.TickRun(schedule, fmt.Sprintf("%s-%d", schedule.Name, runAt.Unix()), runAt.Time)
+		if -wait > startingDeadlineSeconds*time.Second {
 			run.Annotations[agentzv1alpha1.WorkflowRunAnnotationSkipped] = lateOneOffReason(schedule)
 		}
 		err := client.IgnoreAlreadyExists(r.Create(ctx, run))
@@ -211,8 +218,13 @@ func lateOneOffReason(schedule *agentzv1alpha1.WorkflowSchedule) string {
 		location = time.UTC
 	}
 	at := schedule.Spec.RunAt.Time
-	if schedule.Status.ObservedGeneration != schedule.Generation {
-		return fmt.Sprintf("Skipped the run due %s because that time had passed when the schedule was last changed. Give it a new time to run it.", formatTick(at, location))
+	// A schedule created in time but first seen late was missed, not changed late.
+	createdInTime := schedule.Generation == 1 && schedule.CreationTimestamp.Time.Before(at)
+	if schedule.Status.ObservedGeneration != schedule.Generation && !createdInTime {
+		return fmt.Sprintf(
+			"Skipped the run due %s because that time had passed when the schedule was last changed. Give it a new time to run it.",
+			formatTick(at, location),
+		)
 	}
 	return ticks{first: at, last: at, count: 1}.reason("", location)
 }
@@ -328,7 +340,7 @@ func (r *Reconciler) refreshStatus(ctx context.Context, schedule *agentzv1alpha1
 		if observed != nil && (status.ObservedAt == nil || status.ObservedAt.Before(observed.Status.CompletedAt)) {
 			status.Observation = observed.Status.Observation
 			status.ObservedAt = observed.Status.CompletedAt
-			status.ObservationKey = workflow.WorkKey(observed.Spec.Definition.Raw, observed.Spec.Inputs.Raw)
+			status.ObservationKey = observed.Spec.WorkKey
 		}
 		ready := ctrlutil.Condition(
 			schedule.Generation,
@@ -375,7 +387,7 @@ func (r *Reconciler) pruneRuns(ctx context.Context, schedule *agentzv1alpha1.Wor
 	}
 
 	newerFirst := func(left, right agentzv1alpha1.WorkflowRun) int {
-		return right.CreationTimestamp.Compare(left.CreationTimestamp.Time)
+		return cmp.Or(right.CreationTimestamp.Compare(left.CreationTimestamp.Time), cmp.Compare(right.Name, left.Name))
 	}
 	slices.SortFunc(successful, newerFirst)
 	slices.SortFunc(failed, newerFirst)
@@ -405,10 +417,23 @@ func (r *Reconciler) listOwnedRuns(ctx context.Context, schedule *agentzv1alpha1
 	return runs, nil
 }
 
+// The run itself is the retry receipt. Keep a bounded set per outcome even
+// when automatic ticks have displaced every manual run from history.
+const keyedRunLimit = 10
+
 func (r *Reconciler) deleteRunsAfterLimit(ctx context.Context, runs []agentzv1alpha1.WorkflowRun, limit int32) error {
-	for i := int(limit); i < len(runs); i++ {
-		err := r.Delete(ctx, &runs[i])
-		if err != nil && !apierrors.IsNotFound(err) {
+	keyed := 0
+	for i := range runs {
+		if runs[i].Annotations[agentzv1alpha1.WorkflowRunAnnotationKeyed] == "true" {
+			keyed++
+			if keyed <= keyedRunLimit {
+				continue
+			}
+		}
+		if i < int(limit) {
+			continue
+		}
+		if err := configuration.Delete(ctx, r.Client, &runs[i]); err != nil {
 			return fmt.Errorf("delete workflow run %s: %w", runs[i].Name, err)
 		}
 	}
@@ -482,7 +507,7 @@ func (r *Reconciler) reconcileTriggers(ctx context.Context, schedule *agentzv1al
 			if err := r.Patch(ctx, &job, patch); err != nil {
 				return nil, err
 			}
-			run = workflow.ScheduledRun(schedule, job.Name)
+			run = workflow.TickRun(schedule, job.Name, workflow.TickTime(schedule.Name, job.Name))
 			run.Annotations[agentzv1alpha1.WorkflowRunAnnotationTriggerFailure] = "The schedule's trigger failed before it could start this run"
 			if err := r.Create(ctx, run); err != nil {
 				return nil, err

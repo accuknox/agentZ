@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -32,10 +33,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/accuknox/agentz/internal/authorization"
+	"github.com/accuknox/agentz/internal/agentexec"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/native"
 	inputworkflow "github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -44,45 +46,9 @@ const (
 	opencodePrefix              = "/api/opencode"
 	opencodeAgentPath           = opencodePrefix + "/{agentName}"
 	opencodeProxyBodyLimitBytes = 16 * 1024 * 1024
-	opencodeActorMetadataKey    = "agentz.dev/actor"
-	opencodeInputMetadataKey    = "agentz.dev/input-id"
-	unprocessedStepsKey         = "agentz.dev/unprocessed-steps"
-	// Attached files are rendered into the prompt text before the typed text.
-	opencodeAttachmentsMetadataKey = "agentz.dev/attachments"
-	opencodeLocationQuery          = "location[directory]"
-	opencodeUser                   = "opencode"
+	opencodeLocationQuery       = "location[directory]"
+	opencodeUser                = "opencode"
 )
-
-var opencodeRouteMatcher, opencodeRouteIndex = func() (chi.Routes, map[opencodeRouteKey]opencodeRoute) {
-	r := chi.NewRouter()
-	routes := make(map[opencodeRouteKey]opencodeRoute, len(opencodeRoutes))
-	for _, route := range opencodeRoutes {
-		route.Path = strings.TrimPrefix(route.Path, opencodeAgentPath)
-		r.MethodFunc(route.Method, route.Path, func(http.ResponseWriter, *http.Request) {})
-		routes[opencodeRouteKey{method: route.Method, path: route.Path}] = route
-	}
-	return r, routes
-}()
-
-type opencodeRouteKey struct {
-	method string
-	path   string
-}
-
-type opencodeRoute struct {
-	ID        string
-	Method    string
-	Path      string
-	Operation authorization.Operation
-}
-
-type opencodeRouteMatch struct {
-	ID        string
-	Method    string
-	Path      string
-	Operation authorization.Operation
-	Params    map[string]string
-}
 
 // handleOpenCodeProxy resolves and proxies supported OpenCode requests.
 func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +73,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	route, methodAllowed := matchOpenCodeRoute(r.Method, path)
+	route, methodAllowed := native.Resolve(r.Method, path)
 	if route == nil {
 		if methodAllowed {
 			apiErr := apiutil.NewError(http.StatusMethodNotAllowed, "method_not_allowed", "method is not allowed for this route", nil)
@@ -127,24 +93,58 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if route.ID == "event.subscribe" {
+	r = r.WithContext(placedAgents(r.Context()))
+	spec := native.Lookup(route.ID)
+	upgrade := strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+	query := r.URL.Query()
+	if len(query["sessionID"]) > 1 || len(query["ticket"]) > 1 {
+		apiutil.WriteError(w, r, apiutil.BadRequest("Pass a single session or ticket", native.ErrArgument))
+		return
+	}
+	if upgrade && !spec.Websocket {
+		apiutil.WriteError(w, r, apiutil.BadRequest("This operation does not support WebSocket connections", native.ErrArgument))
+		return
+	}
+	// A canceled stream writes no more agent output, but still reports why it failed.
+	failure := w
+	if spec.Streaming(route.Params) {
 		ctx, cancel, apiErr := s.authorizeStream(r.Context())
 		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
 		}
 		defer cancel()
+		writer, release := newInteractiveWriter(ctx, w)
+		defer release()
+		w = writer
 		r = r.WithContext(ctx)
 	}
 	access, apiErr := s.resolveAgentAccess(r.Context(), agentName, route.Operation)
+	reason := spec.Restriction()
+	if reason != "" && (scopeAuth.installationID != "" || access.installationID != "") {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusForbidden, "native_operation_unavailable", reason, nil))
+		return
+	}
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
+	if route.ID == "rpc.call" {
+		id, method := route.Params["rpcID"], route.Params["method"]
+		methods, known := native.RPC[id]
+		if !slices.Contains(methods, method) {
+			kind, message := "rpc.unavailable", "RPC is unavailable: "+id
+			if known {
+				kind, message = "rpc.method_not_found", "Unknown RPC method: "+id+"."+method
+			}
+			apiutil.WriteJSON(w, http.StatusBadRequest, map[string]string{"_tag": "RpcError", "type": kind, "message": message})
+			return
+		}
+	}
 	scopeAuth.workspaceID = access.workspaceID
 	scopeAuth.tenantNamespace = access.namespace
 	r = r.WithContext(context.WithValue(r.Context(), authContextKey{}, scopeAuth))
-	if scopeAuth.actorType == requestActorAPIKey {
+	if scopeAuth.actorType == requestActorAPIKey && access.installationID == "" {
 		err := s.awaitAgent(r.Context(), access.namespace, agentName, route.ID != "event.subscribe")
 		if err != nil {
 			apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
@@ -158,10 +158,53 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 			apiutil.WriteError(w, r, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large", message, nil))
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, opencodeProxyBodyLimitBytes)
+		if r.Body != nil && r.Body != http.NoBody {
+			r.Body = http.MaxBytesReader(w, interactiveUpload{r.Body, http.NewResponseController(w)}, opencodeProxyBodyLimitBytes)
+		}
+	}
+	sessionArg := ""
+	switch route.ID {
+	case "rpc.call":
+		raw, err := io.ReadAll(r.Body)
+		if err == nil {
+			sessionArg, err = native.RPCSession(route.Params["rpcID"], route.Params["method"], raw)
+		}
+		if err != nil {
+			apiutil.WriteJSON(w, http.StatusBadRequest, map[string]string{
+				"_tag":    "RpcError",
+				"type":    "rpc.invalid_input",
+				"message": "Invalid RPC input",
+			})
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+	case "experimental.automation.create":
+		var binding sessionBinding
+		raw, err := io.ReadAll(r.Body)
+		if err == nil {
+			err = jsonv2.Unmarshal(raw, &binding)
+		}
+		if err != nil {
+			apiutil.WriteError(w, r, apiutil.BadRequest("Invalid automation input", err))
+			return
+		}
+		sessionArg = binding.SessionID
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+	case "experimental.browser.tunnel":
+		sessionArg = r.Header.Get("X-Opencode-Browser-Session")
+	default:
+		if slices.Contains(spec.Query, "sessionID") {
+			sessionArg = query.Get("sessionID")
+		}
+	}
+	if sessionArg != "" {
+		if _, _, err := s.authorizeChat(r.Context(), access, agentName, sessionArg); err != nil {
+			apiutil.WriteError(w, r, mapGatewayStoreError("get conversation", err))
+			return
+		}
 	}
 	if route.ID == "session.create" {
-		ctx, _, release, err := gatewayLocks(r.Context(), s.db.control)
+		ctx, release, err := s.db.agentLocks(r.Context(), access.installationID)
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
@@ -183,7 +226,6 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	query := r.URL.Query()
 	switch {
 	case auth.workspaceType != agentzv1alpha1.WorkspaceTypeCoding:
 		// Chats live in the agent home. Remote clients such as the TUI send
@@ -236,7 +278,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID := route.Params["sessionID"]
 	if sessionID != "" && changesInput {
-		ctx, _, releaseLocks, err := gatewayLocks(r.Context(), s.db.control)
+		ctx, releaseLocks, err := s.db.agentLocks(r.Context(), access.installationID)
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
@@ -320,7 +362,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 
 	if route.ID == "session.active" {
 		identity := "session-status/" + access.workspaceID + "/" + agentName
-		_, release, err := lockGatewayResource(r.Context(), s.db.control, identity, false)
+		_, release, err := s.db.lockAgent(r.Context(), access.installationID, identity)
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
@@ -328,14 +370,14 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		defer release()
 	}
 
-	ptyConnect := route.ID == "pty.connect"
-	if r.Method != http.MethodGet || ptyConnect {
+	ptyConnect := spec.Terminal()
+	if access.installationID == "" && (r.Method != http.MethodGet || ptyConnect) {
 		if err := s.wakeAgent(r.Context(), access.namespace, agentName); err != nil {
 			apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
 			return
 		}
 	}
-	target, err := s.openCodeTarget(r.Context(), access.namespace, agentName)
+	target, err := s.nativeEndpoint(r.Context(), access, agentName)
 	if err != nil {
 		// A ready Agent whose credential is not yet readable is still starting.
 		_, reported := errors.AsType[*apiutil.APIError](err)
@@ -345,6 +387,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
 		return
 	}
+	target.external = scopeAuth.actorType == requestActorAPIKey
 	var releaseMetadata func()
 	if route.ID == "session.get" {
 		// A rename made while the Agent slept reaches it before the session is read.
@@ -354,7 +397,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		// Read and persist the same snapshot under the cross-replica metadata lock.
 		metadataKey := sessionMetadataKey(access.workspaceID, agentName, sessionID)
-		q, release, err := lockGatewayResource(r.Context(), s.db.control, metadataKey, false)
+		q, release, err := s.db.lockAgent(r.Context(), access.installationID, metadataKey)
 		if err != nil {
 			apiutil.WriteError(w, r, mapGatewayStoreError("lock session metadata", err))
 			return
@@ -374,7 +417,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if ptyConnect {
+	if ptyConnect && access.installationID == "" {
 		ctx := r.Context()
 		wake := func() error { return s.wakeAgent(ctx, access.namespace, agentName) }
 		w = ptyInput{ResponseWriter: w, wake: wake}
@@ -389,33 +432,13 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "bad_request", "invalid OpenCode prompt", err))
 		return
 	}
-	rawPath := strings.TrimPrefix(r.URL.EscapedPath(), prefix)
 	modify := s.openCodeModifyResponse(r.Context(), route, target, auth, access.workspaceID, agentName)
 	proxy := &httputil.ReverseProxy{
 		BufferPool: &proxyBuffers,
-		Transport:  openCodeTransport{next: s.agents.http.Transport, s: s},
+		Transport:  target,
 		Rewrite: func(preq *httputil.ProxyRequest) {
-			preq.Out.URL.Scheme = target.Scheme
-			preq.Out.URL.Host = target.Host
-			preq.Out.Host = target.Host
 			preq.Out.URL.Path = path
-			preq.Out.URL.RawPath = rawPath
-			// the gateway terminates client auth. Upstream agent pods must
-			// never receive caller credentials they do not verify.
-			preq.Out.Header.Del("Proxy-Authorization")
-			preq.Out.Header.Del("Cookie")
-			password, _ := target.User.Password()
-			preq.Out.SetBasicAuth(target.User.Username(), password)
-			// The gateway validates browser origins. OpenCode sees a server
-			// request because its allowlist does not include the public app.
-			if pty {
-				preq.Out.Header.Del("Origin")
-			}
-			// Let the transport negotiate and decode compression before
-			// ModifyResponse reads session JSON for the sidebar catalog.
-			preq.Out.Header.Del("Accept-Encoding")
-			preq.SetXForwarded()
-			preq.Out.Header.Set("X-Request-ID", requestID(preq.In))
+			preq.Out.URL.RawPath = ""
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			if releaseMetadata != nil {
@@ -424,27 +447,27 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 			return modify(resp)
 		},
 		FlushInterval: -1,
-		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
+		ErrorHandler: func(_ http.ResponseWriter, req *http.Request, proxyErr error) {
 			if _, ok := errors.AsType[*http.MaxBytesError](proxyErr); ok {
 				message := "request body exceeds the maximum allowed size"
-				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large", message, proxyErr))
+				apiutil.WriteError(failure, req, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large", message, proxyErr))
 				return
 			}
 			if apiErr, ok := errors.AsType[*apiutil.APIError](proxyErr); ok {
-				apiutil.WriteError(rw, req, apiErr)
+				apiutil.WriteError(failure, req, apiErr)
 				return
 			}
 			if errors.Is(proxyErr, errOpenCodeRefused) {
 				message := "Agent refused the gateway's credential. Retry shortly"
-				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusBadGateway, apiutil.AgentUnreachableCode, message, proxyErr))
+				apiutil.WriteError(failure, req, apiutil.NewError(http.StatusBadGateway, apiutil.AgentUnreachableCode, message, proxyErr))
 				return
 			}
 			if dialErr, ok := errors.AsType[*net.OpError](proxyErr); ok && dialErr.Op == "dial" {
 				message := "Agent is not reachable"
-				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusBadGateway, apiutil.AgentUnreachableCode, message, proxyErr))
+				apiutil.WriteError(failure, req, apiutil.NewError(http.StatusBadGateway, apiutil.AgentUnreachableCode, message, proxyErr))
 				return
 			}
-			apiutil.WriteError(rw, req, apiutil.NewError(http.StatusBadGateway, "proxy_error", "request failed", proxyErr))
+			apiutil.WriteError(failure, req, apiutil.NewError(http.StatusBadGateway, "proxy_error", "request failed", proxyErr))
 		},
 	}
 
@@ -455,7 +478,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 type openCodeEvent struct {
 	Type     string                          `json:"type"`
 	Location *gatewayapi.OpencodeLocationRef `json:"location"`
-	Data     openCodeEventData               `json:"data"`
+	Data     sessionBinding                  `json:"data"`
 }
 
 // openCodeSessionResponse is the native session.get response body.
@@ -463,8 +486,8 @@ type openCodeSessionResponse struct {
 	Data gatewayapi.OpencodeSessionInfo `json:"data"`
 }
 
-// openCodeEventData holds the session an event belongs to, if any.
-type openCodeEventData struct {
+// sessionBinding holds the session an event or automation belongs to, if any.
+type sessionBinding struct {
 	SessionID string `json:"sessionID"`
 }
 
@@ -476,22 +499,28 @@ type openCodeEventRead struct {
 
 // streamOpenCodeEvents relays the agent's event stream. v2 has one stream for
 // every location, so Coding clients only receive their own checkout's events.
-func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, target *url.URL, access resourceAccess, agentName string) {
+func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, target *nativeEndpoint, access resourceAccess, agentName string) {
 	auth, _ := requestAuthState(r.Context())
 	upstream := *target
 	upstream.RawQuery = r.URL.RawQuery
-	stream := upstream.JoinPath("api", "event")
+	stream := &url.URL{
+		Scheme:   "http",
+		Host:     "opencode",
+		Path:     "/api/event",
+		RawQuery: r.URL.RawQuery,
+	}
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, stream.String(), nil)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	req.Header.Set("Accept", "text/event-stream")
-	client := *s.agents.http
-	client.Timeout = 0
-	client.Transport = openCodeTransport{next: client.Transport, s: s}
-	resp, err := client.Do(req)
+	resp, err := upstream.Do(req)
 	if err != nil {
+		if apiErr, ok := errors.AsType[*apiutil.APIError](err); ok {
+			apiutil.WriteError(w, r, apiErr)
+			return
+		}
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, "event_failed", "Could not connect to agent events", err))
 		return
 	}
@@ -586,7 +615,7 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 			}
 		case string(gatewayapi.SessionExecutionStarted), string(gatewayapi.SessionExecutionSucceeded),
 			string(gatewayapi.SessionExecutionFailed), string(gatewayapi.SessionExecutionInterrupted):
-			err = s.refreshOpenCodeStatus(r.Context(), &upstream, access.workspaceID, agentName)
+			err = s.refreshViewedStatus(r.Context(), &upstream, access.workspaceID, agentName)
 		}
 		if err != nil {
 			slog.ErrorContext(r.Context(), "persist agent event", "agent", agentName, "session", sessionID, "error", err)
@@ -639,15 +668,54 @@ func (s *Service) codingEventVisible(ctx context.Context, access resourceAccess,
 	return sessions[sessionID], nil
 }
 
-// refreshOpenCodeStatus reads runtime status after mutation and stream observations.
-func (s *Service) refreshOpenCodeStatus(ctx context.Context, target *url.URL, workspaceID, agentName string) error {
+// refreshViewedStatus is refreshNativeStatus for an event that every viewer of
+// a customer cluster's agent receives. Viewers waiting for the lock share the
+// next read. A failure ends only the stream that made the read.
+func (s *Service) refreshViewedStatus(ctx context.Context, target *nativeEndpoint, workspaceID, agentName string) error {
+	if target.ref.GetScope().GetInstallationId() == "" {
+		return s.refreshNativeStatus(ctx, target, workspaceID, agentName)
+	}
+	key := target.statusRead()
+	for {
+		own := false
+		result := s.statusReads.DoChan(key, func() (any, error) {
+			own = true
+			return nil, s.refreshNativeStatus(ctx, target, workspaceID, agentName)
+		})
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case read := <-result:
+			if read.Err == nil || own {
+				return read.Err
+			}
+		}
+	}
+}
+
+// statusRead names the status reads that can share a result. An external
+// client's read also wakes the agent. The cluster chooses the UID, so it comes
+// last.
+func (e *nativeEndpoint) statusRead() string {
+	scope := e.ref.GetScope()
+	return fmt.Sprintf(
+		"%s/%s/%s/%t/%s", scope.GetInstallationId(), scope.GetWorkspace().GetWorkspaceId(), e.ref.GetName(), e.external, e.ref.GetUid(),
+	)
+}
+
+// refreshNativeStatus reads runtime status after mutation and stream observations.
+func (s *Service) refreshNativeStatus(ctx context.Context, target *nativeEndpoint, workspaceID, agentName string) error {
 	identity := "session-status/" + workspaceID + "/" + agentName
-	_, release, err := lockGatewayResource(ctx, s.db.control, identity, false)
+	_, release, err := s.db.lockAgent(ctx, target.ref.GetScope().GetInstallationId(), identity)
 	if err != nil {
 		return err
 	}
 	defer release()
-	client, err := s.openCodeClient(target, agentName, s.agents.http)
+	if target.ref != nil {
+		// Later events need a read that starts after they arrive.
+		s.statusReads.Forget(target.statusRead())
+	}
+	client, err := target.client(agentName)
 	if err != nil {
 		return err
 	}
@@ -658,7 +726,7 @@ func (s *Service) refreshOpenCodeStatus(ctx context.Context, target *url.URL, wo
 	if result.JSON200 == nil {
 		return fmt.Errorf("read active sessions: %s", result.Status())
 	}
-	return s.syncOpenCodeStatuses(ctx, result.JSON200.Data, workspaceID, agentName, codingDirectory(ctx, target))
+	return s.syncOpenCodeStatuses(ctx, result.JSON200.Data, workspaceID, agentName, codingDirectory(ctx, &target.URL))
 }
 
 // runningConfirmAfter is how long the mirror shows a turn running before the
@@ -669,6 +737,8 @@ const runningConfirmAfter = time.Minute
 // reader has confirmed, such as prompts sent over the API or interrupted by
 // sleep.
 func (s *Service) runChatStatuses(ctx context.Context) {
+	var checks chatStatusChecks
+	defer checks.wg.Wait()
 	ticker := time.NewTicker(runningConfirmAfter)
 	defer ticker.Stop()
 	for {
@@ -677,23 +747,45 @@ func (s *Service) runChatStatuses(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		if err := s.confirmChatStatuses(ctx); err != nil && ctx.Err() == nil {
+		if err := s.confirmChatStatuses(ctx, &checks); err != nil && ctx.Err() == nil {
 			slog.ErrorContext(ctx, "confirm chat statuses", "error", err)
 		}
 	}
 }
 
-func (s *Service) confirmChatStatuses(ctx context.Context) error {
+type chatStatusChecks struct {
+	wg      sync.WaitGroup
+	running sync.Map
+}
+
+func (s *Service) confirmChatStatuses(ctx context.Context, checks *chatStatusChecks) error {
 	staleBefore := pgtype.Timestamptz{Time: time.Now().Add(-runningConfirmAfter), Valid: true}
 	agents, err := s.db.queries.GatewayUnconfirmedRunningAgents(ctx, staleBefore)
 	if err != nil {
 		return err
 	}
+	// A stalled worker may take longer than the sweep interval. Keep
+	// checking other installations without stacking sweeps on that worker.
+	targets := make(map[pgtype.UUID][]gatewaydb.GatewayUnconfirmedRunningAgentsRow)
 	for _, agent := range agents {
-		err := s.confirmAgentStatuses(ctx, agent)
-		if err != nil && !agentNotReady(err) && !errors.Is(err, errAgentNotFound) {
-			slog.ErrorContext(ctx, "confirm agent chat statuses", "agent", agent.AgentName, "error", err)
+		targets[agent.InstallationID] = append(targets[agent.InstallationID], agent)
+	}
+	for id, batch := range targets {
+		if _, busy := checks.running.LoadOrStore(id, struct{}{}); busy {
+			continue
 		}
+		checks.wg.Go(func() {
+			defer checks.running.Delete(id)
+			for _, agent := range batch {
+				if ctx.Err() != nil {
+					return
+				}
+				err := s.confirmAgentStatuses(ctx, agent)
+				if err != nil && !agentNotReady(err) && !errors.Is(err, errAgentNotFound) {
+					slog.ErrorContext(ctx, "confirm agent chat statuses", "agent", agent.AgentName, "error", err)
+				}
+			}
+		})
 	}
 	return nil
 }
@@ -703,16 +795,42 @@ func (s *Service) confirmChatStatuses(ctx context.Context) error {
 func (s *Service) confirmAgentStatuses(ctx context.Context, agent gatewaydb.GatewayUnconfirmedRunningAgentsRow) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	if agent.InstallationID.Valid {
+		access := remoteChatAccess(
+			agent.WorkspaceID, agent.OrganizationID, agent.Namespace, "system", agent.InstallationID, agent.WorkerUid,
+		)
+		for _, id := range agent.Sessions {
+			row, _, err := s.authorizeChat(ctx, access, agent.AgentName, id)
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && row.SessionID == "" {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			chat, err := s.remoteChat(ctx, access, agent.AgentName, id, row.Generation)
+			if err != nil {
+				return err
+			}
+			state, err := chat.inspect(ctx)
+			if err != nil {
+				return agentNotReadyError()
+			}
+			if err := s.observeLocalStop(ctx, access, chat.ref, state.ClosedThrough); err != nil {
+				return err
+			}
+		}
+		return s.confirmRemoteStatuses(ctx, access, agent.AgentName)
+	}
 	agt, err := s.kube.resolver.getAgent(ctx, agent.Namespace, agent.AgentName)
 	if err != nil {
 		return err
 	}
 	if status := agentStatus(agt); status != gatewayapi.SLEEPING {
-		target, err := s.openCodeTarget(ctx, agent.Namespace, agent.AgentName)
+		target, err := s.nativeEndpoint(ctx, resourceAccess{namespace: agent.Namespace}, agent.AgentName)
 		if err != nil {
 			return err
 		}
-		return s.refreshOpenCodeStatus(ctx, target, agent.WorkspaceID, agent.AgentName)
+		return s.refreshNativeStatus(ctx, target, agent.WorkspaceID, agent.AgentName)
 	}
 	identity := "session-status/" + agent.WorkspaceID + "/" + agent.AgentName
 	_, release, err := lockGatewayResource(ctx, s.db.control, identity, false)
@@ -786,7 +904,7 @@ func replaceOpenCodeRequest(r *http.Request, body any) error {
 }
 
 // attributeOpenCodePrompt keeps actor and queue identity server-owned.
-func attributeOpenCodePrompt(r *http.Request, route *opencodeRouteMatch, auth requestAuth) error {
+func attributeOpenCodePrompt(r *http.Request, route *native.Match, auth requestAuth) error {
 	if r.Method != http.MethodPost || auth.actorID == "" {
 		return nil
 	}
@@ -796,14 +914,14 @@ func attributeOpenCodePrompt(r *http.Request, route *opencodeRouteMatch, auth re
 		if err := apiutil.DecodeJSONBody(r, &body, false); err != nil {
 			return err
 		}
-		body.Metadata = attributeMessage(body.Metadata, auth, "")
+		body.Metadata = attributeMessage(body.Metadata, auth)
 		return replaceOpenCodeRequest(r, body)
 	case "session.synthetic":
 		var body gatewayapi.SessionSyntheticJSONRequestBody
 		if err := apiutil.DecodeJSONBody(r, &body, false); err != nil {
 			return err
 		}
-		body.Metadata = attributeMessage(body.Metadata, auth, "")
+		body.Metadata = attributeMessage(body.Metadata, auth)
 		return replaceOpenCodeRequest(r, body)
 	}
 	return nil
@@ -827,24 +945,21 @@ func requestMessageActor(auth requestAuth) gatewayapi.MessageActor {
 }
 
 // attributeMessage replaces caller-supplied attribution in message metadata
-// with the authenticated actor and the queued input, if any.
-func attributeMessage(metadata *map[string]any, auth requestAuth, inputID string) *map[string]any {
+// with the authenticated actor. Only the queue can assign an input ID.
+func attributeMessage(metadata *map[string]any, auth requestAuth) *map[string]any {
 	out := make(map[string]any)
 	if metadata != nil {
 		out = maps.Clone(*metadata)
 	}
-	delete(out, opencodeInputMetadataKey)
-	delete(out, unprocessedStepsKey)
+	delete(out, agentexec.InputKey)
+	delete(out, agentexec.UnprocessedStepsKey)
 	delete(out, inputworkflow.RunMetadataKey)
-	if inputID != "" {
-		out[opencodeInputMetadataKey] = inputID
-	}
-	out[opencodeActorMetadataKey] = requestMessageActor(auth)
+	out[agentexec.ActorKey] = requestMessageActor(auth)
 	return &out
 }
 
 // openCodeModifyResponse persists native mutations without changing their wire contracts.
-func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRouteMatch, upstream *url.URL, auth requestAuth, workspaceID, agentName string) func(*http.Response) error {
+func (s *Service) openCodeModifyResponse(ctx context.Context, route *native.Match, upstream *nativeEndpoint, auth requestAuth, workspaceID, agentName string) func(*http.Response) error {
 	return func(resp *http.Response) error {
 		stripOpenCodeCORSHeaders(resp)
 		if resp.StatusCode == http.StatusSwitchingProtocols {
@@ -950,7 +1065,7 @@ func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRou
 			if result.JSON200 == nil {
 				return errors.New("invalid active sessions response")
 			}
-			err = s.syncOpenCodeStatuses(ctx, result.JSON200.Data, workspaceID, agentName, codingDirectory(ctx, &target))
+			err = s.syncOpenCodeStatuses(ctx, result.JSON200.Data, workspaceID, agentName, codingDirectory(ctx, &target.URL))
 			if err != nil {
 				return err
 			}
@@ -992,7 +1107,7 @@ func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRou
 		// An input's turn can still read idle here, which would undo the busy
 		// mark its admission made.
 		if route.Method == http.MethodPost && !openCodeInput(route.ID) {
-			return s.refreshOpenCodeStatus(ctx, &target, workspaceID, agentName)
+			return s.refreshNativeStatus(ctx, &target, workspaceID, agentName)
 		}
 		return nil
 	}
@@ -1007,7 +1122,7 @@ func openCodeInput(routeID string) bool {
 	return false
 }
 
-func (s *Service) recordOpenCodePrompt(ctx context.Context, route *opencodeRouteMatch, auth requestAuth, workspaceID, agentName string) error {
+func (s *Service) recordOpenCodePrompt(ctx context.Context, route *native.Match, auth requestAuth, workspaceID, agentName string) error {
 	if route.Method != http.MethodPost || auth.actorType == requestActorSystem || !openCodeInput(route.ID) {
 		return nil
 	}
@@ -1028,7 +1143,7 @@ func sessionMetadataKey(workspace, agent, id string) string {
 	return "session-metadata/" + workspace + "/" + agent + "/" + id
 }
 
-func (s *Service) refreshListedSessions(ctx context.Context, target *url.URL, workspace, agent string, sessions []gatewayapi.OpencodeSessionInfo) error {
+func (s *Service) refreshListedSessions(ctx context.Context, target *nativeEndpoint, workspace, agent string, sessions []gatewayapi.OpencodeSessionInfo) error {
 	if len(sessions) == 0 {
 		return nil
 	}
@@ -1037,7 +1152,7 @@ func (s *Service) refreshListedSessions(ctx context.Context, target *url.URL, wo
 		pending[session.Id] = session
 	}
 	auth, _ := requestAuthState(ctx)
-	directory := codingDirectory(ctx, target)
+	directory := codingDirectory(ctx, &target.URL)
 	rows, err := s.db.queries.GatewaySessionMetadata(ctx, gatewaydb.GatewaySessionMetadataParams{
 		WorkspaceID: workspace,
 		AgentName:   agent,
@@ -1087,14 +1202,14 @@ func (s *Service) refreshListedSessions(ctx context.Context, target *url.URL, wo
 	return ctx.Err()
 }
 
-func (s *Service) refreshOpenCodeSession(ctx context.Context, target *url.URL, workspaceID, agentName, sessionID string) error {
+func (s *Service) refreshOpenCodeSession(ctx context.Context, target *nativeEndpoint, workspaceID, agentName, sessionID string) error {
 	identity := sessionMetadataKey(workspaceID, agentName, sessionID)
-	_, release, err := lockGatewayResource(ctx, s.db.control, identity, false)
+	_, release, err := s.db.lockAgent(ctx, target.ref.GetScope().GetInstallationId(), identity)
 	if err != nil {
 		return err
 	}
 	defer release()
-	client, err := s.openCodeClient(target, agentName, s.agents.http)
+	client, err := target.client(agentName)
 	if err != nil {
 		return err
 	}
@@ -1255,36 +1370,6 @@ func stripOpenCodeCORSHeaders(resp *http.Response) {
 	resp.Header.Del("Access-Control-Max-Age")
 }
 
-func matchOpenCodeRoute(method, path string) (*opencodeRouteMatch, bool) {
-	rctx := chi.NewRouteContext()
-	if opencodeRouteMatcher.Match(rctx, method, path) {
-		params := make(map[string]string, len(rctx.URLParams.Keys))
-		for i, key := range rctx.URLParams.Keys {
-			params[key] = rctx.URLParams.Values[i]
-		}
-		route := opencodeRouteIndex[opencodeRouteKey{method: method, path: rctx.RoutePattern()}]
-		return &opencodeRouteMatch{
-			Method:    method,
-			Path:      route.Path,
-			ID:        route.ID,
-			Operation: route.Operation,
-			Params:    params,
-		}, false
-	}
-
-	for _, route := range opencodeRoutes {
-		if route.Method == method {
-			continue
-		}
-		rctx = chi.NewRouteContext()
-		if opencodeRouteMatcher.Match(rctx, route.Method, path) {
-			return nil, true
-		}
-	}
-
-	return nil, false
-}
-
 // openCodeCredential is the cached OpenCode password of one Agent.
 type openCodeCredential struct {
 	agent    *agentzv1alpha1.Agent
@@ -1299,6 +1384,25 @@ func (s *Service) openCodeTarget(ctx context.Context, namespace, agentName strin
 	if err != nil {
 		return nil, err
 	}
+	return s.resolvedTarget(ctx, resolved)
+}
+
+func (s *Service) openChatAgent(ctx context.Context, target agentexec.Target) (gatewayapi.ClientWithResponsesInterface, error) {
+	resolved, err := s.kube.resolver.resolveAgent(ctx, target.Namespace, target.Agent)
+	if err != nil {
+		return nil, err
+	}
+	if string(resolved.Agent.UID) != target.AgentUID || !resolved.Agent.DeletionTimestamp.IsZero() {
+		return nil, agentexec.ErrConflict
+	}
+	upstream, err := s.resolvedTarget(ctx, resolved)
+	if err != nil {
+		return nil, err
+	}
+	return s.openCodeClient(upstream, target.Agent, s.agents.http)
+}
+
+func (s *Service) resolvedTarget(ctx context.Context, resolved *resolvedAgent) (*url.URL, error) {
 	password, err := s.agents.password(ctx, s.kube.client, resolved)
 	if err != nil {
 		return nil, err
@@ -1390,8 +1494,9 @@ func (a *agentConnections) refreshPassword(ctx context.Context, reader ctrlclien
 // A request it cannot replay, or a second refusal, fails with
 // errOpenCodeRefused.
 type openCodeTransport struct {
-	next http.RoundTripper
-	s    *Service
+	noReplay bool
+	next     http.RoundTripper
+	s        *Service
 }
 
 // RoundTrip forwards req and retries it once with a reread password.
@@ -1408,7 +1513,7 @@ func (t openCodeTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		return nil, errors.Join(errOpenCodeRefused, err)
 	}
 	replayable := req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
-	if !replayable {
+	if t.noReplay || !replayable {
 		return nil, errOpenCodeRefused
 	}
 	retry := req.Clone(req.Context())

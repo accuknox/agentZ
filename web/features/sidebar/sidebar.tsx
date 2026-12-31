@@ -10,6 +10,7 @@ import {
   CloudCog,
   KeyRound,
   ScrollText,
+  Server,
   Settings2,
   ShieldCheck,
   BrickWallShield,
@@ -65,8 +66,10 @@ export type SidebarScope =
   | { kind: "account" }
   | { kind: "settings"; hasAppDestination: boolean }
   | { kind: "no-access"; organization: OrganizationSummary }
+  | { kind: "removing"; organization: OrganizationSummary; showClusters: boolean }
   | ({
       kind: "organization"
+      showClusters: boolean
       mcpConnectionCapabilities: ResourceCapabilities
       inferenceProviderCapabilities: ResourceCapabilities
       guardrailPolicyCapabilities: ResourceCapabilities
@@ -160,6 +163,14 @@ export function AppSidebar(props: AppSidebarProps) {
         <SidebarLinks showEnterpriseUpgrade={getEnv().ENABLE_ENTERPRISE_UPGRADE} />
       </SidebarHeader>
       <SidebarContent>
+        {scope.kind === "removing" && scope.showClusters ? (
+          <SidebarGroup>
+            <SidebarGroupLabel>Organization</SidebarGroupLabel>
+            <SidebarMenu>
+              <ClustersLink root={`/orgs/${scope.organization.slug}`} />
+            </SidebarMenu>
+          </SidebarGroup>
+        ) : null}
         {scope.kind === "settings" ? (
           <>
             {scope.hasAppDestination && organizations.length > 1 ? (
@@ -177,6 +188,7 @@ export function AppSidebar(props: AppSidebarProps) {
             guardrailConnectionCapabilities={scope.guardrailConnectionCapabilities}
             guardrailEventCapabilities={scope.guardrailEventCapabilities}
             organization={scope.organization}
+            showClusters={scope.showClusters}
             skillCapabilities={scope.skillCapabilities}
             sandboxCapabilities={scope.sandboxCapabilities}
           />
@@ -364,6 +376,16 @@ async function WorkspaceChatSessions(props: WorkspaceChatSessionsProps) {
   )
 }
 
+function ClustersLink({ root }: { root: `/orgs/${string}` }) {
+  return (
+    <SidebarMenuItem>
+      <SidebarNavigationLink href={`${root}/clusters`} label="Clusters">
+        <Server aria-hidden="true" />
+      </SidebarNavigationLink>
+    </SidebarMenuItem>
+  )
+}
+
 type OrganizationNavigationProps = {
   canEnterOrganization: boolean
   mcpConnectionCapabilities: ResourceCapabilities
@@ -372,6 +394,7 @@ type OrganizationNavigationProps = {
   guardrailConnectionCapabilities: ResourceCapabilities
   guardrailEventCapabilities: ResourceCapabilities
   organization: OrganizationSummary
+  showClusters: boolean
   skillCapabilities: ResourceCapabilities
   sandboxCapabilities: ResourceCapabilities
 }
@@ -385,6 +408,7 @@ function OrganizationNavigation(props: OrganizationNavigationProps) {
     mcpConnectionCapabilities,
     inferenceProviderCapabilities,
     organization,
+    showClusters,
     skillCapabilities,
     sandboxCapabilities,
   } = props
@@ -419,6 +443,7 @@ function OrganizationNavigation(props: OrganizationNavigationProps) {
             ) : null}
             {organization.superadmin ? (
               <>
+                {showClusters ? <ClustersLink root={root} /> : null}
                 <SidebarMenuItem data-tour="users">
                   <SidebarNavigationLink
                     href={`${root}/users/status/active`}

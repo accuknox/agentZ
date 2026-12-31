@@ -1,0 +1,119 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "google/protobuf/timestamp.proto";
+import "internal/runtime/runtimepb/configuration.proto";
+import "internal/runtime/runtimepb/contract.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+// Guardrails manages the policies that check model requests and the detector
+// connections they use. Credentials are only ever sent through Credentials.
+service Guardrails {
+  option (contract) = 1;
+
+  rpc List(ListGuardrailsRequest) returns (GuardrailPage);
+  rpc Stage(GuardrailWrite) returns (GuardrailRecord);
+  rpc Save(GuardrailWrite) returns (GuardrailRecord);
+  rpc Resolve(GuardrailChange) returns (GuardrailRecord);
+  rpc Delete(GuardrailChange) returns (GuardrailDeletion);
+  // Effective reports the checks a sandbox or proposed assignment uses here.
+  rpc Effective(EffectiveGuardrailsRequest) returns (EffectiveGuardrails);
+  // Browse lists cloud guardrails with a connection's saved credentials.
+  rpc Browse(BrowseGuardrailsRequest) returns (BrowseGuardrailsResponse);
+}
+
+enum GuardrailKind {
+  GUARDRAIL_KIND_UNSPECIFIED = 0;
+  GUARDRAIL_KIND_CONNECTION = 1;
+  GUARDRAIL_KIND_POLICY = 2;
+}
+
+message ListGuardrailsRequest {
+  ConfigurationScope scope = 1;
+  GuardrailKind kind = 2;
+  string name = 3;
+  string page_token = 4;
+}
+
+message GuardrailPage {
+  repeated GuardrailRecord items = 1;
+  string next_page_token = 2;
+}
+
+message GuardrailChange {
+  GuardrailKind kind = 1;
+  ConfigurationChange change = 2;
+}
+
+message GuardrailWrite {
+  GuardrailKind kind = 1;
+  ConfigurationChange change = 2;
+  // spec_json is a GuardrailConnectionSpec or GuardrailPolicySpec from
+  // agentz/v1alpha1. The target derives credential, network and audit fields.
+  bytes spec_json = 3;
+  // hosted_credential_revision names a credential the control plane stored in
+  // its own cluster. A customer cluster refuses it.
+  string hosted_credential_revision = 4;
+}
+
+message GuardrailRecord {
+  string name = 1;
+  string resource_id = 2;
+  string uid = 3;
+  int64 generation = 4;
+  string decision = 5;
+  google.protobuf.Timestamp created_at = 6;
+  bytes spec_json = 7;
+  bytes status_json = 8;
+  bool staged = 9;
+}
+
+message GuardrailDeletion {
+  bool complete = 1;
+}
+
+message EffectiveGuardrailsRequest {
+  ConfigurationScope scope = 1;
+  // assignment_json is a GuardrailAssignment. It is ignored with sandbox.
+  bytes assignment_json = 2;
+  string sandbox = 3;
+  // sandbox_scope is an agentz/v1alpha1.ResourceScope.
+  string sandbox_scope = 4;
+}
+
+message EffectiveGuardrails {
+  string revision = 1;
+  repeated EffectiveGuardrailCheck checks = 2;
+  // applied means the sandbox's model gateway enforces this revision now.
+  bool applied = 3;
+}
+
+message EffectiveGuardrailCheck {
+  // check_json is a GuardrailCheck.
+  bytes check_json = 1;
+  bool mandatory = 2;
+  string policy_uid = 3;
+  string policy_name = 4;
+}
+
+message BrowseGuardrailsRequest {
+  ConfigurationScope scope = 1;
+  string connection = 2;
+  // input_json is the public API's GuardrailResourceDiscoveryInput.
+  bytes input_json = 3;
+}
+
+message BrowseGuardrailsResponse {
+  // result_json is the public API's GuardrailResourceDiscovery.
+  bytes result_json = 1;
+  GuardrailBrowseFailure failure = 2;
+}
+
+// GuardrailBrowseFailure explains the provider's answer to the user.
+message GuardrailBrowseFailure {
+  int32 http_status = 1;
+  string code = 2;
+  string message = 3;
+}

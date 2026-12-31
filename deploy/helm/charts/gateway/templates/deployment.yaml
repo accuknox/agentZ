@@ -117,6 +117,17 @@ spec:
             {{- if .Values.config.logWithSource }}
             - --log-with-source
             {{- end }}
+            {{- with .Values.clusters }}
+            {{- if .enabled }}
+            - --spiffe-workload-api=unix:///run/spire/agent-sockets/spire-agent.sock
+            - --spire-server-addr={{ .spire.serverAddr }}
+            - --spire-public-addr={{ required "gateway.clusters.spire.publicAddr is required when clusters are enabled" .spire.publicAddr }}
+            - --cluster-public-addr={{ required "gateway.clusters.publicAddr is required when clusters are enabled" .publicAddr }}
+            - --cluster-addr=:8443
+            - --cluster-relay-addr=:8444
+            - --cluster-advertise-addr=$(POD_IP):8444
+            {{- end }}
+            {{- end }}
             {{- range .Values.extraArgs }}
             - {{ . | quote }}
             {{- end }}
@@ -127,7 +138,21 @@ spec:
             - name: opencode
               containerPort: {{ .Values.service.opencodePort }}
               protocol: TCP
+            {{- if .Values.clusters.enabled }}
+            - name: clusters
+              containerPort: 8443
+              protocol: TCP
+            - name: relay
+              containerPort: 8444
+              protocol: TCP
+            {{- end }}
           env:
+            {{- if .Values.clusters.enabled }}
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            {{- end }}
             {{- if .Values.config.codingGithubClientID }}
             - name: CODING_GITHUB_CLIENT_ID
               value: {{ .Values.config.codingGithubClientID | quote }}
@@ -174,9 +199,20 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.clusters.enabled }}
+            - name: spiffe
+              mountPath: /run/spire/agent-sockets
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- if .Values.clusters.enabled }}
+        - name: spiffe
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true
+        {{- end }}
       {{- with .Values.nodeSelector | default $controlPlane.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -67,7 +68,7 @@ func TestValidatorValidateDeleteRejectsReferencedSandbox(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: "default"},
 	}
 
-	_, err := NewValidator(reader).ValidateDelete(t.Context(), sandbox)
+	_, err := NewValidator(reader, networkpolicy.Destinations{}).ValidateDelete(t.Context(), sandbox)
 	if !slices.Contains(rejectedFields(err), "metadata.name") {
 		t.Fatalf("ValidateDelete() = %v, want agent reference conflict", err)
 	}
@@ -142,7 +143,7 @@ func TestValidatorValidateCreateAllowsWorkspaceResources(t *testing.T) {
 		},
 	}
 
-	_, err := NewValidator(reader).ValidateCreate(t.Context(), sandbox)
+	_, err := NewValidator(reader, networkpolicy.Destinations{}).ValidateCreate(t.Context(), sandbox)
 	if err != nil {
 		t.Fatalf("ValidateCreate() error = %v", err)
 	}
@@ -192,7 +193,7 @@ func TestValidatorValidateCreateRejectsNonChatDefaultModels(t *testing.T) {
 		},
 	}
 
-	_, err := NewValidator(reader).ValidateCreate(t.Context(), sandbox)
+	_, err := NewValidator(reader, networkpolicy.Destinations{}).ValidateCreate(t.Context(), sandbox)
 	roles := []string{"spec.inference.defaultModel", "spec.inference.smallModel", "spec.inference.attachmentModel"}
 	for _, path := range roles {
 		if !slices.Contains(rejectedFields(err), path) {
@@ -203,7 +204,8 @@ func TestValidatorValidateCreateRejectsNonChatDefaultModels(t *testing.T) {
 	sandbox.Spec.Inference.DefaultModel = ref("chat")
 	sandbox.Spec.Inference.SmallModel = nil
 	sandbox.Spec.Inference.AttachmentModel = nil
-	if _, err := NewValidator(reader).ValidateCreate(t.Context(), sandbox); err != nil {
+	_, err = NewValidator(reader, networkpolicy.Destinations{}).ValidateCreate(t.Context(), sandbox)
+	if err != nil {
 		t.Fatalf("ValidateCreate() error = %v, want approved embeddings allowed", err)
 	}
 }
@@ -264,7 +266,7 @@ func TestValidatorValidateCreateRequiresImageCapableAttachmentModel(t *testing.T
 				},
 			},
 		}
-		_, err := NewValidator(reader).ValidateCreate(t.Context(), sandbox)
+		_, err := NewValidator(reader, networkpolicy.Destinations{}).ValidateCreate(t.Context(), sandbox)
 		rejected := slices.Contains(rejectedFields(err), "spec.inference.attachmentModel")
 		if accepted && err != nil {
 			t.Errorf("attachment model %s: ValidateCreate() = %v, want accepted", model, err)

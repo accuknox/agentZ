@@ -18,8 +18,8 @@ package secret
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"slices"
 
 	baoapi "github.com/openbao/openbao/api/v2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/controller/ctrlutil"
+	"github.com/accuknox/agentz/internal/custody"
 	secretstore "github.com/accuknox/agentz/internal/secret"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -37,6 +38,8 @@ type SecretReconciler struct {
 	client.Client
 	Bao                    *baoapi.Client
 	OpenBaoSecretMountPath string
+	// CustomerCluster is set where credentials arrive encrypted.
+	CustomerCluster bool
 }
 
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=secrets,verbs=get;list;watch;patch
@@ -51,10 +54,18 @@ func (r *SecretReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	if secret.DeletionTimestamp.IsZero() {
-		if err := ctrlutil.AddFinalizer(ctx, r.Client, secret, agentzv1alpha1.SecretFinalizer); err != nil {
+		// A reserved secret has nothing stored, and its name must be free as
+		// soon as the reservation is deleted.
+		if secret.Spec.Revision != "" {
+			err := ctrlutil.AddFinalizer(ctx, r.Client, secret, agentzv1alpha1.SecretFinalizer)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		if err := r.reconcileActive(ctx, secret); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, r.reconcileActive(ctx, secret)
+		return ctrl.Result{}, r.retireSuperseded(ctx, secret)
 	}
 
 	if err := r.deleteRuntime(ctx, secret); err != nil {
@@ -72,7 +83,7 @@ func (r *SecretReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 func (r *SecretReconciler) reconcileActive(ctx context.Context, secret *agentzv1alpha1.Secret) error {
-	path := secretstore.SecretPath(secret.Namespace, secret.Spec.AgentRef.Name, secret.Spec.Key)
+	path := secretstore.SecretPath(secret, secret.Spec.Revision)
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &agentzv1alpha1.Secret{}
 		if err := r.Get(ctx, client.ObjectKeyFromObject(secret), current); err != nil {
@@ -107,11 +118,41 @@ func (r *SecretReconciler) reconcileActive(ctx context.Context, secret *agentzv1
 	})
 }
 
+// retireSuperseded removes replaced credentials once the Agent's proxy reports
+// using the current one. A sleeping Agent reports when it wakes.
+func (r *SecretReconciler) retireSuperseded(ctx context.Context, secret *agentzv1alpha1.Secret) error {
+	inUse := secret.Status.State == agentzv1alpha1.SecretStateReady &&
+		secret.Status.ObservedGeneration == secret.Generation &&
+		secret.Status.RuntimeRef != nil &&
+		secret.Status.RuntimeRef.Path == secretstore.SecretPath(secret, secret.Spec.Revision)
+	if !inUse || len(secret.Spec.SupersededRevisions) == 0 {
+		return nil
+	}
+	if err := r.retire(ctx, secret, secret.Spec.SupersededRevisions...); err != nil {
+		return err
+	}
+	retired := secret.DeepCopy()
+	retired.Spec.SupersededRevisions = nil
+	patch := client.MergeFromWithOptions(secret, client.MergeFromWithOptimisticLock{})
+	if err := r.Patch(ctx, retired, patch); err != nil {
+		return fmt.Errorf("record retired secret revisions: %w", err)
+	}
+	return nil
+}
+
 func (r *SecretReconciler) deleteRuntime(ctx context.Context, secret *agentzv1alpha1.Secret) error {
-	path := secretstore.SecretPath(secret.Namespace, secret.Spec.AgentRef.Name, secret.Spec.Key)
-	err := r.Bao.KVv2(r.OpenBaoSecretMountPath).DeleteMetadata(ctx, path)
-	if err != nil && !errors.Is(err, baoapi.ErrSecretNotFound) {
-		return fmt.Errorf("delete secret runtime metadata %q: %w", path, err)
+	if secret.Spec.Revision == "" {
+		return nil
+	}
+	return r.retire(ctx, secret, slices.Concat(secret.Spec.SupersededRevisions, []string{secret.Spec.Revision})...)
+}
+
+func (r *SecretReconciler) retire(ctx context.Context, secret *agentzv1alpha1.Secret, revisions ...string) error {
+	remove := custody.Remover(r.Bao.KVv2(r.OpenBaoSecretMountPath), r.CustomerCluster)
+	for _, revision := range revisions {
+		if err := remove(ctx, secretstore.SecretPath(secret, revision)); err != nil {
+			return fmt.Errorf("retire secret %s revision %s: %w", secret.Name, revision, err)
+		}
 	}
 	return nil
 }

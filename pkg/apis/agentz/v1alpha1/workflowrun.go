@@ -23,6 +23,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // WorkflowRunTokenWindow bounds how long after a run ends its
@@ -122,6 +123,13 @@ const WorkflowRunAnnotationSkippedThrough = "agentz.accuknox.com/skipped-through
 // scheduled run was started under. An edit or a pause ends a streak of skips.
 const WorkflowRunAnnotationScheduleGeneration = "agentz.accuknox.com/schedule-generation"
 
+// WorkflowRunAnnotationKeyed identifies a run whose name doubles as a retry receipt.
+const WorkflowRunAnnotationKeyed = "agentz.accuknox.com/keyed-run"
+
+// WorkflowRunAnnotationScheduledFor is the occurrence, in RFC 3339, a scheduled
+// run or its skip record belongs to. Runs started by hand have none.
+const WorkflowRunAnnotationScheduledFor = "agentz.accuknox.com/scheduled-for"
+
 // WorkflowRunAnnotationWebhookAPIKeyID stores the Better Auth API key ID that
 // created one webhook-triggered run.
 const WorkflowRunAnnotationWebhookAPIKeyID = "agentz.accuknox.com/webhook-api-key-id"
@@ -162,6 +170,18 @@ type WorkflowRunModel struct {
 
 // WorkflowDelivery binds scheduled execution to a subscribed conversation generation.
 type WorkflowDelivery struct {
+	// ActorID identifies the user who authorized delivery on a worker.
+	// +optional
+	ActorID string `json:"actorID,omitempty"`
+	// WorkspaceUID and AgentUID bind the worker objects at subscription time.
+	// +optional
+	WorkspaceUID string `json:"workspaceUID,omitempty"`
+	// +optional
+	AgentUID string `json:"agentUID,omitempty"`
+	// SessionCreatedAt is the original chat row's creation time in Unix microseconds.
+	// +optional
+	SessionCreatedAt int64 `json:"sessionCreatedAt,omitempty"`
+
 	// SessionID is the subscribed conversation root.
 	SessionID string `json:"sessionID"`
 	// Generation prevents delivery after conversation deletion.
@@ -178,9 +198,19 @@ type WorkflowRunSpec struct {
 	// +optional
 	Model *WorkflowRunModel `json:"model,omitempty"`
 
-	// Definition freezes the workflow graph the run executes, captured at creation.
-	// +required
-	Definition apiextensionsv1.JSON `json:"definition"`
+	// Revision pins the immutable publication admitted for this run.
+	// +kubebuilder:validation:Format=uuid
+	Revision string `json:"revision"`
+
+	// WorkflowUID distinguishes workflows recreated under the same name.
+	WorkflowUID string `json:"workflowUID"`
+
+	// NodeNames lets progress reports and step submissions validate node IDs locally.
+	// +kubebuilder:validation:MaxItems=4096
+	NodeNames []string `json:"nodeNames"`
+
+	// WorkKey identifies the graph and inputs used for schedule comparisons.
+	WorkKey string `json:"workKey,omitempty"`
 
 	// AgentName identifies the target AgentZ Agent.
 	// +kubebuilder:validation:MinLength=1
@@ -257,6 +287,12 @@ type WorkflowRunStatus struct {
 	// +optional
 	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
 
+	// Batches are the UIDs of the step batches admitted while the run was
+	// Running. No other batch of the run ever starts.
+	// +listType=set
+	// +optional
+	Batches []types.UID `json:"batches,omitempty"`
+
 	// Message contains the current error or completion summary.
 	// +optional
 	Message string `json:"message,omitempty"`
@@ -295,16 +331,6 @@ type WorkflowRunStatus struct {
 	// +kubebuilder:validation:MaxItems=3
 	// +optional
 	Resumes []string `json:"resumes,omitempty"`
-
-	// QueuedSince is when every outstanding step last began waiting in the
-	// queue. The timeout excludes the time since then.
-	// +optional
-	QueuedSince *metav1.Time `json:"queuedSince,omitempty"`
-
-	// Queued is the earlier time every outstanding step spent waiting in the
-	// queue. The timeout excludes it.
-	// +optional
-	Queued metav1.Duration `json:"queued,omitzero"`
 }
 
 // StepDeliveryState is how a finished step's result reaches the orchestrator.

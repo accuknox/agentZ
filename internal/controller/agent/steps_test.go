@@ -157,18 +157,18 @@ func TestBucketEgress(t *testing.T) {
 	}
 	for _, tc := range cases {
 		config := RuntimeConfig{
-			GatewayURL: "http://agentz-gateway.agentz-system.svc.cluster.local:8090",
+			GatewayURL: "http://gateway.agentz-system.svc.cluster.local:8090",
 			SkillStore: skill.Config{Endpoint: tc.endpoint},
 		}
 		r := &Reconciler{Config: config}
-		general, err := r.buildEgressPolicySpec(agt, sandboxConfig{
+		general, err := r.buildEgressPolicySpec(t.Context(), agt, sandboxConfig{
 			WorkspaceType: agentzv1alpha1.WorkspaceTypeGeneral,
 			InferenceURL:  inferenceURL,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		coding, err := r.buildEgressPolicySpec(agt, sandboxConfig{
+		coding, err := r.buildEgressPolicySpec(t.Context(), agt, sandboxConfig{
 			WorkspaceType: agentzv1alpha1.WorkspaceTypeCoding,
 			InferenceURL:  inferenceURL,
 		})
@@ -281,7 +281,7 @@ func TestTraceEndpoint(t *testing.T) {
 				endpoint = env.Value
 			}
 		}
-		rule, err := r.buildEgressPolicySpec(agt, sandboxConfig{WorkspaceType: agentzv1alpha1.WorkspaceTypeCoding})
+		rule, err := r.buildEgressPolicySpec(t.Context(), agt, sandboxConfig{WorkspaceType: agentzv1alpha1.WorkspaceTypeCoding})
 		if err != nil {
 			t.Fatal(err)
 		}

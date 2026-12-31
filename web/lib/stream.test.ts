@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setImmediate } from "node:timers/promises"
-import { QueryClient, QueryObserver } from "@tanstack/react-query"
+import { focusManager, QueryClient, QueryObserver } from "@tanstack/react-query"
 import { createSseClient } from "./gateway/client/core/serverSentEvents.gen"
 import { follow } from "./stream"
 import { streamedRowsOptions } from "./use-streamed-rows"
@@ -96,10 +96,10 @@ function watchRows(events: "snapshots" | "changes", rows: Row[]) {
   const attempts: number[] = []
   const client = new QueryClient()
   let sender: ReadableStreamDefaultController<Uint8Array>
-  const options = (rows: Row[]) =>
+  const options = (rows: Row[], key = "watch") =>
     streamedRowsOptions(
       {
-        queryKey: ["watch"],
+        queryKey: [key],
         rows,
         events,
         id: (row) => row.id,
@@ -131,7 +131,7 @@ function watchRows(events: "snapshots" | "changes", rows: Row[]) {
     signals,
     attempts,
     shown: () => observer.getCurrentResult().data ?? rows,
-    refresh: (next: Row[]) => observer.setOptions(options(next)),
+    refresh: (next: Row[], key?: string) => observer.setOptions(options(next, key)),
     async hidden(value: boolean) {
       show(value)
       await setImmediate()
@@ -202,6 +202,29 @@ test("hidden views retain live values and resync even from an empty opening snap
     view.close()
   }
   assert.equal(view.signals[1]?.aborted, true)
+})
+
+test("a mounted watch resumes when it returns to earlier rows, and only then", async () => {
+  const watch = watchRows("changes", [local])
+  await setImmediate()
+  await watch.send([{ ...local, value: 2 }])
+  watch.refresh([{ ...local, value: 3 }])
+  focusManager.setFocused(false)
+  focusManager.setFocused(true)
+  await setImmediate()
+  assert.equal(watch.signals.length, 1)
+
+  watch.refresh([], "disconnected")
+  await setImmediate()
+  assert.equal(watch.signals[0]?.aborted, true)
+  assert.equal(watch.signals.length, 1)
+
+  watch.refresh([local])
+  await setImmediate()
+  assert.equal(watch.signals.length, 2)
+  await watch.send([{ ...local, value: 4 }])
+  assert.deepEqual(watch.shown(), [{ ...local, value: 4 }])
+  watch.close()
 })
 
 test("inherited-only pages need no connection", async () => {

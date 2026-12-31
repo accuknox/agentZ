@@ -3,6 +3,7 @@
 import * as React from "react"
 import { DownloadIcon, FileIcon, FilesIcon, FolderArchiveIcon } from "lucide-react"
 import { toast } from "sonner"
+import { FeatureButton } from "@/components/cluster-features"
 import { finished, type StepsView } from "@/features/workflows/run-view"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -15,6 +16,7 @@ import {
   type RunStep,
   type StepOutput,
 } from "@/lib/gateway/client"
+import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { browserCall } from "@/lib/gateway/call"
 
 // Every sub-agent step stores its exported session under this output.
@@ -34,7 +36,8 @@ export class FileError extends Error {
 /** StepSource names the workflow run or chat whose steps and files are read. */
 export type StepSource = { workspaceId: string; path: CreateRunFileDownloadData["path"] }
 
-// The gateway only signs the URL. The bytes come from the bucket.
+// The bytes come from the bucket, or through the gateway for a customer cluster
+// that keeps its bucket private.
 export async function fileURL(source: StepSource, ref: ArtifactRef, signal?: AbortSignal) {
   const { data, error } = await createRunFileDownload({
     ...browserCall(source.workspaceId, signal),
@@ -42,7 +45,7 @@ export async function fileURL(source: StepSource, ref: ArtifactRef, signal?: Abo
     body: ref,
   })
   if (error) throw new FileError(error.message, error.code === "not_found")
-  return data.url
+  return new URL(data.url, await getGatewayBaseURL(signal)).href
 }
 
 async function download(source: StepSource, ref: ArtifactRef) {
@@ -76,7 +79,8 @@ function FileRow({
           {from ?? (output.type === "directory" ? "Folder · .tar.gz" : "File")}
         </span>
       </span>
-      <Button
+      <FeatureButton
+        requires="StepFiles"
         size="icon-sm"
         variant="ghost"
         aria-label={`Download ${output.name}`}
@@ -85,7 +89,7 @@ function FileRow({
         onClick={() => void download(source, { step_id: step.id, output: output.name })}
       >
         <DownloadIcon />
-      </Button>
+      </FeatureButton>
     </li>
   )
 }

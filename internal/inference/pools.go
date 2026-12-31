@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/accuknox/agentz/internal/runtime/configuration"
+
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -69,6 +71,10 @@ func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1
 	providers := make(map[client.ObjectKey]*agentzv1alpha1.InferenceProvider, len(pool.Spec.Members))
 	for i, ref := range pool.Spec.Members {
 		field := fmt.Sprintf("members.%d", i)
+		if ref.Provider == agentzv1alpha1.InferencePoolProvider {
+			issues = append(issues, Issue{Field: field + ".provider", Message: "a pool cannot contain another pool"})
+			continue
+		}
 		key, err := SelectedProviderKey(ctx, reader, pool.Namespace, agentzv1alpha1.InferenceModelRef(ref))
 		if providerScopeUnavailable(err) {
 			issues = append(issues, Issue{
@@ -96,6 +102,10 @@ func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1
 			}
 			if err != nil {
 				return PoolDefinition{}, nil, fmt.Errorf("get inference provider %q: %w", ref.Provider, err)
+			}
+			if !configuration.Live(provider) {
+				issues = append(issues, Issue{Field: field + ".provider", Message: "provider is not active"})
+				continue
 			}
 			providers[key] = provider
 		}

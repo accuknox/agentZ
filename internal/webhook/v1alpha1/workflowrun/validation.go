@@ -18,15 +18,12 @@ package workflowrun
 
 import (
 	"context"
-	"encoding/json"
 	"reflect"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
-	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -47,18 +44,11 @@ func (v *Validator) ValidateCreate(_ context.Context, run *agentzv1alpha1.Workfl
 		fields := field.ErrorList{field.Invalid(path, run.Spec.ScheduleRef.Name, "must not be empty")}
 		return nil, apierrors.NewInvalid(gk, run.Name, fields)
 	}
-	definitionPath := field.NewPath("spec", "definition")
-	if len(run.Spec.Definition.Raw) == 0 {
-		fields := field.ErrorList{field.Required(definitionPath, "frozen workflow is required")}
+	if run.Spec.Revision == "" || run.Spec.WorkflowUID == "" || len(run.Spec.NodeNames) == 0 {
+		fields := field.ErrorList{field.Required(field.NewPath("spec", "revision"), "a published workflow is required")}
 		return nil, apierrors.NewInvalid(gk, run.Name, fields)
 	}
-	var definition gatewayapi.Workflow
-	err := json.Unmarshal(run.Spec.Definition.Raw, &definition)
-	if err != nil {
-		fields := field.ErrorList{field.Invalid(definitionPath, nil, "invalid frozen workflow: "+err.Error())}
-		return nil, apierrors.NewInvalid(gk, run.Name, fields)
-	}
-	return nil, workflow.ValidateWorkflowInputs(&definition, gk, run.Name, run.Spec.Inputs.Raw, field.NewPath("spec", "inputs"))
+	return nil, nil
 }
 
 // ValidateUpdate validates WorkflowRun updates.

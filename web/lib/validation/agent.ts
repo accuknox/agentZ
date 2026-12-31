@@ -16,7 +16,7 @@ const agentNameInputSchema = z
   .max(32, "Agent name must be at most 32 characters")
   .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "Use lowercase letters, numbers, and hyphens")
   .pipe(zAgentName)
-  .refine((name) => name !== "mcp-connection", "Agent name is reserved")
+  .refine((name) => name !== "mcp-connection" && name !== "step-executor", "Agent name is reserved")
 
 const autoArchiveHoursMessage = "Enter whole hours from 0 to 8760 (one year)"
 

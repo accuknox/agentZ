@@ -22,7 +22,7 @@ mock.module("@/data/route-memory", () => ({
   invalidateRoute: async (path) => invalidated.push(`route:${path}`),
 }))
 mock.module("@/data/gateway", () => ({
-  serverCall: (workspaceId) => ({
+  serverCall: ({ workspaceId }) => ({
     client,
     headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
   }),

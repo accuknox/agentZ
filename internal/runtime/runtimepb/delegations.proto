@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "google/protobuf/empty.proto";
+import "internal/runtime/runtimepb/contract.proto";
+import "internal/runtime/runtimepb/interactive.proto";
+import "internal/runtime/runtimepb/workspaces.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+service Delegations {
+  option (contract) = 1;
+  rpc Catalog(DelegationQuery) returns (stream DelegationPage);
+  rpc Invoke(stream InteractiveInput) returns (stream InteractiveOutput);
+  rpc Project(stream DelegationProjection) returns (google.protobuf.Empty) {
+    option (bulk) = true;
+  }
+}
+
+message DelegationQuery {
+  WorkspaceRef workspace = 1;
+  bool inference = 2;
+  bool mcp = 3;
+  bool include_unavailable = 4;
+}
+
+message DelegationPage {
+  bytes catalog_json = 1;
+}
+
+// The first frame identifies the installation, followed by each grant and
+// chunks of its approved selection. Only a complete snapshot permits cleanup.
+message DelegationProjection {
+  WorkspaceRef owner = 1;
+  DelegationAccess access = 2;
+  string app_name = 3;
+  string api_key_id = 4;
+  bytes selection_json = 5;
+  // The first frame carries the organization policy even when there are no grants.
+  bool allow_claude_subscription = 6;
+}

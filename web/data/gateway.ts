@@ -1,6 +1,7 @@
 import "server-only"
 
 import { updateTag } from "next/cache"
+import type { GatewayScope } from "@/lib/gateway/call"
 import type { z } from "zod"
 import { serverCall, type ServerCall } from "@/lib/gateway/server-client"
 import type { GatewayResult, Page } from "./types"
@@ -18,7 +19,7 @@ export function invalidForm(message: string, issues: z.core.$ZodIssue[]) {
 export async function gatewayAction<
   Input,
   Result extends GatewayResult<unknown>,
-  Scope extends { workspaceId?: string; organizationId?: string },
+  Scope extends Partial<GatewayScope>,
 >(
   scope: Scope,
   schema: z.ZodType<Input>,
@@ -29,10 +30,7 @@ export async function gatewayAction<
 ): Promise<GatewayResult<Extract<Result, { error: undefined }>["data"]>> {
   const parsed = schema.safeParse(input instanceof FormData ? Object.fromEntries(input) : input)
   if (!parsed.success) return { data: undefined, error: invalidForm(message, parsed.error.issues) }
-  const { data, error } = await execute(
-    serverCall<Scope["workspaceId"]>(scope.workspaceId, scope.organizationId),
-    parsed.data
-  )
+  const { data, error } = await execute(serverCall(scope), parsed.data)
   if (error) return { data: undefined, error }
   for (const tag of tags) updateTag(tag)
   return { data: data as Extract<Result, { error: undefined }>["data"], error: undefined }

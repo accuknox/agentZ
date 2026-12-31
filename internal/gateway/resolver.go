@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -138,30 +136,6 @@ func (r *resolver) resolveAgent(ctx context.Context, namespace, agentName string
 		return nil, agentNotReadyError()
 	}
 	return &resolvedAgent{Target: r.agentTarget(agt), Agent: agt}, nil
-}
-
-// agentTransport carries traffic to Agent pods. An Agent's Service starts
-// routing to a new pod a moment after the pod turns ready and refuses
-// connections until then. A refused dial sent nothing, so it is retried
-// briefly for any request.
-func agentTransport() *http.Transport {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.MaxIdleConnsPerHost = 32
-	dial := transport.DialContext
-	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		for wait := 50 * time.Millisecond; ; wait *= 2 {
-			conn, err := dial(ctx, network, addr)
-			if !errors.Is(err, syscall.ECONNREFUSED) || wait > time.Second {
-				return conn, err
-			}
-			select {
-			case <-ctx.Done():
-				return nil, err
-			case <-time.After(wait):
-			}
-		}
-	}
-	return transport
 }
 
 func agentNotReadyError() *apiutil.APIError {

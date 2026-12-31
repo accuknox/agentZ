@@ -19,14 +19,14 @@ package workflowrun
 import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
-	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 // RegisterWithManager registers the WorkflowRun webhook.
-func RegisterWithManager(mgr ctrl.Manager, gatewayClient *gatewayapi.ClientWithResponses, tokenPath string) error {
+func RegisterWithManager(mgr ctrl.Manager, definitions workflow.Definitions) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.WorkflowRun{}).
 		WithValidator(&Validator{}).
-		WithDefaulter(NewDefaulter(gatewayClient, tokenPath)).
+		WithDefaulter(NewDefaulter(definitions)).
 		Complete()
 }

@@ -182,7 +182,7 @@ export function routeFallback(path: string): Route {
   const tail = parts.slice(workspace ? 5 : 3)
   if (tail[0] === "users") return `${base}/users/status/active` as Route
   if (tail[0] === "agents" && tail[2] === "sessions") return `${base}/sessions/new` as Route
-  if (["agents", "teams", "roles", "sandboxes"].includes(tail[0] ?? "")) {
+  if (["agents", "teams", "roles", "sandboxes", "clusters"].includes(tail[0] ?? "")) {
     return `${base}/${tail[0]}` as Route
   }
   if (base !== path) return base as Route

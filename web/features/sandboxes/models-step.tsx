@@ -91,18 +91,23 @@ export function ModelsStep({
       gcTime: 0,
       queryFn: async ({ signal }) => {
         const call = browserCall(scope, signal)
-        const { headers } = call
+        const { workspaceId } = scope
         const [providers, pools] = await Promise.all([
           unwrap<InferenceProvider[]>(
             allPages(
               (query) => listInferenceProviders({ ...call, query }),
-              (page) => page.providers
+              (page) => page.providers.filter((provider) => provider.resource_version)
             )
           ),
-          headers
+          workspaceId
             ? unwrap<InferencePool[]>(
                 allPages(
-                  (query) => listInferencePools({ ...call, headers, query }),
+                  (query) =>
+                    listInferencePools({
+                      ...call,
+                      headers: { "X-AgentZ-Workspace-ID": workspaceId },
+                      query,
+                    }),
                   (page) => page.pools
                 )
               )

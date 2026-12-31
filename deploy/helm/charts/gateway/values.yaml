@@ -3,7 +3,7 @@ global:
     delegationEnabled: true
     copilotStudioEnabled: false
   # Operator-managed application credentials in the release namespace.
-  secretName: agentz
+  secretName: credentials
 
 enabled: true
 
@@ -102,6 +102,22 @@ service:
   type: ClusterIP
   port: 8090
   opencodePort: 8091
+
+# Lets organizations with BYOC enabled connect their own clusters. Requires
+# SPIRE, as described in the self-hosting guide.
+clusters:
+  enabled: false
+  # Required. Host and port where customer clusters reach the clusters Service.
+  publicAddr: ""
+  service:
+    type: LoadBalancer
+    annotations: {}
+  spire:
+    serverAddr: spire-server.spire.svc.cluster.local:443
+    # Required. Host and port where customer clusters reach the SPIRE Server.
+    publicAddr: ""
+    # Class of the SPIRE Controller Manager that registers the gateway.
+    className: spire-spire
 
 waitForJWKS:
   # timeoutSeconds bounds how long startup waits for the JWKS endpoint.

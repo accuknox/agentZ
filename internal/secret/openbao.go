@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 
 	baoapi "github.com/openbao/openbao/api/v2"
 )
@@ -34,32 +33,6 @@ func ReadField[T any](ctx context.Context, kv *baoapi.KVv2, path, key string) (T
 		return out, fmt.Errorf("unmarshal openbao secret %q key %q: %w", path, key, err)
 	}
 	return out, nil
-}
-
-// WriteField stores one JSON-encoded field in an OpenBao KV record.
-func WriteField(ctx context.Context, kv *baoapi.KVv2, path, key string, value any) error {
-	current, err := kv.Get(ctx, path)
-	if err != nil {
-		return fmt.Errorf("read openbao secret %q before write: %w", path, err)
-	}
-
-	if current.VersionMetadata == nil {
-		return fmt.Errorf("openbao secret %q is missing its version", path)
-	}
-	data := map[string]any{}
-	maps.Copy(data, current.Data)
-
-	payload, err := json.Marshal(value)
-	if err != nil {
-		return fmt.Errorf("marshal openbao secret %q key %q: %w", path, key, err)
-	}
-	data[key] = string(payload)
-
-	_, err = kv.Put(ctx, path, data, baoapi.WithCheckAndSet(current.VersionMetadata.Version))
-	if err != nil {
-		return fmt.Errorf("write openbao secret %q: %w", path, err)
-	}
-	return nil
 }
 
 func fieldPayload(raw any) ([]byte, error) {

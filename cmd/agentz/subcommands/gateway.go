@@ -7,6 +7,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/accuknox/agentz/internal/enrollment"
 	"github.com/accuknox/agentz/internal/gateway"
 	"github.com/accuknox/agentz/internal/skill"
 )
@@ -33,6 +34,37 @@ var gatewayServeCmd = &cli.Command{
 		&cli.StringFlag{
 			Name:  "prometheus-url",
 			Usage: "Private Prometheus service URL for agent compute metrics",
+		},
+		&cli.StringFlag{
+			Name:  "spiffe-workload-api",
+			Usage: "SPIFFE Workload API address. Setting it enables customer clusters",
+		},
+		&cli.StringFlag{
+			Name:  "cluster-addr",
+			Usage: "Listen address for customer cluster connections",
+			Value: ":8443",
+		},
+		&cli.StringFlag{
+			Name:  "cluster-relay-addr",
+			Usage: "Private listen address for the other gateway replicas",
+			Value: ":8444",
+		},
+		&cli.StringFlag{
+			Name:    "cluster-advertise-addr",
+			Usage:   "Pod host and port where the other gateway replicas reach the relay",
+			Sources: cli.EnvVars("AGENTZ_CLUSTER_ADVERTISE_ADDR"),
+		},
+		&cli.StringFlag{
+			Name:  "spire-server-addr",
+			Usage: "Private SPIRE Server API host and port",
+		},
+		&cli.StringFlag{
+			Name:  "spire-public-addr",
+			Usage: "SPIRE Server host and port that customer clusters reach",
+		},
+		&cli.StringFlag{
+			Name:  "cluster-public-addr",
+			Usage: "Gateway host and port that customer clusters connect to",
 		},
 		&cli.StringFlag{
 			Name:  "guardrail-stub-url",
@@ -227,6 +259,15 @@ var gatewayServeCmd = &cli.Command{
 			MCPProbeStaleAfter:             c.Duration("mcp-probe-stale-after"),
 			AllowedWebOrigins:              c.StringSlice("allowed-web-origin"),
 			FilesPublicEndpoint:            c.String("skills-s3-public-endpoint"),
+			SPIFFEWorkloadAPI:              c.String("spiffe-workload-api"),
+			ClusterAddr:                    c.String("cluster-addr"),
+			ClusterRelayAddr:               c.String("cluster-relay-addr"),
+			ClusterAdvertiseAddr:           c.String("cluster-advertise-addr"),
+			Enrollment: enrollment.AuthorityConfig{
+				ServerAddr:           c.String("spire-server-addr"),
+				PublicSPIREAddress:   c.String("spire-public-addr"),
+				PublicGatewayAddress: c.String("cluster-public-addr"),
+			},
 			SkillStore: skill.Config{
 				Endpoint:        c.String("skills-s3-endpoint"),
 				Region:          c.String("skills-s3-region"),

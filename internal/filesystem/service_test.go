@@ -121,9 +121,19 @@ func TestFileRoutesStayInsideRoot(t *testing.T) {
 		{http.MethodPut, "/raw?path=escape/new.txt", "planted"},
 		{http.MethodPost, "/file", gatewayapi.CreateAgentFileRequest{Path: "escape/new.txt"}},
 		{http.MethodPost, "/directory", gatewayapi.CreateAgentDirectoryRequest{Path: "escape/new"}},
-		{http.MethodPut, "/file", gatewayapi.WriteAgentFileRequest{Path: "secret-link", Content: "x", ExpectedVersion: "v"}},
-		{http.MethodPost, "/rename", gatewayapi.RenameAgentEntryRequest{Path: "inside.txt", Target: "escape/moved.txt"}},
-		{http.MethodPost, "/rename", gatewayapi.RenameAgentEntryRequest{Path: "escape/secret.txt", Target: "stolen.txt"}},
+		{http.MethodPut, "/file", gatewayapi.WriteAgentFileRequest{
+			Path:            "secret-link",
+			Content:         "x",
+			ExpectedVersion: "v",
+		}},
+		{http.MethodPost, "/rename", gatewayapi.RenameAgentEntryRequest{
+			Path:   "inside.txt",
+			Target: "escape/moved.txt",
+		}},
+		{http.MethodPost, "/rename", gatewayapi.RenameAgentEntryRequest{
+			Path:   "escape/secret.txt",
+			Target: "stolen.txt",
+		}},
 		{http.MethodDelete, "/entry?path=escape/secret.txt", nil},
 		{http.MethodDelete, "/entry?path=../outside", nil},
 	}
@@ -170,7 +180,11 @@ func TestWriteFileRequiresCurrentVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stale := gatewayapi.WriteAgentFileRequest{Path: "notes/todo.md", Content: "lost", ExpectedVersion: "stale"}
+	stale := gatewayapi.WriteAgentFileRequest{
+		Path:            "notes/todo.md",
+		Content:         "lost",
+		ExpectedVersion: "stale",
+	}
 	rec = serve(t, h, http.MethodPut, "/file", stale)
 	var conflict gatewayapi.AgentFileConflict
 	err := json.Unmarshal(rec.Body.Bytes(), &conflict)
@@ -178,7 +192,11 @@ func TestWriteFileRequiresCurrentVersion(t *testing.T) {
 		t.Fatalf("stale write = %d %s, want 409 with the current version", rec.Code, rec.Body)
 	}
 
-	current := gatewayapi.WriteAgentFileRequest{Path: "notes/todo.md", Content: "second", ExpectedVersion: meta.Version}
+	current := gatewayapi.WriteAgentFileRequest{
+		Path:            "notes/todo.md",
+		Content:         "second",
+		ExpectedVersion: meta.Version,
+	}
 	if rec = serve(t, h, http.MethodPut, "/file", current); rec.Code != http.StatusOK {
 		t.Fatalf("current write = %d %s, want 200", rec.Code, rec.Body)
 	}
@@ -218,11 +236,19 @@ func TestGitStaysInsideManagedProjects(t *testing.T) {
 	cases := []gitPathCase{
 		{GitRequest{Root: "Other/p", Directory: "Other/p/wt"}, "managed project path"},
 		{GitRequest{Root: "/Projects/p", Directory: "/Projects/p/wt"}, "managed project path"},
-		{GitRequest{Root: "Projects/../notes", Directory: "Projects/../notes/wt", Prepare: true}, "managed project path"},
+		{GitRequest{
+			Root:      "Projects/../notes",
+			Directory: "Projects/../notes/wt",
+			Prepare:   true,
+		}, "managed project path"},
 		{GitRequest{Root: "Projects/p", Directory: "Projects/p/../../notes"}, "managed project path"},
 		{GitRequest{Root: "Projects/p", Directory: "Projects/q/wt"}, "does not belong to project"},
 		{GitRequest{Root: "Projects/linked", Directory: "Projects/linked/wt"}, "escapes agent home"},
-		{GitRequest{Root: "Projects/linked", Directory: "Projects/linked/wt", Prepare: true}, "escapes"},
+		{GitRequest{
+			Root:      "Projects/linked",
+			Directory: "Projects/linked/wt",
+			Prepare:   true,
+		}, "escapes"},
 	}
 	for _, tt := range cases {
 		_, err := s.runGit(t.Context(), tt.req)
@@ -258,5 +284,60 @@ func TestGitStaysInsideManagedProjects(t *testing.T) {
 	}
 	if _, err := os.Stat(project); !os.IsNotExist(err) {
 		t.Fatalf("project still present: %v", err)
+	}
+}
+
+func TestUploadsAreStagedAndCleaned(t *testing.T) {
+	h, home, _ := newTestService(t)
+	uploads := filepath.Join(home, uploadsDir)
+	if err := os.MkdirAll(uploads, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{uploadPrefix + "ABANDONED", "notes.txt"} {
+		if err := os.WriteFile(filepath.Join(uploads, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := (&service{root: root}).removeAbandonedUploads(); err != nil {
+		t.Fatal(err)
+	}
+	rec := serve(t, h, http.MethodPut, "/raw?path=new/file.bin", "content")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
+	}
+	left, err := os.ReadDir(uploads)
+	if err != nil || len(left) != 1 || left[0].Name() != "notes.txt" {
+		t.Fatalf("uploads hold %v, %v; want only the agent's own file", left, err)
+	}
+}
+
+func TestReadStopsWhenTheFileChanges(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "log")
+	if err := os.WriteFile(name, make([]byte, 64<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := unchangedFile{File: f, identity: identity(info)}
+	if _, err := reader.Read(make([]byte, 1024)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte("replaced in place"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := reader.Read(make([]byte, 1024)); err == nil {
+		t.Fatalf("read %d bytes of a changed file", n)
 	}
 }

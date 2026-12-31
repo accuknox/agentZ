@@ -18,8 +18,6 @@ package workflowschedule
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 
@@ -112,9 +110,11 @@ func (r *Reconciler) reconcileRunnerPolicy(ctx context.Context, schedule *agentz
 	}
 	return r.apply(ctx, schedule, policy, func() {
 		policy.Spec = &ciliumapi.Rule{
-			EndpointSelector: ciliumapi.NewESFromLabels(
-				ciliumlabels.NewLabel(scheduleRunnerLabel, schedule.Name, ciliumlabels.LabelSourceK8s),
-			),
+			EndpointSelector: ciliumapi.NewESFromLabels(ciliumlabels.NewLabel(
+				scheduleRunnerLabel,
+				schedule.Name,
+				ciliumlabels.LabelSourceK8s,
+			)),
 			Egress: []ciliumapi.EgressRule{
 				{
 					EgressCommonRule: ciliumapi.EgressCommonRule{
@@ -135,14 +135,6 @@ func (r *Reconciler) reconcileCronJob(ctx context.Context, schedule *agentzv1alp
 	err = workflow.ValidateTimeZone(schedule.Spec.TimeZone)
 	if err != nil {
 		return nil, err
-	}
-
-	inputsJSON := "null"
-	if len(schedule.Spec.Inputs.Raw) > 0 {
-		inputsJSON = string(schedule.Spec.Inputs.Raw)
-	}
-	if !json.Valid([]byte(inputsJSON)) {
-		return nil, errors.New("workflow inputs are not valid json")
 	}
 
 	cronJob := &batchv1.CronJob{
@@ -198,9 +190,11 @@ func (r *Reconciler) reconcileCronJob(ctx context.Context, schedule *agentzv1alp
 			SecurityContext: ctrlutil.RestrictedContainer(new(true), new(int64(65532)), new(int64(65532))),
 			Env: []corev1.EnvVar{{
 				Name: "AGENTZ_WORKFLOW_JOB_NAME",
-				ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{
-					FieldPath: "metadata.labels['batch.kubernetes.io/job-name']",
-				}},
+				ValueFrom: &corev1.EnvVarSource{
+					FieldRef: &corev1.ObjectFieldSelector{
+						FieldPath: "metadata.labels['batch.kubernetes.io/job-name']",
+					},
+				},
 			}},
 			Image:           r.ControllerImage,
 			ImagePullPolicy: corev1.PullIfNotPresent,
@@ -210,10 +204,7 @@ func (r *Reconciler) reconcileCronJob(ctx context.Context, schedule *agentzv1alp
 				"run-schedule",
 				"--namespace=" + schedule.Namespace,
 				"--schedule-name=" + schedule.Name,
-				"--agent-name=" + schedule.Spec.AgentName,
-				"--workflow-name=" + schedule.Spec.WorkflowName,
-				fmt.Sprintf("--timeout-seconds=%d", schedule.Spec.TimeoutSeconds),
-				"--inputs-json=" + inputsJSON,
+				"--schedule-uid=" + string(schedule.UID),
 			},
 		}}
 	})

@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client"
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { TooltipProvider } from "@/components/ui/tooltip"
 import { AgentComputeView } from "@/features/agents/agent-compute"
 import { dashboardGridClass } from "@/features/dashboards/dashboard-skeleton"
 import { DashboardWidgetCard } from "@/features/dashboards/dashboard-view"
@@ -50,6 +51,7 @@ function widget(kind: DashboardWidgetKind, title: string): DashboardWidget {
   }
 }
 const dashboard = {
+  revision: "6731f921-b6dd-4959-933c-90afc08b6ca2",
   name: "demo",
   title: "Demo",
   agent_name: "agent",
@@ -116,7 +118,9 @@ function render(widgetsVisible: boolean) {
         </div>
       ) : (
         <SearchParamsContext value={new URLSearchParams(window.location.search)}>
-          <AgentComputeView workspaceId="workspace" agentName="agent" createdAt={from} />
+          <TooltipProvider>
+            <AgentComputeView workspaceId="workspace" agentName="agent" createdAt={from} />
+          </TooltipProvider>
         </SearchParamsContext>
       )}
     </QueryClientProvider>

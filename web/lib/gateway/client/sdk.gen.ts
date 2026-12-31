@@ -11,15 +11,48 @@ import {
 } from "./client"
 import { client } from "./client.gen"
 import type {
+  AbandonClusterData,
+  AbandonClusterErrors,
+  AbandonClusterResponses,
   AdoptCodingWorktreeData,
   AdoptCodingWorktreeErrors,
   AdoptCodingWorktreeResponses,
+  ApproveClusterEncryptionKeyData,
+  ApproveClusterEncryptionKeyErrors,
+  ApproveClusterEncryptionKeyResponses,
+  CancelAuthorizationData,
+  CancelAuthorizationErrors,
+  CancelAuthorizationResponses,
+  CancelGuardrailConnectionCredentialData,
+  CancelGuardrailConnectionCredentialErrors,
+  CancelGuardrailConnectionCredentialResponses,
+  CancelGuardrailConnectionReplacementData,
+  CancelGuardrailConnectionReplacementErrors,
+  CancelGuardrailConnectionReplacementResponses,
+  CancelInferenceProviderCredentialData,
+  CancelInferenceProviderCredentialErrors,
+  CancelInferenceProviderCredentialResponses,
+  CancelInferenceProviderReplacementData,
+  CancelInferenceProviderReplacementErrors,
+  CancelInferenceProviderReplacementResponses,
+  CancelMcpConnectionCredentialData,
+  CancelMcpConnectionCredentialErrors,
+  CancelMcpConnectionCredentialResponses,
+  CancelMcpConnectionReplacementData,
+  CancelMcpConnectionReplacementErrors,
+  CancelMcpConnectionReplacementResponses,
+  CancelSecretCredentialData,
+  CancelSecretCredentialErrors,
+  CancelSecretCredentialResponses,
   CancelStepBatchData,
   CancelStepBatchErrors,
   CancelStepBatchResponses,
   CancelWorkflowRunData,
   CancelWorkflowRunErrors,
   CancelWorkflowRunResponses,
+  CompleteAuthorizationData,
+  CompleteAuthorizationErrors,
+  CompleteAuthorizationResponses,
   CreateAgentData,
   CreateAgentDirectoryData,
   CreateAgentDirectoryErrors,
@@ -38,6 +71,9 @@ import type {
   CreateArtifactUploadData,
   CreateArtifactUploadErrors,
   CreateArtifactUploadResponses,
+  CreateClusterEnrollmentData,
+  CreateClusterEnrollmentErrors,
+  CreateClusterEnrollmentResponses,
   CreateCodingProjectData,
   CreateCodingProjectErrors,
   CreateCodingProjectResponses,
@@ -58,9 +94,6 @@ import type {
   CreateInferencePoolResponses,
   CreateInferenceProviderData,
   CreateInferenceProviderErrors,
-  CreateInferenceProviderOAuthTicketData,
-  CreateInferenceProviderOAuthTicketErrors,
-  CreateInferenceProviderOAuthTicketResponses,
   CreateInferenceProviderResponses,
   CreateMcpConnectionData,
   CreateMcpConnectionErrors,
@@ -104,6 +137,9 @@ import type {
   DeleteAgentToolData,
   DeleteAgentToolErrors,
   DeleteAgentToolResponses,
+  DeleteClusterData,
+  DeleteClusterErrors,
+  DeleteClusterResponses,
   DeleteCodingProjectData,
   DeleteCodingProjectErrors,
   DeleteCodingProjectResponses,
@@ -152,9 +188,18 @@ import type {
   DeliverWorkflowSessionData,
   DeliverWorkflowSessionErrors,
   DeliverWorkflowSessionResponses,
+  DisconnectClusterData,
+  DisconnectClusterErrors,
+  DisconnectClusterResponses,
   DiscoverGuardrailConnectionResourcesData,
   DiscoverGuardrailConnectionResourcesErrors,
   DiscoverGuardrailConnectionResourcesResponses,
+  DiscoverMcpConnectionAuthorizationData,
+  DiscoverMcpConnectionAuthorizationErrors,
+  DiscoverMcpConnectionAuthorizationResponses,
+  DiscoverSecretAuthorizationData,
+  DiscoverSecretAuthorizationErrors,
+  DiscoverSecretAuthorizationResponses,
   EnsureTenantData,
   EnsureTenantErrors,
   EnsureTenantResponses,
@@ -188,12 +233,21 @@ import type {
   GetAppTraceChartData,
   GetAppTraceChartErrors,
   GetAppTraceChartResponses,
+  GetAuthorizationData,
+  GetAuthorizationErrors,
+  GetAuthorizationResponses,
   GetChatSessionPreferenceData,
   GetChatSessionPreferenceErrors,
   GetChatSessionPreferenceResponses,
   GetChatSessionStateData,
   GetChatSessionStateErrors,
   GetChatSessionStateResponses,
+  GetClusterData,
+  GetClusterErrors,
+  GetClusterReadinessData,
+  GetClusterReadinessErrors,
+  GetClusterReadinessResponses,
+  GetClusterResponses,
   GetCodingOperationData,
   GetCodingOperationErrors,
   GetCodingOperationResponses,
@@ -221,8 +275,14 @@ import type {
   GetEventTrailEventData,
   GetEventTrailEventErrors,
   GetEventTrailEventResponses,
+  GetGuardrailConnectionCredentialData,
+  GetGuardrailConnectionCredentialErrors,
+  GetGuardrailConnectionCredentialResponses,
   GetGuardrailConnectionData,
   GetGuardrailConnectionErrors,
+  GetGuardrailConnectionReplacementData,
+  GetGuardrailConnectionReplacementErrors,
+  GetGuardrailConnectionReplacementResponses,
   GetGuardrailConnectionResponses,
   GetGuardrailEventChartData,
   GetGuardrailEventChartErrors,
@@ -242,18 +302,33 @@ import type {
   GetInferencePoolUsageData,
   GetInferencePoolUsageErrors,
   GetInferencePoolUsageResponses,
+  GetInferenceProviderCredentialData,
+  GetInferenceProviderCredentialErrors,
+  GetInferenceProviderCredentialResponses,
   GetInferenceProviderData,
   GetInferenceProviderErrors,
+  GetInferenceProviderReplacementData,
+  GetInferenceProviderReplacementErrors,
+  GetInferenceProviderReplacementResponses,
   GetInferenceProviderResponses,
   GetInferenceProviderUsageData,
   GetInferenceProviderUsageErrors,
   GetInferenceProviderUsageResponses,
+  GetMcpConnectionCredentialData,
+  GetMcpConnectionCredentialErrors,
+  GetMcpConnectionCredentialResponses,
   GetMcpConnectionData,
   GetMcpConnectionErrors,
+  GetMcpConnectionReplacementData,
+  GetMcpConnectionReplacementErrors,
+  GetMcpConnectionReplacementResponses,
   GetMcpConnectionResponses,
   GetMcpGraphData,
   GetMcpGraphErrors,
   GetMcpGraphResponses,
+  GetSecretCredentialData,
+  GetSecretCredentialErrors,
+  GetSecretCredentialResponses,
   GetSkillReferencesData,
   GetSkillReferencesErrors,
   GetSkillReferencesResponses,
@@ -332,6 +407,12 @@ import type {
   ListChatSessionsData,
   ListChatSessionsErrors,
   ListChatSessionsResponses,
+  ListClusterInheritedResourcesData,
+  ListClusterInheritedResourcesErrors,
+  ListClusterInheritedResourcesResponses,
+  ListClustersData,
+  ListClustersErrors,
+  ListClustersResponses,
   ListCodingOperationsData,
   ListCodingOperationsErrors,
   ListCodingOperationsResponses,
@@ -428,6 +509,9 @@ import type {
   ListTraceSessionsData,
   ListTraceSessionsErrors,
   ListTraceSessionsResponses,
+  ListUnavailableClusterFeaturesData,
+  ListUnavailableClusterFeaturesErrors,
+  ListUnavailableClusterFeaturesResponses,
   ListWorkflowEvaluationsData,
   ListWorkflowEvaluationsErrors,
   ListWorkflowEvaluationsResponses,
@@ -461,9 +545,33 @@ import type {
   PatchWorkflowRunStatusData,
   PatchWorkflowRunStatusErrors,
   PatchWorkflowRunStatusResponses,
+  PollAuthorizationData,
+  PollAuthorizationErrors,
+  PollAuthorizationResponses,
   PrepareCodingCheckoutData,
   PrepareCodingCheckoutErrors,
   PrepareCodingCheckoutResponses,
+  PrepareGuardrailConnectionCredentialData,
+  PrepareGuardrailConnectionCredentialErrors,
+  PrepareGuardrailConnectionCredentialResponses,
+  PrepareGuardrailConnectionReplacementData,
+  PrepareGuardrailConnectionReplacementErrors,
+  PrepareGuardrailConnectionReplacementResponses,
+  PrepareInferenceProviderCredentialData,
+  PrepareInferenceProviderCredentialErrors,
+  PrepareInferenceProviderCredentialResponses,
+  PrepareInferenceProviderReplacementData,
+  PrepareInferenceProviderReplacementErrors,
+  PrepareInferenceProviderReplacementResponses,
+  PrepareMcpConnectionCredentialData,
+  PrepareMcpConnectionCredentialErrors,
+  PrepareMcpConnectionCredentialResponses,
+  PrepareMcpConnectionReplacementData,
+  PrepareMcpConnectionReplacementErrors,
+  PrepareMcpConnectionReplacementResponses,
+  PrepareSecretCredentialData,
+  PrepareSecretCredentialErrors,
+  PrepareSecretCredentialResponses,
   PreviewImmutableSkillImportData,
   PreviewImmutableSkillImportErrors,
   PreviewImmutableSkillImportResponses,
@@ -485,9 +593,6 @@ import type {
   ReadAgentFileRawErrors,
   ReadAgentFileRawResponses,
   ReadAgentFileResponses,
-  ReauthenticateInferenceProviderOAuthTicketData,
-  ReauthenticateInferenceProviderOAuthTicketErrors,
-  ReauthenticateInferenceProviderOAuthTicketResponses,
   ReauthenticateMcpConnectionData,
   ReauthenticateMcpConnectionErrors,
   ReauthenticateMcpConnectionResponses,
@@ -506,6 +611,9 @@ import type {
   RenameCodingProjectData,
   RenameCodingProjectErrors,
   RenameCodingProjectResponses,
+  ReplaceClusterEncryptionKeyData,
+  ReplaceClusterEncryptionKeyErrors,
+  ReplaceClusterEncryptionKeyResponses,
   ReplaceWorkspaceInheritedResourcesData,
   ReplaceWorkspaceInheritedResourcesErrors,
   ReplaceWorkspaceInheritedResourcesResponses,
@@ -521,12 +629,30 @@ import type {
   RunCodingGitData,
   RunCodingGitErrors,
   RunCodingGitResponses,
+  SetClusterPlacementData,
+  SetClusterPlacementErrors,
+  SetClusterPlacementResponses,
   SetWorkflowLockData,
   SetWorkflowLockErrors,
   SetWorkflowLockResponses,
   StartCodingOperationData,
   StartCodingOperationErrors,
   StartCodingOperationResponses,
+  StartInferenceProviderAuthorizationData,
+  StartInferenceProviderAuthorizationErrors,
+  StartInferenceProviderAuthorizationResponses,
+  StartInferenceProviderReauthorizationData,
+  StartInferenceProviderReauthorizationErrors,
+  StartInferenceProviderReauthorizationResponses,
+  StartMcpConnectionAuthorizationData,
+  StartMcpConnectionAuthorizationErrors,
+  StartMcpConnectionAuthorizationResponses,
+  StartMcpConnectionReauthorizationData,
+  StartMcpConnectionReauthorizationErrors,
+  StartMcpConnectionReauthorizationResponses,
+  StartSecretAuthorizationData,
+  StartSecretAuthorizationErrors,
+  StartSecretAuthorizationResponses,
   StartWorkflowRunData,
   StartWorkflowRunErrors,
   StartWorkflowRunResponses,
@@ -536,9 +662,33 @@ import type {
   StreamBrowserData,
   StreamBrowserErrors,
   StreamBrowserResponses,
+  SubmitAuthorizationClientData,
+  SubmitAuthorizationClientErrors,
+  SubmitAuthorizationClientResponses,
   SubmitChatInputData,
   SubmitChatInputErrors,
   SubmitChatInputResponses,
+  SubmitGuardrailConnectionCredentialData,
+  SubmitGuardrailConnectionCredentialErrors,
+  SubmitGuardrailConnectionCredentialResponses,
+  SubmitGuardrailConnectionReplacementData,
+  SubmitGuardrailConnectionReplacementErrors,
+  SubmitGuardrailConnectionReplacementResponses,
+  SubmitInferenceProviderCredentialData,
+  SubmitInferenceProviderCredentialErrors,
+  SubmitInferenceProviderCredentialResponses,
+  SubmitInferenceProviderReplacementData,
+  SubmitInferenceProviderReplacementErrors,
+  SubmitInferenceProviderReplacementResponses,
+  SubmitMcpConnectionCredentialData,
+  SubmitMcpConnectionCredentialErrors,
+  SubmitMcpConnectionCredentialResponses,
+  SubmitMcpConnectionReplacementData,
+  SubmitMcpConnectionReplacementErrors,
+  SubmitMcpConnectionReplacementResponses,
+  SubmitSecretCredentialData,
+  SubmitSecretCredentialErrors,
+  SubmitSecretCredentialResponses,
   SubmitStepsData,
   SubmitStepsErrors,
   SubmitStepsResponses,
@@ -569,6 +719,9 @@ import type {
   UpdateCopilotStudioIntegrationData,
   UpdateCopilotStudioIntegrationErrors,
   UpdateCopilotStudioIntegrationResponses,
+  UpdateDashboardData,
+  UpdateDashboardErrors,
+  UpdateDashboardResponses,
   UpdateGuardrailConnectionData,
   UpdateGuardrailConnectionErrors,
   UpdateGuardrailConnectionResponses,
@@ -616,6 +769,10 @@ import type {
   WatchChatSessionsErrors,
   WatchChatSessionsResponse,
   WatchChatSessionsResponses,
+  WatchClustersData,
+  WatchClustersErrors,
+  WatchClustersResponse,
+  WatchClustersResponses,
   WatchCodingData,
   WatchCodingErrors,
   WatchCodingResponse,
@@ -648,6 +805,10 @@ import type {
   WatchWorkflowRunsErrors,
   WatchWorkflowRunsResponse,
   WatchWorkflowRunsResponses,
+  WatchWorkspaceHealthData,
+  WatchWorkspaceHealthErrors,
+  WatchWorkspaceHealthResponse,
+  WatchWorkspaceHealthResponses,
   WriteAgentFileData,
   WriteAgentFileErrors,
   WriteAgentFileRawData,
@@ -1377,6 +1538,255 @@ export const ensureTenant = <ThrowOnError extends boolean = false>(
   })
 
 /**
+ * List registered clusters.
+ *
+ * Only an active Superadmin may view registered clusters.
+ */
+export const listClusters = <ThrowOnError extends boolean = false>(
+  options?: Options<ListClustersData, ThrowOnError>
+): RequestResult<ListClustersResponses, ListClustersErrors, ThrowOnError> =>
+  (options?.client ?? client).get<ListClustersResponses, ListClustersErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/cluster",
+    ...options,
+  })
+
+/**
+ * Watch registered clusters as an active organization Superadmin.
+ *
+ * Starts with all matching clusters, then sends changed rows. A snapshot replaces the previous list. Only a single-cluster watch includes dependencies.
+ *
+ */
+export const watchClusters = <ThrowOnError extends boolean = false>(
+  options?: Options<WatchClustersData, ThrowOnError, WatchClustersResponse>
+): Promise<ServerSentEventsResult<WatchClustersResponses>> =>
+  (options?.client ?? client).sse.post<WatchClustersResponses, WatchClustersErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/cluster/watch",
+    ...options,
+  })
+
+/**
+ * Delete a cluster.
+ *
+ * If the cluster never joined, AgentZ deletes its registration and cancels any unused invitation. For a cluster that joined, delete its workspaces first. AgentZ waits for the cluster to confirm removal of the organization resources it owns there. A disconnected cluster must rejoin first. The AgentZ release and its dependencies stay installed. Repeated requests have no further effect.
+ *
+ */
+export const deleteCluster = <ThrowOnError extends boolean = false>(
+  options: Options<DeleteClusterData, ThrowOnError>
+): RequestResult<DeleteClusterResponses, DeleteClusterErrors, ThrowOnError> =>
+  (options.client ?? client).delete<DeleteClusterResponses, DeleteClusterErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/cluster/{clusterId}",
+    ...options,
+  })
+
+/**
+ * Get a registered cluster.
+ *
+ * Only an active Superadmin may view a registered cluster.
+ */
+export const getCluster = <ThrowOnError extends boolean = false>(
+  options: Options<GetClusterData, ThrowOnError>
+): RequestResult<GetClusterResponses, GetClusterErrors, ThrowOnError> =>
+  (options.client ?? client).get<GetClusterResponses, GetClusterErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/cluster/{clusterId}",
+    ...options,
+  })
+
+/**
+ * Give up a cluster whose cleanup cannot be confirmed.
+ *
+ * Ends access for good and discards encrypted values that the cluster has not confirmed. Its workspaces become read-only history. Data and work may remain on the cluster. This cannot be undone.
+ *
+ */
+export const abandonCluster = <ThrowOnError extends boolean = false>(
+  options: Options<AbandonClusterData, ThrowOnError>
+): RequestResult<AbandonClusterResponses, AbandonClusterErrors, ThrowOnError> =>
+  (options.client ?? client).post<AbandonClusterResponses, AbandonClusterErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/cluster/{clusterId}/abandon",
+    ...options,
+  })
+
+/**
+ * List Organisation resources a new Workspace on this cluster can inherit.
+ *
+ * Only an active Superadmin may browse and manage inheritance.
+ */
+export const listClusterInheritedResources = <ThrowOnError extends boolean = false>(
+  options: Options<ListClusterInheritedResourcesData, ThrowOnError>
+): RequestResult<
+  ListClusterInheritedResourcesResponses,
+  ListClusterInheritedResourcesErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).get<
+    ListClusterInheritedResourcesResponses,
+    ListClusterInheritedResourcesErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/cluster/{clusterId}/inherited-resource/{resourceType}",
+    ...options,
+  })
+
+/**
+ * List features an organization's cluster cannot serve.
+ *
+ * Uses the last confirmed feature versions. Requires an active organization role. Does not expose enrollment, keys, capacity or workspace details.
+ *
+ */
+export const listUnavailableClusterFeatures = <ThrowOnError extends boolean = false>(
+  options: Options<ListUnavailableClusterFeaturesData, ThrowOnError>
+): RequestResult<
+  ListUnavailableClusterFeaturesResponses,
+  ListUnavailableClusterFeaturesErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).get<
+    ListUnavailableClusterFeaturesResponses,
+    ListUnavailableClusterFeaturesErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/cluster/{clusterId}/unavailable-features",
+    ...options,
+  })
+
+/**
+ * Check a cluster's readiness now.
+ *
+ * Asks the worker directly. Read the cluster itself for the readiness it last confirmed, which stays available while it is disconnected.
+ *
+ */
+export const getClusterReadiness = <ThrowOnError extends boolean = false>(
+  options: Options<GetClusterReadinessData, ThrowOnError>
+): RequestResult<GetClusterReadinessResponses, GetClusterReadinessErrors, ThrowOnError> =>
+  (options.client ?? client).get<
+    GetClusterReadinessResponses,
+    GetClusterReadinessErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/cluster/{clusterId}/readiness",
+    ...options,
+  })
+
+/**
+ * Allow or block new workspaces on this cluster.
+ */
+export const setClusterPlacement = <ThrowOnError extends boolean = false>(
+  options: Options<SetClusterPlacementData, ThrowOnError>
+): RequestResult<SetClusterPlacementResponses, SetClusterPlacementErrors, ThrowOnError> =>
+  (options.client ?? client).put<
+    SetClusterPlacementResponses,
+    SetClusterPlacementErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/cluster/{clusterId}/placement",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Invite a cluster to join or rejoin.
+ *
+ * Issues a single-use invitation for the original installation and cancels any unused one. Disconnect an active cluster first. A cluster that has joined before can rejoin while BYOC is disabled.
+ *
+ */
+export const createClusterEnrollment = <ThrowOnError extends boolean = false>(
+  options: Options<CreateClusterEnrollmentData, ThrowOnError>
+): RequestResult<CreateClusterEnrollmentResponses, CreateClusterEnrollmentErrors, ThrowOnError> =>
+  (options.client ?? client).post<
+    CreateClusterEnrollmentResponses,
+    CreateClusterEnrollmentErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/cluster/{clusterId}/enrollment",
+    ...options,
+  })
+
+/**
+ * Disconnect a cluster from AgentZ.
+ *
+ * Ends the cluster's access immediately and cancels any unused invitation. Work already running in the cluster can continue. Repeated requests have no further effect.
+ *
+ */
+export const disconnectCluster = <ThrowOnError extends boolean = false>(
+  options: Options<DisconnectClusterData, ThrowOnError>
+): RequestResult<DisconnectClusterResponses, DisconnectClusterErrors, ThrowOnError> =>
+  (options.client ?? client).post<
+    DisconnectClusterResponses,
+    DisconnectClusterErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/cluster/{clusterId}/disconnect",
+    ...options,
+  })
+
+/**
+ * Approve the key that encrypts credentials for a cluster.
+ *
+ * Compare the fingerprint with the one the cluster publishes first. The request fails if a different key is waiting. An approved key replaces the previous one, which can still decrypt credentials already saved.
+ *
+ */
+export const approveClusterEncryptionKey = <ThrowOnError extends boolean = false>(
+  options: Options<ApproveClusterEncryptionKeyData, ThrowOnError>
+): RequestResult<
+  ApproveClusterEncryptionKeyResponses,
+  ApproveClusterEncryptionKeyErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    ApproveClusterEncryptionKeyResponses,
+    ApproveClusterEncryptionKeyErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/cluster/{clusterId}/encryption-key/approve",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Ask a cluster for a new encryption key.
+ *
+ * The current key stays in use until a Superadmin approves the new one. The cluster creates it when it is next connected.
+ *
+ */
+export const replaceClusterEncryptionKey = <ThrowOnError extends boolean = false>(
+  options: Options<ReplaceClusterEncryptionKeyData, ThrowOnError>
+): RequestResult<
+  ReplaceClusterEncryptionKeyResponses,
+  ReplaceClusterEncryptionKeyErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    ReplaceClusterEncryptionKeyResponses,
+    ReplaceClusterEncryptionKeyErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/cluster/{clusterId}/encryption-key/replace",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
  * List accessible Workspaces.
  *
  * Lists nondeleted Workspaces accessible to the current active Organisation membership. Superadmins receive every Workspace.
@@ -1394,7 +1804,7 @@ export const listWorkspaces = <ThrowOnError extends boolean = false>(
 /**
  * Create a Workspace.
  *
- * Creates the Workspace and starts provisioning it. Only an active Superadmin may create a Workspace or assign its initial Workspace Admins.
+ * Creates the Workspace and starts provisioning it. Only an active Superadmin may create a Workspace or assign its initial Workspace Admins. Reuse the same key and request to recover a lost response.
  *
  */
 export const createWorkspace = <ThrowOnError extends boolean = false>(
@@ -1408,6 +1818,25 @@ export const createWorkspace = <ThrowOnError extends boolean = false>(
       "Content-Type": "application/json",
       ...options.headers,
     },
+  })
+
+/**
+ * Watch the health of the place a Workspace runs.
+ *
+ * Returns an SSE stream that starts with the current state. It ends when the caller loses access to the Workspace.
+ *
+ */
+export const watchWorkspaceHealth = <ThrowOnError extends boolean = false>(
+  options?: Options<WatchWorkspaceHealthData, ThrowOnError, WatchWorkspaceHealthResponse>
+): Promise<ServerSentEventsResult<WatchWorkspaceHealthResponses>> =>
+  (options?.client ?? client).sse.post<
+    WatchWorkspaceHealthResponses,
+    WatchWorkspaceHealthErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workspace/health/watch",
+    ...options,
   })
 
 /**
@@ -1564,7 +1993,7 @@ export const listAgents = <ThrowOnError extends boolean = false>(
 /**
  * Create an Agent resource.
  *
- * Creates an agent record and Agent custom resource. The request returns after the Agent resource is created and does not wait for the Agent to become ready.
+ * Creates an agent record and Agent custom resource. The request returns after the Agent resource is created and does not wait for the Agent to become ready. After a lost response or a 503, repeat the request with the same Idempotency-Key to resolve the original creation.
  *
  */
 export const createAgent = <ThrowOnError extends boolean = false>(
@@ -1815,6 +2244,9 @@ export const statAgentFile = <ThrowOnError extends boolean = false>(
 
 /**
  * Stream an agent workspace file without text decoding.
+ *
+ * To resume, send Range with If-Match set to the ETag of the first response. A file that changed since answers 412.
+ *
  */
 export const readAgentFileRaw = <ThrowOnError extends boolean = false>(
   options: Options<ReadAgentFileRawData, ThrowOnError>
@@ -2550,6 +2982,131 @@ export const deleteSecret = <ThrowOnError extends boolean = false>(
   })
 
 /**
+ * Sign in to a provider for an OAuth agent secret.
+ */
+export const startSecretAuthorization = <ThrowOnError extends boolean = false>(
+  options: Options<StartSecretAuthorizationData, ThrowOnError>
+): RequestResult<StartSecretAuthorizationResponses, StartSecretAuthorizationErrors, ThrowOnError> =>
+  (options.client ?? client).post<
+    StartSecretAuthorizationResponses,
+    StartSecretAuthorizationErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/secret/{agentName}/authorization",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Find a provider's authorization server.
+ */
+export const discoverSecretAuthorization = <ThrowOnError extends boolean = false>(
+  options: Options<DiscoverSecretAuthorizationData, ThrowOnError>
+): RequestResult<
+  DiscoverSecretAuthorizationResponses,
+  DiscoverSecretAuthorizationErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    DiscoverSecretAuthorizationResponses,
+    DiscoverSecretAuthorizationErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/secret/{agentName}/authorization/discovery",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Prepare an encrypted secret for an agent on a customer cluster.
+ *
+ * Authorizes a new secret, or a new value for an existing one, and returns what the client must encrypt it with. Repeat the request with the same ID after a lost response. A new secret needs a connected cluster.
+ *
+ */
+export const prepareSecretCredential = <ThrowOnError extends boolean = false>(
+  options: Options<PrepareSecretCredentialData, ThrowOnError>
+): RequestResult<PrepareSecretCredentialResponses, PrepareSecretCredentialErrors, ThrowOnError> =>
+  (options.client ?? client).post<
+    PrepareSecretCredentialResponses,
+    PrepareSecretCredentialErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/secret/{agentName}/credential",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Get the progress of an encrypted secret.
+ */
+export const getSecretCredential = <ThrowOnError extends boolean = false>(
+  options: Options<GetSecretCredentialData, ThrowOnError>
+): RequestResult<GetSecretCredentialResponses, GetSecretCredentialErrors, ThrowOnError> =>
+  (options.client ?? client).get<
+    GetSecretCredentialResponses,
+    GetSecretCredentialErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/secret/{agentName}/credential/{credentialId}",
+    ...options,
+  })
+
+/**
+ * Submit an encrypted secret.
+ *
+ * Saves the encrypted value until the cluster stores it, even while the cluster is disconnected. Repeating the same value returns its progress.
+ *
+ */
+export const submitSecretCredential = <ThrowOnError extends boolean = false>(
+  options: Options<SubmitSecretCredentialData, ThrowOnError>
+): RequestResult<SubmitSecretCredentialResponses, SubmitSecretCredentialErrors, ThrowOnError> =>
+  (options.client ?? client).put<
+    SubmitSecretCredentialResponses,
+    SubmitSecretCredentialErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/secret/{agentName}/credential/{credentialId}",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Discard an encrypted secret that is not in use.
+ *
+ * The cluster decides whether the value was already in use. Progress shows the result. An active value is not affected.
+ *
+ */
+export const cancelSecretCredential = <ThrowOnError extends boolean = false>(
+  options: Options<CancelSecretCredentialData, ThrowOnError>
+): RequestResult<CancelSecretCredentialResponses, CancelSecretCredentialErrors, ThrowOnError> =>
+  (options.client ?? client).post<
+    CancelSecretCredentialResponses,
+    CancelSecretCredentialErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/secret/{agentName}/credential/{credentialId}/cancel",
+    ...options,
+  })
+
+/**
  * List paginated Sandbox resources.
  */
 export const listSandboxes = <ThrowOnError extends boolean = false>(
@@ -2575,6 +3132,200 @@ export const createSandbox = <ThrowOnError extends boolean = false>(
       "Content-Type": "application/json",
       ...options.headers,
     },
+  })
+
+/**
+ * Prepare encrypted inference credentials on a customer cluster.
+ *
+ * Authorizes a new provider, or a new value for an existing provider, and returns what the client must encrypt it with. Repeat the request with the same ID after a lost response. A new provider needs a connected cluster.
+ *
+ */
+export const prepareInferenceProviderCredential = <ThrowOnError extends boolean = false>(
+  options: Options<PrepareInferenceProviderCredentialData, ThrowOnError>
+): RequestResult<
+  PrepareInferenceProviderCredentialResponses,
+  PrepareInferenceProviderCredentialErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    PrepareInferenceProviderCredentialResponses,
+    PrepareInferenceProviderCredentialErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/inference/provider/credential",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Get the progress of an encrypted provider credential.
+ */
+export const getInferenceProviderCredential = <ThrowOnError extends boolean = false>(
+  options: Options<GetInferenceProviderCredentialData, ThrowOnError>
+): RequestResult<
+  GetInferenceProviderCredentialResponses,
+  GetInferenceProviderCredentialErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).get<
+    GetInferenceProviderCredentialResponses,
+    GetInferenceProviderCredentialErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/inference/provider/credential/{credentialId}",
+    ...options,
+  })
+
+/**
+ * Submit an encrypted provider credential.
+ *
+ * Saves the encrypted value until the cluster stores it, even while the cluster is disconnected. Repeating the same value returns its progress.
+ *
+ */
+export const submitInferenceProviderCredential = <ThrowOnError extends boolean = false>(
+  options: Options<SubmitInferenceProviderCredentialData, ThrowOnError>
+): RequestResult<
+  SubmitInferenceProviderCredentialResponses,
+  SubmitInferenceProviderCredentialErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).put<
+    SubmitInferenceProviderCredentialResponses,
+    SubmitInferenceProviderCredentialErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/inference/provider/credential/{credentialId}",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Discard an encrypted provider credential that is not in use.
+ *
+ * The cluster decides whether the value was already in use. Progress shows the result. An active value is not affected.
+ *
+ */
+export const cancelInferenceProviderCredential = <ThrowOnError extends boolean = false>(
+  options: Options<CancelInferenceProviderCredentialData, ThrowOnError>
+): RequestResult<
+  CancelInferenceProviderCredentialResponses,
+  CancelInferenceProviderCredentialErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    CancelInferenceProviderCredentialResponses,
+    CancelInferenceProviderCredentialErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/inference/provider/credential/{credentialId}/cancel",
+    ...options,
+  })
+
+/**
+ * Prepare encrypted inference credentials on a customer cluster.
+ *
+ * Authorizes a new provider, or a new value for an existing provider, and returns what the client must encrypt it with. Repeat the request with the same ID after a lost response. A new provider needs a connected cluster.
+ *
+ */
+export const prepareInferenceProviderReplacement = <ThrowOnError extends boolean = false>(
+  options: Options<PrepareInferenceProviderReplacementData, ThrowOnError>
+): RequestResult<
+  PrepareInferenceProviderReplacementResponses,
+  PrepareInferenceProviderReplacementErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    PrepareInferenceProviderReplacementResponses,
+    PrepareInferenceProviderReplacementErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/inference/provider/{providerName}/credential",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Get the progress of an encrypted provider credential.
+ */
+export const getInferenceProviderReplacement = <ThrowOnError extends boolean = false>(
+  options: Options<GetInferenceProviderReplacementData, ThrowOnError>
+): RequestResult<
+  GetInferenceProviderReplacementResponses,
+  GetInferenceProviderReplacementErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).get<
+    GetInferenceProviderReplacementResponses,
+    GetInferenceProviderReplacementErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/inference/provider/{providerName}/credential/{credentialId}",
+    ...options,
+  })
+
+/**
+ * Submit an encrypted provider credential.
+ *
+ * Saves the encrypted value until the cluster stores it, even while the cluster is disconnected. Repeating the same value returns its progress.
+ *
+ */
+export const submitInferenceProviderReplacement = <ThrowOnError extends boolean = false>(
+  options: Options<SubmitInferenceProviderReplacementData, ThrowOnError>
+): RequestResult<
+  SubmitInferenceProviderReplacementResponses,
+  SubmitInferenceProviderReplacementErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).put<
+    SubmitInferenceProviderReplacementResponses,
+    SubmitInferenceProviderReplacementErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/inference/provider/{providerName}/credential/{credentialId}",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Discard an encrypted provider credential that is not in use.
+ *
+ * The cluster decides whether the value was already in use. Progress shows the result. An active value is not affected.
+ *
+ */
+export const cancelInferenceProviderReplacement = <ThrowOnError extends boolean = false>(
+  options: Options<CancelInferenceProviderReplacementData, ThrowOnError>
+): RequestResult<
+  CancelInferenceProviderReplacementResponses,
+  CancelInferenceProviderReplacementErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    CancelInferenceProviderReplacementResponses,
+    CancelInferenceProviderReplacementErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/inference/provider/{providerName}/credential/{credentialId}/cancel",
+    ...options,
   })
 
 /**
@@ -2614,25 +3365,25 @@ export const createInferenceProvider = <ThrowOnError extends boolean = false>(
   })
 
 /**
- * Store subscription credentials and return a single-use provider ticket.
+ * Sign in to a subscription for a new provider.
  *
- * Credential material is stored securely and is never included in this or any later API response.
+ * Sign-in runs where the provider will run, which keeps the tokens. Save the provider with the returned ID as its oauth_ticket.
  *
  */
-export const createInferenceProviderOAuthTicket = <ThrowOnError extends boolean = false>(
-  options: Options<CreateInferenceProviderOAuthTicketData, ThrowOnError>
+export const startInferenceProviderAuthorization = <ThrowOnError extends boolean = false>(
+  options: Options<StartInferenceProviderAuthorizationData, ThrowOnError>
 ): RequestResult<
-  CreateInferenceProviderOAuthTicketResponses,
-  CreateInferenceProviderOAuthTicketErrors,
+  StartInferenceProviderAuthorizationResponses,
+  StartInferenceProviderAuthorizationErrors,
   ThrowOnError
 > =>
   (options.client ?? client).post<
-    CreateInferenceProviderOAuthTicketResponses,
-    CreateInferenceProviderOAuthTicketErrors,
+    StartInferenceProviderAuthorizationResponses,
+    StartInferenceProviderAuthorizationErrors,
     ThrowOnError
   >({
     security: [{ scheme: "bearer", type: "http" }],
-    url: "/api/inference/provider/oauth-ticket",
+    url: "/api/inference/provider/authorization",
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -2641,25 +3392,22 @@ export const createInferenceProviderOAuthTicket = <ThrowOnError extends boolean 
   })
 
 /**
- * Store subscription credentials and return a single-use provider ticket.
- *
- * Credential material is stored securely and is never included in this or any later API response.
- *
+ * Sign in again to an existing subscription provider.
  */
-export const reauthenticateInferenceProviderOAuthTicket = <ThrowOnError extends boolean = false>(
-  options: Options<ReauthenticateInferenceProviderOAuthTicketData, ThrowOnError>
+export const startInferenceProviderReauthorization = <ThrowOnError extends boolean = false>(
+  options: Options<StartInferenceProviderReauthorizationData, ThrowOnError>
 ): RequestResult<
-  ReauthenticateInferenceProviderOAuthTicketResponses,
-  ReauthenticateInferenceProviderOAuthTicketErrors,
+  StartInferenceProviderReauthorizationResponses,
+  StartInferenceProviderReauthorizationErrors,
   ThrowOnError
 > =>
   (options.client ?? client).post<
-    ReauthenticateInferenceProviderOAuthTicketResponses,
-    ReauthenticateInferenceProviderOAuthTicketErrors,
+    StartInferenceProviderReauthorizationResponses,
+    StartInferenceProviderReauthorizationErrors,
     ThrowOnError
   >({
     security: [{ scheme: "bearer", type: "http" }],
-    url: "/api/inference/provider/{providerName}/oauth-ticket",
+    url: "/api/inference/provider/{providerName}/authorization",
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -3018,6 +3766,100 @@ export const updateSandbox = <ThrowOnError extends boolean = false>(
   })
 
 /**
+ * Relay a provider's callback.
+ *
+ * Accepts a callback once, from the browser session that started the sign-in. The code is only relayed to a connected cluster and is never stored. Start again if it cannot be delivered.
+ *
+ */
+export const completeAuthorization = <ThrowOnError extends boolean = false>(
+  options: Options<CompleteAuthorizationData, ThrowOnError>
+): RequestResult<CompleteAuthorizationResponses, CompleteAuthorizationErrors, ThrowOnError> =>
+  (options.client ?? client).post<
+    CompleteAuthorizationResponses,
+    CompleteAuthorizationErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/authorization/complete",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Get the progress of a sign-in.
+ *
+ * Finishes a sign-in whose result was lost on its way back.
+ *
+ */
+export const getAuthorization = <ThrowOnError extends boolean = false>(
+  options: Options<GetAuthorizationData, ThrowOnError>
+): RequestResult<GetAuthorizationResponses, GetAuthorizationErrors, ThrowOnError> =>
+  (options.client ?? client).get<GetAuthorizationResponses, GetAuthorizationErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/authorization/{authorizationId}",
+    ...options,
+  })
+
+/**
+ * Submit an encrypted OAuth client.
+ */
+export const submitAuthorizationClient = <ThrowOnError extends boolean = false>(
+  options: Options<SubmitAuthorizationClientData, ThrowOnError>
+): RequestResult<
+  SubmitAuthorizationClientResponses,
+  SubmitAuthorizationClientErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    SubmitAuthorizationClientResponses,
+    SubmitAuthorizationClientErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/authorization/{authorizationId}/client",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Check whether a device sign-in was approved.
+ */
+export const pollAuthorization = <ThrowOnError extends boolean = false>(
+  options: Options<PollAuthorizationData, ThrowOnError>
+): RequestResult<PollAuthorizationResponses, PollAuthorizationErrors, ThrowOnError> =>
+  (options.client ?? client).post<
+    PollAuthorizationResponses,
+    PollAuthorizationErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/authorization/{authorizationId}/poll",
+    ...options,
+  })
+
+/**
+ * Abandon a sign-in.
+ */
+export const cancelAuthorization = <ThrowOnError extends boolean = false>(
+  options: Options<CancelAuthorizationData, ThrowOnError>
+): RequestResult<CancelAuthorizationResponses, CancelAuthorizationErrors, ThrowOnError> =>
+  (options.client ?? client).post<
+    CancelAuthorizationResponses,
+    CancelAuthorizationErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/authorization/{authorizationId}/cancel",
+    ...options,
+  })
+
+/**
  * List paginated MCPConnection resources.
  */
 export const listMcpConnections = <ThrowOnError extends boolean = false>(
@@ -3051,6 +3893,275 @@ export const createMcpConnection = <ThrowOnError extends boolean = false>(
       "Content-Type": "application/json",
       ...options.headers,
     },
+  })
+
+/**
+ * Sign in to an MCP server for a new connection.
+ *
+ * Registers a client and creates the PKCE challenge where the connection will run. On a customer cluster, a manually registered client is returned to encrypt first. Repeat the request with the same ID after a lost response.
+ *
+ */
+export const startMcpConnectionAuthorization = <ThrowOnError extends boolean = false>(
+  options: Options<StartMcpConnectionAuthorizationData, ThrowOnError>
+): RequestResult<
+  StartMcpConnectionAuthorizationResponses,
+  StartMcpConnectionAuthorizationErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    StartMcpConnectionAuthorizationResponses,
+    StartMcpConnectionAuthorizationErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/mcp-connection/authorization",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Find an MCP server's authorization server.
+ */
+export const discoverMcpConnectionAuthorization = <ThrowOnError extends boolean = false>(
+  options: Options<DiscoverMcpConnectionAuthorizationData, ThrowOnError>
+): RequestResult<
+  DiscoverMcpConnectionAuthorizationResponses,
+  DiscoverMcpConnectionAuthorizationErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    DiscoverMcpConnectionAuthorizationResponses,
+    DiscoverMcpConnectionAuthorizationErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/mcp-connection/authorization/discovery",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Sign in again to an existing MCP connection.
+ */
+export const startMcpConnectionReauthorization = <ThrowOnError extends boolean = false>(
+  options: Options<StartMcpConnectionReauthorizationData, ThrowOnError>
+): RequestResult<
+  StartMcpConnectionReauthorizationResponses,
+  StartMcpConnectionReauthorizationErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    StartMcpConnectionReauthorizationResponses,
+    StartMcpConnectionReauthorizationErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/mcp-connection/{name}/authorization",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Prepare an MCP connection with an encrypted credential.
+ *
+ * Reserves the connection in a customer cluster and returns what the client must encrypt its credential with. Nothing contacts the server until the credential is stored. Repeat the request with the same ID after a lost response. Needs a connected cluster.
+ *
+ */
+export const prepareMcpConnectionCredential = <ThrowOnError extends boolean = false>(
+  options: Options<PrepareMcpConnectionCredentialData, ThrowOnError>
+): RequestResult<
+  PrepareMcpConnectionCredentialResponses,
+  PrepareMcpConnectionCredentialErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    PrepareMcpConnectionCredentialResponses,
+    PrepareMcpConnectionCredentialErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/mcp-connection/credential",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Get the progress of an encrypted MCP credential.
+ */
+export const getMcpConnectionCredential = <ThrowOnError extends boolean = false>(
+  options: Options<GetMcpConnectionCredentialData, ThrowOnError>
+): RequestResult<
+  GetMcpConnectionCredentialResponses,
+  GetMcpConnectionCredentialErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).get<
+    GetMcpConnectionCredentialResponses,
+    GetMcpConnectionCredentialErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/mcp-connection/credential/{credentialId}",
+    ...options,
+  })
+
+/**
+ * Submit an encrypted MCP credential.
+ *
+ * Saves the encrypted value until the cluster stores it, even while the cluster is disconnected. Repeating the same value returns its progress.
+ *
+ */
+export const submitMcpConnectionCredential = <ThrowOnError extends boolean = false>(
+  options: Options<SubmitMcpConnectionCredentialData, ThrowOnError>
+): RequestResult<
+  SubmitMcpConnectionCredentialResponses,
+  SubmitMcpConnectionCredentialErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).put<
+    SubmitMcpConnectionCredentialResponses,
+    SubmitMcpConnectionCredentialErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/mcp-connection/credential/{credentialId}",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Discard an encrypted MCP credential that is not in use.
+ *
+ * The cluster decides whether the value was already in use. Progress shows the result. An active value is not affected.
+ *
+ */
+export const cancelMcpConnectionCredential = <ThrowOnError extends boolean = false>(
+  options: Options<CancelMcpConnectionCredentialData, ThrowOnError>
+): RequestResult<
+  CancelMcpConnectionCredentialResponses,
+  CancelMcpConnectionCredentialErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    CancelMcpConnectionCredentialResponses,
+    CancelMcpConnectionCredentialErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/mcp-connection/credential/{credentialId}/cancel",
+    ...options,
+  })
+
+/**
+ * Prepare an encrypted replacement credential.
+ *
+ * Authorizes a new credential for a connection in a customer cluster, even while the cluster is disconnected. The current one stays in use until the new one is active. Repeat the request with the same ID after a lost response.
+ *
+ */
+export const prepareMcpConnectionReplacement = <ThrowOnError extends boolean = false>(
+  options: Options<PrepareMcpConnectionReplacementData, ThrowOnError>
+): RequestResult<
+  PrepareMcpConnectionReplacementResponses,
+  PrepareMcpConnectionReplacementErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    PrepareMcpConnectionReplacementResponses,
+    PrepareMcpConnectionReplacementErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/mcp-connection/{name}/credential",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Get the progress of an encrypted MCP credential.
+ */
+export const getMcpConnectionReplacement = <ThrowOnError extends boolean = false>(
+  options: Options<GetMcpConnectionReplacementData, ThrowOnError>
+): RequestResult<
+  GetMcpConnectionReplacementResponses,
+  GetMcpConnectionReplacementErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).get<
+    GetMcpConnectionReplacementResponses,
+    GetMcpConnectionReplacementErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/mcp-connection/{name}/credential/{credentialId}",
+    ...options,
+  })
+
+/**
+ * Submit an encrypted MCP credential.
+ *
+ * Saves the encrypted value until the cluster stores it, even while the cluster is disconnected. Repeating the same value returns its progress.
+ *
+ */
+export const submitMcpConnectionReplacement = <ThrowOnError extends boolean = false>(
+  options: Options<SubmitMcpConnectionReplacementData, ThrowOnError>
+): RequestResult<
+  SubmitMcpConnectionReplacementResponses,
+  SubmitMcpConnectionReplacementErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).put<
+    SubmitMcpConnectionReplacementResponses,
+    SubmitMcpConnectionReplacementErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/mcp-connection/{name}/credential/{credentialId}",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Discard an encrypted MCP credential that is not in use.
+ *
+ * The cluster decides whether the value was already in use. Progress shows the result. An active value is not affected.
+ *
+ */
+export const cancelMcpConnectionReplacement = <ThrowOnError extends boolean = false>(
+  options: Options<CancelMcpConnectionReplacementData, ThrowOnError>
+): RequestResult<
+  CancelMcpConnectionReplacementResponses,
+  CancelMcpConnectionReplacementErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    CancelMcpConnectionReplacementResponses,
+    CancelMcpConnectionReplacementErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/mcp-connection/{name}/credential/{credentialId}/cancel",
+    ...options,
   })
 
 /**
@@ -3345,7 +4456,7 @@ export const updateWorkflowSchedule = <ThrowOnError extends boolean = false>(
 /**
  * Trigger a workflow run from a workflow schedule.
  *
- * Creates a WorkflowRun from the addressed WorkflowSchedule without overriding any schedule-derived execution fields.
+ * Creates a WorkflowRun from the addressed WorkflowSchedule without overriding any schedule-derived execution fields. A retry with the same Idempotency-Key returns the run the first request started, even after the schedule was edited. Each request without a key starts another run.
  *
  */
 export const createWorkflowRun = <ThrowOnError extends boolean = false>(
@@ -3869,7 +4980,7 @@ export const listAgentDashboards = <ThrowOnError extends boolean = false>(
   })
 
 /**
- * Create an immutable Agent dashboard.
+ * Create an Agent dashboard.
  */
 export const createDashboard = <ThrowOnError extends boolean = false>(
   options: Options<CreateDashboardData, ThrowOnError>
@@ -3906,6 +5017,22 @@ export const getDashboard = <ThrowOnError extends boolean = false>(
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/dashboard/{dashboardName}",
     ...options,
+  })
+
+/**
+ * Replace this revision, retaining data for unchanged widgets.
+ */
+export const updateDashboard = <ThrowOnError extends boolean = false>(
+  options: Options<UpdateDashboardData, ThrowOnError>
+): RequestResult<UpdateDashboardResponses, UpdateDashboardErrors, ThrowOnError> =>
+  (options.client ?? client).put<UpdateDashboardResponses, UpdateDashboardErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/agent/{agentName}/dashboard/{dashboardName}",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
   })
 
 /**
@@ -4043,6 +5170,194 @@ export const updateGuardrailConnection = <ThrowOnError extends boolean = false>(
       "Content-Type": "application/json",
       ...options.headers,
     },
+  })
+
+/**
+ * Prepare encrypted credentials for a guardrail provider on a customer cluster.
+ *
+ * Authorizes a new provider with its first credentials. The settings take effect together with the credentials. Repeat the request with the same ID after a lost response.
+ *
+ */
+export const prepareGuardrailConnectionCredential = <ThrowOnError extends boolean = false>(
+  options: Options<PrepareGuardrailConnectionCredentialData, ThrowOnError>
+): RequestResult<
+  PrepareGuardrailConnectionCredentialResponses,
+  PrepareGuardrailConnectionCredentialErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    PrepareGuardrailConnectionCredentialResponses,
+    PrepareGuardrailConnectionCredentialErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/guardrails/connections/credential",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Get the progress of encrypted guardrail credentials.
+ */
+export const getGuardrailConnectionCredential = <ThrowOnError extends boolean = false>(
+  options: Options<GetGuardrailConnectionCredentialData, ThrowOnError>
+): RequestResult<
+  GetGuardrailConnectionCredentialResponses,
+  GetGuardrailConnectionCredentialErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).get<
+    GetGuardrailConnectionCredentialResponses,
+    GetGuardrailConnectionCredentialErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/guardrails/connections/credential/{credentialId}",
+    ...options,
+  })
+
+/**
+ * Submit encrypted guardrail credentials.
+ *
+ * Saves the encrypted value until the cluster stores it, even while the cluster is disconnected. Repeating the same value returns its progress.
+ *
+ */
+export const submitGuardrailConnectionCredential = <ThrowOnError extends boolean = false>(
+  options: Options<SubmitGuardrailConnectionCredentialData, ThrowOnError>
+): RequestResult<
+  SubmitGuardrailConnectionCredentialResponses,
+  SubmitGuardrailConnectionCredentialErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).put<
+    SubmitGuardrailConnectionCredentialResponses,
+    SubmitGuardrailConnectionCredentialErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/guardrails/connections/credential/{credentialId}",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Discard encrypted guardrail credentials that are not in use.
+ */
+export const cancelGuardrailConnectionCredential = <ThrowOnError extends boolean = false>(
+  options: Options<CancelGuardrailConnectionCredentialData, ThrowOnError>
+): RequestResult<
+  CancelGuardrailConnectionCredentialResponses,
+  CancelGuardrailConnectionCredentialErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    CancelGuardrailConnectionCredentialResponses,
+    CancelGuardrailConnectionCredentialErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/guardrails/connections/credential/{credentialId}/cancel",
+    ...options,
+  })
+
+/**
+ * Prepare encrypted credentials for a guardrail provider on a customer cluster.
+ *
+ * Authorizes new credentials for an existing provider. The settings take effect together with the credentials. Repeat the request with the same ID after a lost response.
+ *
+ */
+export const prepareGuardrailConnectionReplacement = <ThrowOnError extends boolean = false>(
+  options: Options<PrepareGuardrailConnectionReplacementData, ThrowOnError>
+): RequestResult<
+  PrepareGuardrailConnectionReplacementResponses,
+  PrepareGuardrailConnectionReplacementErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    PrepareGuardrailConnectionReplacementResponses,
+    PrepareGuardrailConnectionReplacementErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/guardrails/connections/{name}/credential",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Get the progress of encrypted guardrail credentials.
+ */
+export const getGuardrailConnectionReplacement = <ThrowOnError extends boolean = false>(
+  options: Options<GetGuardrailConnectionReplacementData, ThrowOnError>
+): RequestResult<
+  GetGuardrailConnectionReplacementResponses,
+  GetGuardrailConnectionReplacementErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).get<
+    GetGuardrailConnectionReplacementResponses,
+    GetGuardrailConnectionReplacementErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/guardrails/connections/{name}/credential/{credentialId}",
+    ...options,
+  })
+
+/**
+ * Submit encrypted guardrail credentials.
+ *
+ * Saves the encrypted value until the cluster stores it, even while the cluster is disconnected. Repeating the same value returns its progress.
+ *
+ */
+export const submitGuardrailConnectionReplacement = <ThrowOnError extends boolean = false>(
+  options: Options<SubmitGuardrailConnectionReplacementData, ThrowOnError>
+): RequestResult<
+  SubmitGuardrailConnectionReplacementResponses,
+  SubmitGuardrailConnectionReplacementErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).put<
+    SubmitGuardrailConnectionReplacementResponses,
+    SubmitGuardrailConnectionReplacementErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/guardrails/connections/{name}/credential/{credentialId}",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Discard encrypted guardrail credentials that are not in use.
+ */
+export const cancelGuardrailConnectionReplacement = <ThrowOnError extends boolean = false>(
+  options: Options<CancelGuardrailConnectionReplacementData, ThrowOnError>
+): RequestResult<
+  CancelGuardrailConnectionReplacementResponses,
+  CancelGuardrailConnectionReplacementErrors,
+  ThrowOnError
+> =>
+  (options.client ?? client).post<
+    CancelGuardrailConnectionReplacementResponses,
+    CancelGuardrailConnectionReplacementErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/guardrails/connections/{name}/credential/{credentialId}/cancel",
+    ...options,
   })
 
 /**

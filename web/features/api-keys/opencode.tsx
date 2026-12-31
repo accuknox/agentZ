@@ -189,7 +189,7 @@ function OpenCodeSetup({
         <SetupCommand command={connect} label="Copy connect command" />
         <FieldDescription>
           For scripts, use{" "}
-          <code className="break-all">opencode run --server {serverURL} &quot;…&quot;</code>.
+          <code className="break-all">opencode run --server {serverURL} &quot;...&quot;</code>.
         </FieldDescription>
       </Field>
     </>

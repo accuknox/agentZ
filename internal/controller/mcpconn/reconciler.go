@@ -26,10 +26,12 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	baoapi "github.com/openbao/openbao/api/v2"
 	appsv1 "k8s.io/api/apps/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -42,7 +44,9 @@ import (
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/accuknox/agentz/internal/controller/ctrlutil"
+	"github.com/accuknox/agentz/internal/custody"
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -58,9 +62,12 @@ type MCPConnectionReconciler struct {
 	Bao                    *baoapi.Client
 	Scheme                 *runtime.Scheme
 	OpenBaoSecretMountPath string
+	// CustomerCluster receives encrypted credentials, whose stored revisions
+	// must keep refusing a delayed delivery after they are removed.
+	CustomerCluster bool
 }
 
-// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=mcpconnections,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=mcpconnections,verbs=get;list;watch;patch;delete
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=mcpconnections/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=mcpconnections/finalizers,verbs=update
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=sandboxes,verbs=get;list;watch
@@ -84,7 +91,18 @@ func (r *MCPConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 		return ctrl.Result{}, ctrlutil.RemoveFinalizer(ctx, r.Client, conn, mcp.MCPConnectionFinalizer)
 	}
+	if configuration.Staged(conn) {
+		if r.CustomerCluster && mcp.NeedsCredential(&conn.Spec) {
+			// An encrypted credential can take days to arrive. The control plane
+			// deletes the connection if it is canceled.
+			return ctrl.Result{}, nil
+		}
+		return ctrlutil.CollectStage(ctx, r.Client, conn)
+	}
 	if err := ctrlutil.AddFinalizer(ctx, r.Client, conn, mcp.MCPConnectionFinalizer); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.retireSuperseded(ctx, conn); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -159,6 +177,7 @@ func (r *MCPConnectionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&agentzv1alpha1.MCPConnection{}).
 		Watches(&agentzv1alpha1.Sandbox{}, handler.EnqueueRequestsFromMapFunc(r.mcpConnectionsForSandbox)).
+		Watches(&agentgatewayv1alpha1.AgentgatewayBackend{}, handler.EnqueueRequestsFromMapFunc(r.mcpConnectionsForBackend)).
 		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.mcpConnectionsForExtAuth)).
 		Named("mcpconnection").
 		Complete(r)
@@ -179,6 +198,22 @@ func (r *MCPConnectionReconciler) mcpConnectionsForExtAuth(ctx context.Context, 
 		requests = append(requests, reconcile.Request{NamespacedName: key})
 	}
 	return requests
+}
+
+func (r *MCPConnectionReconciler) mcpConnectionsForBackend(ctx context.Context, obj client.Object) []reconcile.Request {
+	owner := metav1.GetControllerOf(obj)
+	if owner == nil || owner.Kind != "Sandbox" {
+		return nil
+	}
+	sandbox := &agentzv1alpha1.Sandbox{}
+	err := r.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: owner.Name}, sandbox)
+	if err != nil {
+		if client.IgnoreNotFound(err) != nil {
+			slog.ErrorContext(ctx, "get sandbox for MCP backend", slog.Any("err", err))
+		}
+		return nil
+	}
+	return r.mcpConnectionsForSandbox(ctx, sandbox)
 }
 
 func (r *MCPConnectionReconciler) mcpConnectionsForSandbox(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -208,6 +243,13 @@ func (r *MCPConnectionReconciler) reconcileConnectionPolicies(ctx context.Contex
 	var managedRef *agentzv1alpha1.MCPConnectionManagedResourceRef
 	desiredPolicies := make(map[client.ObjectKey]struct{}, len(refs))
 	for _, sandbox := range refs {
+		rendered, err := r.backendRendered(ctx, &sandbox, conn)
+		if err != nil {
+			return nil, err
+		}
+		if !rendered {
+			continue
+		}
 		name := mcp.SandboxAuthPolicyName(sandbox.Name, conn.Name)
 		obj := &agentgatewayv1alpha1.AgentgatewayPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: sandbox.Namespace},
@@ -245,13 +287,14 @@ func (r *MCPConnectionReconciler) reconcileConnectionPolicies(ctx context.Contex
 						"agentz.sandbox":                  sandbox.Name,
 						"agentz.mcp_connection":           conn.Name,
 						"agentz.mcp_connection_namespace": conn.Namespace,
+						"agentz.mcp_connection_uid":       string(conn.UID),
 					},
 				},
 			}
 		}
 
 		section := gwv1.SectionName(conn.Name)
-		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, obj, func() error {
+		_, err = controllerutil.CreateOrUpdate(ctx, r.Client, obj, func() error {
 			obj.Spec = agentgatewayv1alpha1.AgentgatewayPolicySpec{
 				TargetRefs: []agentgatewayv1alpha1.LocalPolicyTargetReferenceWithSectionName{{
 					LocalPolicyTargetReference: agentgatewayv1alpha1.LocalPolicyTargetReference{
@@ -287,6 +330,22 @@ func (r *MCPConnectionReconciler) reconcileConnectionPolicies(ctx context.Contex
 		desiredPolicies[client.ObjectKeyFromObject(obj)] = struct{}{}
 	}
 	return managedRef, r.pruneAuthPolicies(ctx, conn, desiredPolicies)
+}
+
+// backendRendered reports whether the sandbox's backend already sends this
+// connection's requests to conn's server. Until then the backend may still
+// name a deleted connection's server, which must not receive conn's credential.
+func (r *MCPConnectionReconciler) backendRendered(ctx context.Context, sandbox *agentzv1alpha1.Sandbox, conn *agentzv1alpha1.MCPConnection) (bool, error) {
+	backend := &agentgatewayv1alpha1.AgentgatewayBackend{}
+	key := client.ObjectKey{
+		Namespace: sandbox.Namespace,
+		Name:      mcp.SandboxBackendName(sandbox.Name),
+	}
+	if err := r.Get(ctx, key, backend); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	uids := strings.Split(backend.Annotations[mcp.BackendConnectionsAnnotation], ",")
+	return slices.Contains(uids, string(conn.UID)), nil
 }
 
 type mcpConnectionStatusUpdate struct {
@@ -396,21 +455,41 @@ func (r *MCPConnectionReconciler) deleteRuntime(ctx context.Context, conn *agent
 		return err
 	}
 
-	auth := conn.Spec.Auth
-	var ref *agentzv1alpha1.MCPConnectionSecretRef
-	switch {
-	case auth == nil:
-	case auth.Bearer != nil:
-		ref = auth.Bearer.SecretRef
-	case auth.OAuth != nil:
-		ref = auth.OAuth.SecretRef
+	revisions := custody.Superseded(conn)
+	if revision := mcp.Revision(conn); revision != "" {
+		revisions = append(revisions, revision)
 	}
-	if ref == nil {
+	return r.retire(ctx, conn, revisions)
+}
+
+// retireSuperseded removes replaced credentials once discovery has succeeded
+// with the current one. Until then an operator can still see that rotation
+// failed without the server's last working credential being lost.
+func (r *MCPConnectionReconciler) retireSuperseded(ctx context.Context, conn *agentzv1alpha1.MCPConnection) error {
+	revisions := custody.Superseded(conn)
+	healthy := apimeta.FindStatusCondition(conn.Status.Conditions, mcp.ConditionProbeHealthy)
+	works := healthy != nil && healthy.Status == metav1.ConditionTrue && healthy.ObservedGeneration == conn.Generation
+	if len(revisions) == 0 || !works {
 		return nil
 	}
-	err := r.Bao.KVv2(r.OpenBaoSecretMountPath).DeleteMetadata(ctx, ref.Path)
-	if err != nil && !errors.Is(err, baoapi.ErrSecretNotFound) {
-		return fmt.Errorf("delete mcp connection secret metadata %q: %w", ref.Path, err)
+	if err := r.retire(ctx, conn, revisions); err != nil {
+		return err
+	}
+	before := conn.DeepCopy()
+	custody.ForgetSuperseded(conn)
+	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+	if err := r.Patch(ctx, conn, patch); err != nil {
+		return fmt.Errorf("record retired MCP credentials: %w", err)
+	}
+	return nil
+}
+
+func (r *MCPConnectionReconciler) retire(ctx context.Context, conn *agentzv1alpha1.MCPConnection, revisions []string) error {
+	remove := custody.Remover(r.Bao.KVv2(r.OpenBaoSecretMountPath), r.CustomerCluster)
+	for _, revision := range revisions {
+		if err := remove(ctx, mcp.RevisionPath(conn, revision)); err != nil {
+			return fmt.Errorf("remove MCP connection %s credential %s: %w", conn.Name, revision, err)
+		}
 	}
 	return nil
 }

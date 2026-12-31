@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -98,7 +99,6 @@ func TestValidateProvider(t *testing.T) {
 			name: "valid custom authorization header",
 			spec: func() agentzv1alpha1.InferenceProviderSpec {
 				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
-				spec.OpenAICompatible.AllowPrivateEndpoint = true
 				spec.OpenAICompatible.AuthMode = agentzv1alpha1.CompatibleProviderAuthModeAPIKey
 				spec.OpenAICompatible.AuthHeader = "authorization"
 				spec.OpenAICompatible.AuthPrefix = "Bearer "
@@ -130,14 +130,14 @@ func TestValidateProvider(t *testing.T) {
 			}(),
 		},
 		{
-			name: "custom http without explicit exception",
-			spec: providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible),
+			name:  "public HTTP without private access",
+			spec:  providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible),
+			valid: true,
 		},
 		{
 			name: "custom credential header",
 			spec: func() agentzv1alpha1.InferenceProviderSpec {
 				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
-				spec.OpenAICompatible.AllowPrivateEndpoint = true
 				spec.OpenAICompatible.Headers = []agentzv1alpha1.InferenceProviderHeader{
 					{Name: "x-api-key", Value: "not-secret"},
 				}
@@ -148,7 +148,6 @@ func TestValidateProvider(t *testing.T) {
 			name: "custom forbidden authentication header",
 			spec: func() agentzv1alpha1.InferenceProviderSpec {
 				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
-				spec.OpenAICompatible.AllowPrivateEndpoint = true
 				spec.OpenAICompatible.AuthMode = agentzv1alpha1.CompatibleProviderAuthModeAPIKey
 				spec.OpenAICompatible.AuthHeader = "host"
 				return spec
@@ -158,7 +157,6 @@ func TestValidateProvider(t *testing.T) {
 			name: "custom authentication settings without authentication",
 			spec: func() agentzv1alpha1.InferenceProviderSpec {
 				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
-				spec.OpenAICompatible.AllowPrivateEndpoint = true
 				spec.OpenAICompatible.AuthPrefix = "Bearer "
 				return spec
 			}(),
@@ -167,7 +165,6 @@ func TestValidateProvider(t *testing.T) {
 			name: "custom header value containing a line break",
 			spec: func() agentzv1alpha1.InferenceProviderSpec {
 				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
-				spec.OpenAICompatible.AllowPrivateEndpoint = true
 				spec.OpenAICompatible.Headers = []agentzv1alpha1.InferenceProviderHeader{
 					{Name: "x-environment", Value: "safe\r\nforwarded: injected"},
 				}
@@ -178,20 +175,17 @@ func TestValidateProvider(t *testing.T) {
 			name: "endpoint port outside valid range",
 			spec: func() agentzv1alpha1.InferenceProviderSpec {
 				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
-				spec.OpenAICompatible.BaseURL = "http://10.0.0.8:65536/v1"
-				spec.OpenAICompatible.AllowPrivateEndpoint = true
+				spec.OpenAICompatible.BaseURL = "http://203.0.113.8:65536/v1"
 				return spec
 			}(),
 		},
 		{
-			name: "private endpoint on a private network",
+			name: "hosted cannot opt into private access",
 			spec: func() agentzv1alpha1.InferenceProviderSpec {
 				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
-				spec.OpenAICompatible.BaseURL = "https://llm.corp.internal/v1"
 				spec.OpenAICompatible.AllowPrivateEndpoint = true
 				return spec
 			}(),
-			valid: true,
 		},
 		{
 			name: "private endpoint without explicit exception",
@@ -200,15 +194,6 @@ func TestValidateProvider(t *testing.T) {
 				spec.OpenAICompatible.BaseURL = "https://192.168.1.20/v1"
 				return spec
 			}(),
-		},
-		{
-			name: "public base url override",
-			spec: func() agentzv1alpha1.InferenceProviderSpec {
-				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAI)
-				spec.OpenAI.BaseURL = "https://proxy.example.com/v1"
-				return spec
-			}(),
-			valid: true,
 		},
 		{
 			name: "reserved base url override",
@@ -242,8 +227,47 @@ func TestValidateProvider(t *testing.T) {
 	}
 }
 
+// TestInferenceEndpointAccess keeps transport settings independent of network access.
+func TestInferenceEndpointAccess(t *testing.T) {
+	t.Parallel()
+	hosted := networkpolicy.Destinations{}
+	worker := networkpolicy.Destinations{Private: true}
+	spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAI)
+	cfg := spec.OpenAI
+	cfg.BaseURL = "http://100.64.0.1:11434/v1"
+	if issues := ValidateProviderOnTarget(spec, worker); len(issues) == 0 {
+		t.Fatal("worker accepted a private IP without permission")
+	}
+	cfg.AllowPrivateEndpoint = true
+	if issues := ValidateProviderOnTarget(spec, hosted); len(issues) == 0 {
+		t.Fatal("hosted accepted a private IP")
+	}
+	if issues := ValidateProviderOnTarget(spec, worker); len(issues) > 0 {
+		t.Fatal(issues)
+	}
+
+	cfg.AllowPrivateEndpoint = false
+	cfg.BaseURL = "https://llm.example.com/v1"
+	cfg.SkipTLSVerify = true
+	if issues := ValidateProvider(spec); len(issues) > 0 {
+		t.Fatal(issues)
+	}
+	provider := &agentzv1alpha1.InferenceProvider{Spec: spec}
+	target, err := RenderProviderTarget(provider, "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tls := target.Policies.TLS; tls == nil || tls.InsecureSkipVerify == nil {
+		t.Fatal("TLS override ignored")
+	}
+}
+
 func TestPrivateEndpointNeverReachesPlatformOrMetadata(t *testing.T) {
 	t.Parallel()
+	worker := networkpolicy.Destinations{
+		Private:             true,
+		ProtectedNamespaces: []string{"openbao", "cnpg-system", "ws-04ce"},
+	}
 	baseURLs := []string{
 		"http://openbao.openbao.svc.cluster.local:8200",
 		"http://169.254.169.254/v1",
@@ -261,7 +285,7 @@ func TestPrivateEndpointNeverReachesPlatformOrMetadata(t *testing.T) {
 		spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
 		spec.OpenAICompatible.BaseURL = baseURL
 		spec.OpenAICompatible.AllowPrivateEndpoint = true
-		if issues := ValidateProvider(spec); len(issues) == 0 {
+		if issues := ValidateProviderOnTarget(spec, worker); len(issues) == 0 {
 			t.Errorf("ValidateProvider(%s) unexpectedly succeeded", baseURL)
 		}
 	}
@@ -557,15 +581,14 @@ func providerSpec(providerKind agentzv1alpha1.InferenceProviderKind) agentzv1alp
 	case agentzv1alpha1.InferenceProviderKindOpenAICompatible:
 		spec.CatalogProvider = "custom"
 		spec.OpenAICompatible = &agentzv1alpha1.CompatibleProviderConfig{
-			BaseURL:  "http://10.0.0.8:18080/v1",
+			BaseURL:  "http://203.0.113.8:18080/v1",
 			AuthMode: agentzv1alpha1.CompatibleProviderAuthModeNone,
 		}
 	case agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
 		spec.CatalogProvider = "custom"
 		spec.AnthropicCompatible = &agentzv1alpha1.CompatibleProviderConfig{
-			BaseURL:              "http://10.0.0.8:18080/v1",
-			AuthMode:             agentzv1alpha1.CompatibleProviderAuthModeNone,
-			AllowPrivateEndpoint: true,
+			BaseURL:  "https://api.example.com/v1",
+			AuthMode: agentzv1alpha1.CompatibleProviderAuthModeNone,
 		}
 	}
 	for i := range spec.Models {

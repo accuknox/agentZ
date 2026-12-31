@@ -13,7 +13,6 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"mime"
 	"net/http"
 	"path"
 	"strings"
@@ -37,19 +36,15 @@ import (
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/runtime"
 	"github.com/accuknox/agentz/internal/steps"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// artifactURLTTL bounds how long a leaked presigned URL stays usable. A
-// transfer only has to start within it.
-const artifactURLTTL = 10 * time.Minute
-
 // stepFileStore is the part of the S3 API that step files use.
 type stepFileStore interface {
-	s3.HeadObjectAPIClient
+	runtime.StepFileReader
 	s3.ListObjectsV2APIClient
-	GetObject(context.Context, *s3.GetObjectInput, ...func(*s3.Options)) (*s3.GetObjectOutput, error)
 	PutObject(context.Context, *s3.PutObjectInput, ...func(*s3.Options)) (*s3.PutObjectOutput, error)
 	DeleteObject(context.Context, *s3.DeleteObjectInput, ...func(*s3.Options)) (*s3.DeleteObjectOutput, error)
 }
@@ -176,20 +171,12 @@ func (s *Service) runPrefix(ctx context.Context, run *agentzv1alpha1.StepRun) (s
 
 // runTenant names the Tenant whose Workspace namespace holds run.
 func (s *Service) runTenant(ctx context.Context, run *agentzv1alpha1.StepRun) (string, error) {
-	ns := &corev1.Namespace{}
-	if err := s.kube.client.Get(ctx, ctrlclient.ObjectKey{Name: run.Namespace}, ns); err != nil {
-		return "", err
-	}
-	tenant := ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel]
-	if tenant == "" {
-		return "", fmt.Errorf("namespace %s belongs to no Tenant", ns.Name)
-	}
-	return tenant, nil
+	return steps.RunTenant(ctx, s.kube.client, run)
 }
 
 func (s *Service) signArtifact(ctx context.Context, key string, put bool, size int64, digest *string) (gatewayapi.ArtifactURL, error) {
 	bucket := aws.String(s.cfg.SkillStore.Bucket)
-	expires := time.Now().Add(artifactURLTTL)
+	expires := time.Now().Add(runtime.StepFileURLTTL)
 	var signed *v4.PresignedHTTPRequest
 	var err error
 	switch {
@@ -202,10 +189,10 @@ func (s *Service) signArtifact(ctx context.Context, key string, put bool, size i
 			ContentLength:  &size,
 			ChecksumSHA256: digest,
 		}
-		signed, err = s.storage.fileSigner.PresignPutObject(ctx, in, s3.WithPresignExpires(artifactURLTTL))
+		signed, err = s.storage.fileSigner.PresignPutObject(ctx, in, s3.WithPresignExpires(runtime.StepFileURLTTL))
 	default:
 		in := &s3.GetObjectInput{Bucket: bucket, Key: &key}
-		signed, err = s.storage.fileSigner.PresignGetObject(ctx, in, s3.WithPresignExpires(artifactURLTTL))
+		signed, err = s.storage.fileSigner.PresignGetObject(ctx, in, s3.WithPresignExpires(runtime.StepFileURLTTL))
 	}
 	if err != nil {
 		return gatewayapi.ArtifactURL{}, fmt.Errorf("sign %s: %w", key, err)
@@ -262,12 +249,14 @@ func (s *Service) archiveSkill(ctx context.Context, version, key string) error {
 	var archive bytes.Buffer
 	zw := gzip.NewWriter(&archive)
 	tw := tar.NewWriter(zw)
+	empty := true
 	pages := s3.NewListObjectsV2Paginator(s.storage.files, &s3.ListObjectsV2Input{Bucket: bucket, Prefix: &version})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
 			return err
 		}
+		empty = empty && len(page.Contents) == 0
 		for _, obj := range page.Contents {
 			header := &tar.Header{
 				Name:    path.Join("skill", strings.TrimPrefix(aws.ToString(obj.Key), version)),
@@ -288,6 +277,9 @@ func (s *Service) archiveSkill(ctx context.Context, version, key string) error {
 			}
 		}
 	}
+	if empty {
+		return errors.New("the skill version is no longer stored")
+	}
 	if err := errors.Join(tw.Close(), zw.Close()); err != nil {
 		return err
 	}
@@ -307,89 +299,76 @@ func (s *Service) CreateArtifactDownload(w http.ResponseWriter, r *http.Request,
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("only the Agent can request an internal file URL")))
 		return
 	}
-	s.downloadStepFile(w, r, agent, scope, id, params.XAgentZSessionID, params.XAgentZInputID, false)
-}
-
-// CreateRunFileDownload handles POST /api/agent/{agentName}/steps/{scope}/{scopeId}/files/download.
-func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, agent string, scope gatewayapi.StepScope, id string) {
-	s.downloadStepFile(w, r, agent, scope, id, nil, nil, true)
-}
-
-func (s *Service) downloadStepFile(w http.ResponseWriter, r *http.Request, agent string, scope gatewayapi.StepScope, id string, session *string, input *gatewayapi.StepInputHeader, attachment bool) {
-	ctx := r.Context()
-	target, apiErr := s.readSteps(ctx, agent, scope, id, session, input)
+	target, ref, apiErr := s.stepFileRef(r, agent, scope, id, params.XAgentZSessionID, params.XAgentZInputID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	if target.run == nil {
-		apiutil.WriteError(w, r, apiutil.NotFound("no files for this run", nil))
-		return
-	}
-	var ref gatewayapi.ArtifactRef
-	if apiErr := apiutil.DecodeJSONBody(r, &ref, false); apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	file, apiErr := s.locate(ctx, target.run, ref)
+	file, apiErr := s.locate(r.Context(), target.run, ref)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	prefix, err := s.runPrefix(ctx, target.run)
+	prefix, err := s.runPrefix(r.Context(), target.run)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("step run", err))
 		return
 	}
-	key := prefix + file.Key
-	if !attachment {
-		url, err := s.signArtifact(ctx, key, false, 0, nil)
-		if err != nil {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-			return
-		}
-		url.Type = file.Type
-		apiutil.WriteJSON(w, http.StatusOK, url)
-		return
-	}
-	stored, err := s.fileExists(ctx, key)
+	url, err := s.signArtifact(r.Context(), prefix+file.Key, false, 0, nil)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	if !stored {
-		apiutil.WriteError(w, r, apiutil.NotFound("this file was never stored", nil))
+	url.Type = file.Type
+	apiutil.WriteJSON(w, http.StatusOK, url)
+}
+
+// CreateRunFileDownload handles POST /api/agent/{agentName}/steps/{scope}/{scopeId}/files/download.
+func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, agent string, scope gatewayapi.StepScope, id string) {
+	if onCustomerCluster(r.Context()) {
+		s.createRemoteDownload(w, r, agent, scope, id)
 		return
 	}
-	name := path.Base(file.Key)
-	switch {
-	case ref.Log != nil && *ref.Log:
-		_, task, _ := strings.Cut(*ref.StepId, ".")
-		name = task + ".log"
-	case file.Type == gatewayapi.StepOutputTypeDirectory:
-		name += ".tar.gz"
+	target, ref, apiErr := s.stepFileRef(r, agent, scope, id, nil, nil)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
 	}
-	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": name})
-	public := s3.WithPresignClientFromClientOptions(func(options *s3.Options) {
-		if s.cfg.FilesPublicEndpoint != "" {
-			options.BaseEndpoint = aws.String(s.cfg.FilesPublicEndpoint)
-		}
-	})
-	in := &s3.GetObjectInput{
-		Bucket:                     aws.String(s.cfg.SkillStore.Bucket),
-		Key:                        &key,
-		ResponseContentDisposition: &disposition,
-	}
-	signed, err := s.storage.fileSigner.PresignGetObject(ctx, in, public, s3.WithPresignExpires(artifactURLTTL))
+	prefix, err := s.runPrefix(r.Context(), target.run)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("sign %s: %w", key, err)))
+		apiutil.WriteError(w, r, mapKubeHTTPError("step run", err))
 		return
 	}
-	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ArtifactURL{
-		Url:       signed.URL,
-		ExpiresAt: time.Now().Add(artifactURLTTL),
-		Type:      file.Type,
-	})
+	files := runtime.StepFiles{
+		Batches:        s.kube.cache,
+		Files:          s.storage.files,
+		Signer:         s.storage.fileSigner,
+		Bucket:         s.cfg.SkillStore.Bucket,
+		PublicEndpoint: s.cfg.FilesPublicEndpoint,
+	}
+	file, err := files.Locate(r.Context(), prefix, target.run, ref)
+	if err != nil {
+		apiutil.WriteError(w, r, stepFileError(err))
+		return
+	}
+	url, expires, err := files.Sign(r.Context(), file)
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		return
+	}
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ArtifactURL{Url: url, ExpiresAt: expires, Type: file.Type})
+}
+
+func (s *Service) stepFileRef(r *http.Request, agent string, scope gatewayapi.StepScope, id string, session *string, input *gatewayapi.StepInputHeader) (stepTarget, gatewayapi.ArtifactRef, *apiutil.APIError) {
+	var ref gatewayapi.ArtifactRef
+	target, apiErr := s.readSteps(r.Context(), agent, scope, id, session, input)
+	if apiErr != nil {
+		return target, ref, apiErr
+	}
+	if target.run == nil {
+		return target, ref, apiutil.NotFound("no files for this run", nil)
+	}
+	return target, ref, apiutil.DecodeJSONBody(r, &ref, false)
 }
 
 // locate resolves a reference to a file of run.
@@ -458,6 +437,8 @@ type stepFileSweep struct {
 
 	service  *Service
 	deadline time.Time
+	// shared means other clusters may store files in this bucket too.
+	shared bool
 }
 
 // Leave room within the 30s job timeout for one descent through the
@@ -465,7 +446,7 @@ type stepFileSweep struct {
 const stepFileRequestTimeout = 3 * time.Second
 
 func (s *Service) sweepStepFiles(ctx context.Context, job *river.Job[stepFileArgs]) error {
-	sweep := stepFileSweep{service: s, deadline: time.Now().Add(10 * time.Second)}
+	var sweep stepFileSweep
 	if output := job.Output(); len(output) != 0 {
 		if err := json.Unmarshal(output, &sweep); err != nil {
 			return err
@@ -474,31 +455,15 @@ func (s *Service) sweepStepFiles(ctx context.Context, job *river.Job[stepFileArg
 			return fmt.Errorf("invalid step file checkpoint %q", sweep.After)
 		}
 	}
-	// A checkpoint names the last directory visited, never an object to delete.
-	// Finish its siblings first, then resume at the next workspace and tenant.
-	for {
-		parent := steps.RunsDir
-		if sweep.After != "" {
-			parent, _ = path.Split(strings.TrimSuffix(sweep.After, "/"))
-		}
-		next, err := sweep.walk(ctx, parent, sweep.After)
-		if err != nil {
+	done, err := sweep.advance(ctx, s)
+	if err != nil {
+		return err
+	}
+	if !done {
+		if err := river.RecordOutput(ctx, sweep); err != nil {
 			return err
 		}
-		if next == "" && parent != steps.RunsDir && time.Now().After(sweep.deadline) {
-			next = parent
-		}
-		if next != "" {
-			sweep.After = next
-			if err := river.RecordOutput(ctx, sweep); err != nil {
-				return err
-			}
-			return river.JobSnooze(time.Second)
-		}
-		if parent == steps.RunsDir {
-			break
-		}
-		sweep.After = parent
+		return river.JobSnooze(time.Second)
 	}
 	if sweep.Failed == 0 {
 		return ctx.Err()
@@ -510,6 +475,58 @@ func (s *Service) sweepStepFiles(ctx context.Context, job *river.Job[stepFileArg
 		}
 	}
 	return fmt.Errorf("failed to sweep %d step file prefixes", sweep.Failed)
+}
+
+// runStepFileSweep sweeps every minute where no job queue is available. An
+// interrupted sweep starts over, since deleting twice is harmless.
+//
+// Files of a Workspace that is not in this cluster are kept, because they may
+// belong to another cluster that uses the same bucket.
+func (s *Service) runStepFileSweep(ctx context.Context) {
+	sweep := stepFileSweep{shared: true}
+	for {
+		done, err := sweep.advance(ctx, s)
+		if err != nil && ctx.Err() == nil {
+			slog.ErrorContext(ctx, "sweep step files", slog.Any("err", err))
+		}
+		wait := time.Second
+		if done || err != nil {
+			sweep, wait = stepFileSweep{shared: true}, time.Minute
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// advance sweeps for a bounded time and reports whether it reached the end. A
+// checkpoint names the last directory visited, never an object to delete.
+// Finish its siblings first, then resume at the next workspace and tenant.
+func (w *stepFileSweep) advance(ctx context.Context, s *Service) (bool, error) {
+	w.service, w.deadline = s, time.Now().Add(10*time.Second)
+	for {
+		parent := steps.RunsDir
+		if w.After != "" {
+			parent, _ = path.Split(strings.TrimSuffix(w.After, "/"))
+		}
+		next, err := w.walk(ctx, parent, w.After)
+		if err != nil {
+			return false, err
+		}
+		if next == "" && parent != steps.RunsDir && time.Now().After(w.deadline) {
+			next = parent
+		}
+		if next != "" {
+			w.After = next
+			return false, nil
+		}
+		if parent == steps.RunsDir {
+			return true, nil
+		}
+		w.After = parent
+	}
 }
 
 func validStepDir(dir string) bool {
@@ -557,7 +574,17 @@ func (w *stepFileSweep) walk(ctx context.Context, parent, after string) (string,
 			namespace := path.Base(parent)
 			runs := &agentzv1alpha1.StepRunList{}
 			listCtx, cancel := context.WithTimeout(ctx, stepFileRequestTimeout)
-			err := w.service.kube.client.List(listCtx, runs, ctrlclient.InNamespace(namespace))
+			var err error
+			if w.shared {
+				err = w.service.kube.client.Get(listCtx, ctrlclient.ObjectKey{Name: namespace}, &corev1.Namespace{})
+			}
+			if apierrors.IsNotFound(err) {
+				cancel()
+				return "", nil
+			}
+			if err == nil {
+				err = w.service.kube.client.List(listCtx, runs, ctrlclient.InNamespace(namespace))
+			}
 			cancel()
 			if err != nil {
 				w.failed(ctx, parent, err)

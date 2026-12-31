@@ -36,6 +36,12 @@ async function WorkspaceGuardrails({ params, searchParams }: Props) {
         searchParams={query}
         view={view ?? []}
         workspaceId={result.workspace.id}
+        organizationId={result.scope.organization.id}
+        cluster={
+          result.workspace.installation_id
+            ? { id: result.workspace.installation_id, name: result.workspace.placement }
+            : undefined
+        }
       />
     </>
   )

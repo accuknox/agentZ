@@ -4,7 +4,7 @@ CREATE TYPE "public"."destructive_operation" AS ENUM('membership_disable', 'memb
 CREATE TYPE "public"."destructive_target" AS ENUM('organization_membership', 'team', 'role', 'workspace_access', 'workspace');
 CREATE TYPE "public"."event_trail_actor" AS ENUM('user', 'api_key', 'system');
 CREATE TYPE "public"."event_trail_result" AS ENUM('succeeded', 'denied', 'failed');
-CREATE TYPE "public"."event_trail_target" AS ENUM('organization', 'organization_membership', 'team', 'mcp_connection', 'inference_provider', 'inference_pool', 'role', 'sandbox', 'skill', 'agent', 'api_key', 'workspace_access', 'workspace', 'guardrail_connection', 'guardrail_policy', 'guardrail_settings', 'external_access_guardrails', 'workflow');
+CREATE TYPE "public"."event_trail_target" AS ENUM('organization', 'organization_membership', 'team', 'mcp_connection', 'inference_provider', 'inference_pool', 'role', 'sandbox', 'skill', 'agent', 'api_key', 'workspace_access', 'workspace', 'guardrail_connection', 'guardrail_policy', 'guardrail_settings', 'external_access_guardrails', 'workflow', 'cluster');
 CREATE TYPE "public"."external_agent_kind" AS ENUM('claude', 'codex', 'github-copilot-cli', 'github-copilot-desktop', 'chatgpt-desktop', 'claude-desktop', 'microsoft-copilot-studio');
 CREATE TYPE "public"."permission_action" AS ENUM('read', 'create', 'modify', 'delete', 'delegate', 'author', 'share_authored', 'share_non_authored', 'use_shared', 'read_shared_secret', 'write_shared_secret', 'delete_shared_secret');
 CREATE TYPE "public"."permission_resource" AS ENUM('mcp_connection', 'skill', 'sandbox', 'inference_provider', 'inference_pool', 'agent', 'api_key', 'observability', 'guardrail_connection', 'guardrail_policy', 'guardrail_event');
@@ -66,9 +66,11 @@ CREATE TABLE "api_key_targets" (
 );
 
 CREATE TABLE "application_guardrails" (
-	"client_id" text PRIMARY KEY NOT NULL,
+	"client_id" text NOT NULL,
+	"installation_id" uuid,
 	"policies" jsonb DEFAULT '[]'::jsonb NOT NULL,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "application_guardrails_target" UNIQUE NULLS NOT DISTINCT("client_id","installation_id")
 );
 
 CREATE TABLE "cleanup_requests" (
@@ -260,6 +262,29 @@ CREATE TABLE "guardrail_client_access" (
 	CONSTRAINT "guardrail_client_access_organization_id_workspace_id_client_id_pk" PRIMARY KEY("organization_id","workspace_id","client_id")
 );
 
+CREATE TABLE "installation_removals" (
+	"installation_id" uuid PRIMARY KEY NOT NULL,
+	"requested_by" text NOT NULL,
+	"requested_at" timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+	"evidence" jsonb NOT NULL,
+	"problem" text DEFAULT '' NOT NULL,
+	"abandoned_at" timestamp with time zone,
+	"abandoned_by" text,
+	CONSTRAINT "installation_removals_check" CHECK (("installation_removals"."abandoned_at" IS NULL) = ("installation_removals"."abandoned_by" IS NULL))
+);
+
+CREATE TABLE "installations" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"organization_id" text NOT NULL,
+	"name" text NOT NULL,
+	"cluster_uid" uuid,
+	"placement_enabled" boolean DEFAULT false NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"deleted_at" timestamp with time zone,
+	CONSTRAINT "installations_cluster_uid_unique" UNIQUE("cluster_uid"),
+	CONSTRAINT "installations_id_organization_uidx" UNIQUE("id","organization_id")
+);
+
 CREATE TABLE "invitation_roles" (
 	"invitation_id" text NOT NULL,
 	"role_id" text NOT NULL,
@@ -281,6 +306,7 @@ CREATE TABLE "last_accessible_contexts" (
 	"organization_id" text NOT NULL,
 	"workspace_id" text,
 	"route" text NOT NULL,
+	"installation_id" uuid,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "last_accessible_contexts_user_id_organization_id_pk" PRIMARY KEY("user_id","organization_id")
 );
@@ -313,6 +339,15 @@ CREATE TABLE "opencode_pairings" (
 CREATE TABLE "organization_delegation" (
 	"organization_id" text PRIMARY KEY NOT NULL,
 	"enabled" boolean DEFAULT false NOT NULL
+);
+
+CREATE TABLE "organization_removals" (
+	"organization_id" text PRIMARY KEY NOT NULL,
+	"requested_by" text NOT NULL,
+	"requested_at" timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+	"evidence" jsonb NOT NULL,
+	"problem" text DEFAULT '' NOT NULL,
+	"completed_at" timestamp with time zone
 );
 
 CREATE TABLE "permission_grants" (
@@ -408,10 +443,22 @@ CREATE TABLE "workspace_inherited_resources" (
 	"organization_id" text NOT NULL,
 	"resource" "permission_resource" NOT NULL,
 	"resource_name" text NOT NULL,
+	"selected" boolean DEFAULT true NOT NULL,
+	"applied" boolean DEFAULT true NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "workspace_inherited_resources_workspace_id_resource_resource_name_pk" PRIMARY KEY("workspace_id","resource","resource_name"),
 	CONSTRAINT "workspace_inherited_resources_resource_ck" CHECK ("workspace_inherited_resources"."resource"::text IN ('skill', 'sandbox', 'mcp_connection', 'inference_provider', 'guardrail_connection', 'guardrail_policy')),
 	CONSTRAINT "workspace_inherited_resources_name_ck" CHECK (NULLIF(BTRIM("workspace_inherited_resources"."resource_name"), '') IS NOT NULL)
+);
+
+CREATE TABLE "workspace_removals" (
+	"workspace_id" text PRIMARY KEY NOT NULL,
+	"installation_id" uuid,
+	"namespace" text NOT NULL,
+	"uid" text NOT NULL,
+	"evidence" jsonb NOT NULL,
+	"phase" text DEFAULT 'requested' NOT NULL,
+	"problem" text DEFAULT '' NOT NULL
 );
 
 CREATE TABLE "workspaces" (
@@ -420,15 +467,20 @@ CREATE TABLE "workspaces" (
 	"name" text NOT NULL,
 	"slug" text NOT NULL,
 	"namespace" text NOT NULL,
+	"installation_id" uuid,
+	"worker_uid" text,
+	"creation_digest" text,
 	"type" "workspace_type" DEFAULT 'general' NOT NULL,
 	"state" "workspace_state" DEFAULT 'provisioning' NOT NULL,
 	"provisioning_attempt" bigint DEFAULT 1 NOT NULL,
+	"inheritance_revision" bigint DEFAULT 1 NOT NULL,
 	"failure_reason" text,
 	"deleted_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "workspaces_namespace_unique" UNIQUE("namespace"),
 	CONSTRAINT "workspaces_id_organization_uidx" UNIQUE("id","organization_id"),
+	CONSTRAINT "workspaces_placement_ck" CHECK (("workspaces"."installation_id" IS NULL AND "workspaces"."worker_uid" IS NULL) OR ("workspaces"."installation_id" IS NOT NULL AND "workspaces"."type" = 'general')),
 	CONSTRAINT "workspaces_provisioning_attempt_ck" CHECK ("workspaces"."provisioning_attempt" >= 1),
 	CONSTRAINT "workspaces_state_failure_reason_ck" CHECK (("workspaces"."state" = 'failed' AND NULLIF(BTRIM("workspaces"."failure_reason"), '') IS NOT NULL) OR
         ("workspaces"."state" <> 'failed' AND "workspaces"."failure_reason" IS NULL))
@@ -770,6 +822,7 @@ ALTER TABLE "api_key_scopes" ADD CONSTRAINT "api_key_scopes_creator_user_id_user
 ALTER TABLE "api_key_scopes" ADD CONSTRAINT "api_key_scopes_workspace_organization_fk" FOREIGN KEY ("workspace_id","organization_id") REFERENCES "public"."workspaces"("id","organization_id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "api_key_targets" ADD CONSTRAINT "api_key_targets_api_key_id_api_key_scopes_api_key_id_fk" FOREIGN KEY ("api_key_id") REFERENCES "public"."api_key_scopes"("api_key_id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "application_guardrails" ADD CONSTRAINT "application_guardrails_client_id_oauth_clients_client_id_fk" FOREIGN KEY ("client_id") REFERENCES "public"."oauth_clients"("client_id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "application_guardrails" ADD CONSTRAINT "application_guardrails_installation_id_installations_id_fk" FOREIGN KEY ("installation_id") REFERENCES "public"."installations"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "cleanup_requests" ADD CONSTRAINT "cleanup_requests_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "cleanup_requests" ADD CONSTRAINT "cleanup_requests_workspace_organization_fk" FOREIGN KEY ("workspace_id","organization_id") REFERENCES "public"."workspaces"("id","organization_id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "coding_projects" ADD CONSTRAINT "coding_projects_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE restrict ON UPDATE no action;
@@ -801,6 +854,8 @@ ALTER TABLE "github_connections" ADD CONSTRAINT "github_connections_user_id_user
 ALTER TABLE "guardrail_client_access" ADD CONSTRAINT "guardrail_client_access_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "guardrail_client_access" ADD CONSTRAINT "guardrail_client_access_client_id_oauth_clients_client_id_fk" FOREIGN KEY ("client_id") REFERENCES "public"."oauth_clients"("client_id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "guardrail_client_access" ADD CONSTRAINT "guardrail_client_access_workspace_organization_fk" FOREIGN KEY ("workspace_id","organization_id") REFERENCES "public"."workspaces"("id","organization_id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "installation_removals" ADD CONSTRAINT "installation_removals_installation_id_installations_id_fk" FOREIGN KEY ("installation_id") REFERENCES "public"."installations"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "installations" ADD CONSTRAINT "installations_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "invitation_roles" ADD CONSTRAINT "invitation_roles_invitation_id_organization_invitations_id_fk" FOREIGN KEY ("invitation_id") REFERENCES "public"."organization_invitations"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "invitation_roles" ADD CONSTRAINT "invitation_roles_role_organization_fk" FOREIGN KEY ("role_id","organization_id") REFERENCES "public"."role_scopes"("role_id","organization_id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "invitation_teams" ADD CONSTRAINT "invitation_teams_invitation_id_organization_invitations_id_fk" FOREIGN KEY ("invitation_id") REFERENCES "public"."organization_invitations"("id") ON DELETE cascade ON UPDATE no action;
@@ -808,6 +863,7 @@ ALTER TABLE "invitation_teams" ADD CONSTRAINT "invitation_teams_team_id_teams_id
 ALTER TABLE "invitation_teams" ADD CONSTRAINT "invitation_teams_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "last_accessible_contexts" ADD CONSTRAINT "last_accessible_contexts_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "last_accessible_contexts" ADD CONSTRAINT "last_accessible_contexts_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "last_accessible_contexts" ADD CONSTRAINT "last_accessible_contexts_installation_id_installations_id_fk" FOREIGN KEY ("installation_id") REFERENCES "public"."installations"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "last_accessible_contexts" ADD CONSTRAINT "last_accessible_contexts_workspace_organization_fk" FOREIGN KEY ("workspace_id","organization_id") REFERENCES "public"."workspaces"("id","organization_id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "member_roles" ADD CONSTRAINT "member_roles_member_id_members_id_fk" FOREIGN KEY ("member_id") REFERENCES "public"."members"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "member_roles" ADD CONSTRAINT "member_roles_role_organization_fk" FOREIGN KEY ("role_id","organization_id") REFERENCES "public"."role_scopes"("role_id","organization_id") ON DELETE restrict ON UPDATE no action;
@@ -815,6 +871,7 @@ ALTER TABLE "oauth_client_origins" ADD CONSTRAINT "oauth_client_origins_client_i
 ALTER TABLE "opencode_pairings" ADD CONSTRAINT "opencode_pairings_creator_user_id_users_id_fk" FOREIGN KEY ("creator_user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "opencode_pairings" ADD CONSTRAINT "opencode_pairings_agent_fk" FOREIGN KEY ("workspace_id","agent_name","organization_id") REFERENCES "public"."agent_owners"("workspace_id","agent_name","organization_id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "organization_delegation" ADD CONSTRAINT "organization_delegation_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "organization_removals" ADD CONSTRAINT "organization_removals_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "permission_grants" ADD CONSTRAINT "permission_grants_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "permission_grants" ADD CONSTRAINT "permission_grants_role_organization_fk" FOREIGN KEY ("role_id","organization_id") REFERENCES "public"."role_scopes"("role_id","organization_id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "permission_grants" ADD CONSTRAINT "permission_grants_workspace_organization_fk" FOREIGN KEY ("workspace_id","organization_id") REFERENCES "public"."workspaces"("id","organization_id") ON DELETE restrict ON UPDATE no action;
@@ -832,7 +889,9 @@ ALTER TABLE "team_roles" ADD CONSTRAINT "team_roles_team_id_teams_id_fk" FOREIGN
 ALTER TABLE "team_roles" ADD CONSTRAINT "team_roles_role_organization_fk" FOREIGN KEY ("role_id","organization_id") REFERENCES "public"."role_scopes"("role_id","organization_id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "user_preferences" ADD CONSTRAINT "user_preferences_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "workspace_inherited_resources" ADD CONSTRAINT "workspace_inherited_resources_workspace_organization_fk" FOREIGN KEY ("workspace_id","organization_id") REFERENCES "public"."workspaces"("id","organization_id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "workspace_removals" ADD CONSTRAINT "workspace_removals_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "workspaces" ADD CONSTRAINT "workspaces_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "workspaces" ADD CONSTRAINT "workspaces_installation_organization_fk" FOREIGN KEY ("installation_id","organization_id") REFERENCES "public"."installations"("id","organization_id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "accounts" ADD CONSTRAINT "accounts_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "invitations" ADD CONSTRAINT "invitations_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "invitations" ADD CONSTRAINT "invitations_inviter_id_users_id_fk" FOREIGN KEY ("inviter_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;
@@ -879,6 +938,7 @@ CREATE INDEX "event_trail_events_workspace_created_idx" ON "event_trail_events" 
 CREATE INDEX "event_trail_events_organization_actor_created_idx" ON "event_trail_events" USING btree ("organization_id","actor_id","created_at","id");
 CREATE INDEX "event_trail_events_created_idx" ON "event_trail_events" USING btree ("created_at");
 CREATE INDEX "external_agents_workspace_idx" ON "external_agents" USING btree ("organization_id","workspace_id");
+CREATE UNIQUE INDEX "installations_organization_name_uidx" ON "installations" USING btree ("organization_id",lower("name")) WHERE "installations"."deleted_at" IS NULL;
 CREATE INDEX "invitation_roles_role_organization_idx" ON "invitation_roles" USING btree ("role_id","organization_id");
 CREATE INDEX "member_roles_role_organization_idx" ON "member_roles" USING btree ("role_id","organization_id");
 CREATE INDEX "oauth_client_origins_origin_index" ON "oauth_client_origins" USING btree ("origin");

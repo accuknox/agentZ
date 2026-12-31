@@ -11,8 +11,11 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -30,6 +33,7 @@ type skillUploadCase struct {
 	wantField  string
 }
 
+// TestReadSkillUploadDiagnostics maps each upload problem to its code and field.
 func TestReadSkillUploadDiagnostics(t *testing.T) {
 	t.Parallel()
 
@@ -112,7 +116,8 @@ func TestReadSkillUploadDiagnostics(t *testing.T) {
 // skillDeleteQueries records audit results while reusing scope fixtures.
 type skillDeleteQueries struct {
 	sandboxQueries
-	events []gatewaydb.GatewayCreateEventTrailEventParams
+	events  []gatewaydb.GatewayCreateEventTrailEventParams
+	changes map[uuid.UUID]gatewaydb.ConfigurationChange
 }
 
 // GatewayCreateEventTrailEvent captures the handler audit without a database.
@@ -121,12 +126,41 @@ func (q *skillDeleteQueries) GatewayCreateEventTrailEvent(_ context.Context, arg
 	return gatewaydb.EventTrailEvent{}, nil
 }
 
+// ConfigurationAttempt finds a change that the test reserved.
+func (q *skillDeleteQueries) ConfigurationAttempt(_ context.Context, id uuid.UUID) (gatewaydb.ConfigurationChange, error) {
+	change, ok := q.changes[id]
+	if !ok {
+		return change, pgx.ErrNoRows
+	}
+	return change, nil
+}
+
+// ReserveConfiguration accepts every change.
+func (q *skillDeleteQueries) ReserveConfiguration(_ context.Context, arg gatewaydb.ReserveConfigurationParams) (gatewaydb.ConfigurationChange, error) {
+	change := gatewaydb.ConfigurationChange{
+		OperationID: arg.OperationID,
+		Kind:        arg.Kind,
+		Name:        arg.Name,
+		ResourceID:  arg.ResourceID,
+		Action:      arg.Action,
+		Digest:      arg.Digest,
+		Uid:         arg.Uid,
+		Generation:  arg.Generation,
+		Predecessor: arg.Predecessor,
+		Outcome:     "pending",
+	}
+	q.changes[arg.OperationID] = change
+	return change, nil
+}
+
+// TestSkillDeleteRequiresDetachment refuses the whole delete while any skill is in use.
 func TestSkillDeleteRequiresDetachment(t *testing.T) {
 	paths := []string{"/api/skill/used", "/api/skill"}
 	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			queries := &skillDeleteQueries{
+				changes: map[uuid.UUID]gatewaydb.ConfigurationChange{},
 				sandboxQueries: sandboxQueries{
 					permissions: []gatewaydb.GatewayResolvePermissionsRow{{
 						Active:      true,
@@ -155,6 +189,8 @@ func TestSkillDeleteRequiresDetachment(t *testing.T) {
 					ObjectMeta: metav1.ObjectMeta{
 						Name:       name,
 						Namespace:  testWorkspaceNS,
+						UID:        types.UID("uid-" + name),
+						Generation: 1,
 						Finalizers: []string{"agentz.accuknox.com/immutable-skill"},
 					},
 				}
@@ -179,7 +215,7 @@ func TestSkillDeleteRequiresDetachment(t *testing.T) {
 				BaseRouter:  router,
 				Middlewares: []gatewayapi.MiddlewareFunc{sandboxTestAuth},
 			})
-			statuses := []int{http.StatusConflict, http.StatusNoContent}
+			statuses := []int{http.StatusConflict, http.StatusAccepted}
 			for _, status := range statuses {
 				req := httptest.NewRequest(http.MethodDelete, path, strings.NewReader(`{"skill_names":["free","used"]}`))
 				req.Header.Set("X-AgentZ-Workspace-ID", testWorkspaceID)
@@ -189,7 +225,7 @@ func TestSkillDeleteRequiresDetachment(t *testing.T) {
 				if res.Code != status {
 					t.Fatalf("status = %d, want %d: %s", res.Code, status, res.Body)
 				}
-				if status == http.StatusNoContent {
+				if status == http.StatusAccepted {
 					continue
 				}
 				var response gatewayapi.Error

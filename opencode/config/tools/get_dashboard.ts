@@ -7,7 +7,8 @@ const input = z.object({ dashboard_name: zDashboardName })
 
 export default {
   name: "get_dashboard",
-  description: "Read a dashboard definition and each widget's current data_revision.",
+  description:
+    "Read a dashboard definition and each widget's data_revision. Read it before editing, deleting or publishing data. Requires an AgentZ connection.",
   input,
   options: { codemode: false },
   async execute({ dashboard_name }, context) {

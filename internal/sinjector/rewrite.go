@@ -5,13 +5,11 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+
+	secretstore "github.com/accuknox/agentz/internal/secret"
 )
 
-const (
-	// PlaceholderPrefix marks an env secret reference in proxied requests.
-	PlaceholderPrefix = "agentz:resolve:env:"
-	maxSecretNameLen  = 128
-)
+const maxSecretNameLen = 128
 
 type secretResolver interface {
 	resolve(context.Context, string) (resolvedSecret, error)
@@ -45,25 +43,25 @@ func (r *requestSecrets) resolve(ctx context.Context, name string) (resolvedSecr
 // secret may be sent to target, leaving every other placeholder as written.
 // inPath also refuses values that would change a URL path's structure.
 func replaceSecretRefs(ctx context.Context, src string, res secretResolver, target string, inPath bool) (string, bool) {
-	if !strings.Contains(src, PlaceholderPrefix) {
+	if !strings.Contains(src, secretstore.PlaceholderPrefix) {
 		return src, false
 	}
 
 	var out strings.Builder
 	var changed bool
 	for len(src) > 0 {
-		idx := strings.Index(src, PlaceholderPrefix)
+		idx := strings.Index(src, secretstore.PlaceholderPrefix)
 		if idx < 0 {
 			out.WriteString(src)
 			break
 		}
 
 		out.WriteString(src[:idx])
-		nameStart := idx + len(PlaceholderPrefix)
+		nameStart := idx + len(secretstore.PlaceholderPrefix)
 		if nameStart >= len(src) || !isSecretNameFirstByte(src[nameStart]) {
 			slog.WarnContext(ctx, "invalid secret placeholder", slog.String("reason", "bad first byte"), slog.Bool("path", inPath))
-			out.WriteString(src[idx : idx+len(PlaceholderPrefix)])
-			src = src[idx+len(PlaceholderPrefix):]
+			out.WriteString(src[idx:nameStart])
+			src = src[nameStart:]
 			continue
 		}
 		nameEnd := nameStart
@@ -73,15 +71,15 @@ func replaceSecretRefs(ctx context.Context, src string, res secretResolver, targ
 		tooLong := nameEnd-nameStart == maxSecretNameLen && nameEnd < len(src) && isSecretNameByte(src[nameEnd])
 		if tooLong {
 			slog.WarnContext(ctx, "secret placeholder name is too long", slog.Bool("path", inPath))
-			out.WriteString(src[idx : idx+len(PlaceholderPrefix)])
-			src = src[idx+len(PlaceholderPrefix):]
+			out.WriteString(src[idx:nameStart])
+			src = src[nameStart:]
 			continue
 		}
 		name := src[nameStart:nameEnd]
 		if nameEnd < len(src) && !isPlaceholderDelimiter(src[nameEnd]) {
 			slog.WarnContext(ctx, "invalid secret placeholder delimiter", slog.String("name", name), slog.Bool("path", inPath))
-			out.WriteString(src[idx : idx+len(PlaceholderPrefix)])
-			src = src[idx+len(PlaceholderPrefix):]
+			out.WriteString(src[idx:nameStart])
+			src = src[nameStart:]
 			continue
 		}
 
@@ -98,7 +96,7 @@ func replaceSecretRefs(ctx context.Context, src string, res secretResolver, targ
 			src = src[nameEnd:]
 			continue
 		}
-		err = validateSecretValue(secret.value)
+		err = ValidateSecretValue(secret.value)
 		if err == nil && inPath {
 			err = validatePathSecret(secret.value)
 		}
@@ -124,7 +122,8 @@ func validatePathSecret(value string) error {
 	return nil
 }
 
-func validateSecretValue(value string) error {
+// ValidateSecretValue reports whether value can be sent in a request.
+func ValidateSecretValue(value string) error {
 	if strings.ContainsAny(value, "\r\n\x00") {
 		return errBadSecret
 	}

@@ -1,0 +1,137 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "internal/runtime/runtimepb/configuration.proto";
+import "internal/runtime/runtimepb/contract.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+// Authorizations signs people in to providers from this cluster. Tokens, PKCE
+// verifiers, device codes and client secrets never leave it. A call that fails
+// leaves the outcome unknown; Status resolves it. An AuthorizationFailure is
+// final, and the person has to start again.
+service Authorizations {
+  option (contract) = 1;
+
+  // Discover resolves the authorization server of an endpoint.
+  rpc Discover(DiscoverAuthorizationRequest) returns (DiscoveredAuthorization);
+  // Begin starts a sign-in. Repeating it returns the same challenge.
+  rpc Begin(BeginAuthorizationRequest) returns (AuthorizationChallenge);
+  // Complete spends the single-use code from the provider's callback.
+  rpc Complete(CompleteAuthorizationRequest) returns (AuthorizationResult);
+  // Poll finishes a device sign-in once the person approved it.
+  rpc Poll(AuthorizationRef) returns (AuthorizationResult);
+  rpc Status(AuthorizationRef) returns (AuthorizationResult);
+  rpc Cancel(AuthorizationRef) returns (AuthorizationResult);
+  // Models lists what a saved subscription can use, renewing it if needed.
+  rpc Models(SubscriptionModelsRequest) returns (SubscriptionModels);
+}
+
+enum AuthorizationFailure {
+  AUTHORIZATION_FAILURE_NONE = 0;
+  // The provider or the person refused, or the provider rejected the code.
+  AUTHORIZATION_FAILURE_DENIED = 1;
+  AUTHORIZATION_FAILURE_EXPIRED = 2;
+  AUTHORIZATION_FAILURE_USED = 3;
+  // The callback belongs to another person, resource, target or provider.
+  AUTHORIZATION_FAILURE_FOREIGN = 4;
+  // The code was sent, but the provider's answer was lost.
+  AUTHORIZATION_FAILURE_UNKNOWN = 5;
+  // The server does not register clients by itself.
+  AUTHORIZATION_FAILURE_CLIENT_REQUIRED = 6;
+  AUTHORIZATION_FAILURE_NOT_DISCOVERED = 7;
+  AUTHORIZATION_FAILURE_UNREACHABLE = 8;
+  // The resource was deleted, replaced or given another credential.
+  AUTHORIZATION_FAILURE_RESOURCE_CHANGED = 9;
+  // The encrypted client secret could not be read.
+  AUTHORIZATION_FAILURE_INVALID_CLIENT = 10;
+  AUTHORIZATION_FAILURE_SUBSCRIPTION_DISABLED = 11;
+  // The saved sign-in no longer works.
+  AUTHORIZATION_FAILURE_SIGN_IN_REQUIRED = 12;
+}
+
+message DiscoverAuthorizationRequest {
+  ConfigurationScope scope = 1;
+  string endpoint_url = 2;
+  // known_json holds the oauth.Settings a person entered, which take precedence.
+  bytes known_json = 3;
+}
+
+message DiscoveredAuthorization {
+  // settings_json is oauth.Settings.
+  bytes settings_json = 1;
+  repeated string supported_scopes = 2;
+  AuthorizationFailure failure = 3;
+}
+
+message AuthorizationRef {
+  ConfigurationScope scope = 1;
+  // intent is the exact custody.Descriptor encoding that was authorized. Its
+  // operation names the sign-in and the credential revision it creates.
+  bytes intent = 2;
+}
+
+message BeginAuthorizationRequest {
+  AuthorizationRef authorization = 1;
+  string redirect_url = 2;
+  // client is an encrypted oauth client. Hosted uses client_id and
+  // client_secret, which customer clusters refuse.
+  string client = 3;
+  string client_id = 4;
+  string client_secret = 5;
+}
+
+message AuthorizationChallenge {
+  string url = 1;
+  // user_code and interval_seconds are set for device sign-in.
+  string user_code = 2;
+  int32 interval_seconds = 3;
+  // state is what the provider returns in its callback.
+  string state = 4;
+  AuthorizationFailure failure = 5;
+}
+
+// CompleteAuthorizationRequest is only ever relayed to a connected cluster.
+// Never store or log it.
+message CompleteAuthorizationRequest {
+  AuthorizationRef authorization = 1;
+  string state = 2;
+  string code = 3;
+  string issuer = 4;
+  // denied means the provider answered with an error instead of a code.
+  bool denied = 5;
+}
+
+enum AuthorizationState {
+  AUTHORIZATION_STATE_WAITING = 0;
+  // An exchange is running.
+  AUTHORIZATION_STATE_EXCHANGING = 1;
+  // The credential is stored under the operation's revision.
+  AUTHORIZATION_STATE_STORED = 2;
+  // The sign-in succeeded and waits for its provider to be saved.
+  AUTHORIZATION_STATE_HELD = 3;
+  AUTHORIZATION_STATE_FAILED = 4;
+}
+
+message AuthorizationResult {
+  AuthorizationState state = 1;
+  AuthorizationFailure failure = 2;
+  // receipt is a JSON custody.Receipt for a stored credential on a customer
+  // cluster.
+  bytes receipt = 3;
+  SubscriptionModels models = 4;
+}
+
+message SubscriptionModelsRequest {
+  ConfigurationScope scope = 1;
+  string name = 2;
+  string revision = 3;
+}
+
+message SubscriptionModels {
+  // models_json is a list of agentz/v1alpha1.InferenceModel.
+  bytes models_json = 1;
+  string provenance = 2;
+  AuthorizationFailure failure = 3;
+}

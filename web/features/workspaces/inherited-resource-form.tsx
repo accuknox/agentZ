@@ -21,6 +21,9 @@ import {
 } from "@/components/admin-data-grid"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Status, statuses } from "@/components/status"
+import { useRefreshWhenSettled } from "@/hooks/use-refresh-when-settled"
+import { browserCall } from "@/lib/gateway/call"
+import { listWorkspaceInheritedResources } from "@/lib/gateway/client"
 import type {
   InheritedResourceType,
   InheritedResourceSortByQuery,
@@ -47,6 +50,10 @@ type InheritedResourceFormProps = {
   resources?: WorkspaceInheritedResource[]
   sortBy: InheritedResourceSortByQuery
   sortOrder: InheritedResourceSortOrderQuery
+  /** Lets the page follow a change its cluster has not confirmed. */
+  workspace?: { organizationId: string; id: string }
+  /** Why the workspace's cluster could not be read. The rows are then the last known selection. */
+  unavailable?: string
   workspaceSlug: string
 }
 
@@ -62,8 +69,26 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
     resources = [],
     sortBy,
     sortOrder,
+    unavailable,
+    workspace,
     workspaceSlug,
   } = props
+  const waiting = resources.some((resource) => resource.pending)
+  const readOnly = waiting || unavailable !== undefined
+  useRefreshWhenSettled({
+    interval: 5000,
+    pending: waiting && workspace !== undefined,
+    queryKey: ["workspace-inheritance", workspace?.id, resourceType],
+    settled: async (signal) => {
+      if (!workspace) return false
+      const result = await listWorkspaceInheritedResources({
+        ...browserCall({ organizationId: workspace.organizationId }, signal),
+        path: { workspaceId: workspace.id, resourceType },
+      })
+      if (result.error) throw new Error(result.error.message)
+      return !result.data.resources.some((resource) => resource.pending)
+    },
+  })
 
   const sorting: SortingState = [{ id: sortBy, desc: sortOrder === "desc" }]
   const { onSortingChange } = useServerSorting({
@@ -101,7 +126,7 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
   }, {})
   const columns = React.useMemo<ColumnDef<AdminTableFeatures, WorkspaceInheritedResource>[]>(() => {
     const displayName = (resource: WorkspaceInheritedResource) =>
-      displayNames ? displayNames[resource.name] : resource.name
+      resource.display_name ?? displayNames?.[resource.name] ?? resource.name
     const isLocked = (resource: WorkspaceInheritedResource) =>
       selected.includes(resource.name) &&
       (resource.consumers.length > 0 || Boolean(resource.disabled_reason))
@@ -118,7 +143,7 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
               aria-busy={pending}
               aria-label={`${checked ? "Unselect" : "Select"} ${displayName(resource)}`}
               checked={checked}
-              disabled={pending || locked}
+              disabled={pending || readOnly || locked}
               onCheckedChange={(next) =>
                 setSelected((current) =>
                   next
@@ -175,9 +200,12 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
         accessorKey: "status",
         enableSorting: true,
         header: "Readiness",
-        cell: ({ row }) => (
-          <Status {...statuses.resource[row.original.status]} message={row.original.message} />
-        ),
+        cell: ({ row }) =>
+          row.original.pending ? (
+            <Status status="running" label={row.original.selected ? "Adding" : "Removing"} />
+          ) : (
+            <Status {...statuses.resource[row.original.status]} message={row.original.message} />
+          ),
       },
       {
         id: "consumers",
@@ -221,7 +249,7 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
           ),
       },
     ]
-  }, [displayNames, icons, orgSlug, pending, selected, workspaceSlug])
+  }, [displayNames, icons, orgSlug, pending, readOnly, selected, workspaceSlug])
   const table = useTable({
     data: resources,
     columns,
@@ -243,6 +271,15 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
           <AlertDescription>{state.error}</AlertDescription>
         </Alert>
       ) : null}
+      {readOnly ? (
+        <Alert className="px-4 md:px-6">
+          <CircleAlert aria-hidden="true" />
+          <AlertTitle>
+            {unavailable ? "Showing the last known selection" : "Waiting for the cluster"}
+          </AlertTitle>
+          {unavailable && <AlertDescription>{unavailable}</AlertDescription>}
+        </Alert>
+      ) : null}
       <AdminDataGrid
         ariaLabel={`Inherited organization ${label}`}
         emptyState={
@@ -257,16 +294,21 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
         rows={resources}
         table={table}
       />
-      {!props.resources ? (
+      {!props.resources || resources.length ? (
         <div className="flex justify-end px-4 pb-6 md:px-6">
-          <Skeleton className="h-8 w-40" />
-        </div>
-      ) : resources.length ? (
-        <div className="flex justify-end px-4 pb-6 md:px-6">
-          <LoadingButton pending={pending} pendingLabel="Saving…" type="submit">
-            <ListTree data-icon="inline-start" />
-            Save inheritance
-          </LoadingButton>
+          {props.resources ? (
+            <LoadingButton
+              disabled={readOnly}
+              pending={pending}
+              pendingLabel="Saving..."
+              type="submit"
+            >
+              <ListTree data-icon="inline-start" />
+              Save inheritance
+            </LoadingButton>
+          ) : (
+            <Skeleton className="h-8 w-40" />
+          )}
         </div>
       ) : null}
     </form>

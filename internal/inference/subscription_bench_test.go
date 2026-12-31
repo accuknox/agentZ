@@ -44,35 +44,37 @@ func BenchmarkResolveSubscriptionContention(b *testing.B) {
 	var version int
 	var reads, exchanges atomic.Int64
 	var ready chan struct{}
-	client := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
-		var body string
-		switch {
-		case r.URL.String() == ClaudeTokenEndpoint:
-			exchanges.Add(1)
-			body = `{"access_token":"fresh","refresh_token":"rotated","expires_in":3600}`
-		case r.URL.Host == "bao.invalid" && r.Method == http.MethodGet:
-			mu.Lock()
-			body = fmt.Sprintf(`{"data":{"data":%s,"metadata":{"version":%d}}}`, stored, version)
-			mu.Unlock()
-			reads.Add(1)
-		case r.URL.Host == "bao.invalid" && r.Method == http.MethodPut:
-			var update baoWrite
-			if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
-				return nil, err
+	client := &http.Client{
+		Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+			var body string
+			switch {
+			case r.URL.String() == ClaudeTokenEndpoint:
+				exchanges.Add(1)
+				body = `{"access_token":"fresh","refresh_token":"rotated","expires_in":3600}`
+			case r.URL.Host == "bao.invalid" && r.Method == http.MethodGet:
+				mu.Lock()
+				body = fmt.Sprintf(`{"data":{"data":%s,"metadata":{"version":%d}}}`, stored, version)
+				mu.Unlock()
+				reads.Add(1)
+			case r.URL.Host == "bao.invalid" && r.Method == http.MethodPut:
+				var update baoWrite
+				if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+					return nil, err
+				}
+				mu.Lock()
+				stored = update.Data
+				version++
+				body = fmt.Sprintf(`{"data":{"version":%d}}`, version)
+				mu.Unlock()
+			default:
+				return nil, fmt.Errorf("unexpected request %s %s", r.Method, r.URL)
 			}
-			mu.Lock()
-			stored = update.Data
-			version++
-			body = fmt.Sprintf(`{"data":{"version":%d}}`, version)
-			mu.Unlock()
-		default:
-			return nil, fmt.Errorf("unexpected request %s %s", r.Method, r.URL)
-		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(body)),
-		}, nil
-	})}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		}),
+	}
 	bao, err := baoapi.NewClient(&baoapi.Config{Address: "http://bao.invalid", HttpClient: client})
 	if err != nil {
 		b.Fatal(err)
@@ -89,7 +91,7 @@ func BenchmarkResolveSubscriptionContention(b *testing.B) {
 		for range callers {
 			wg.Go(func() {
 				<-ready
-				record, _, err := ResolveSubscription(ctx, client, kv, provider)
+				record, _, err := resolveSubscription(ctx, client, kv, provider)
 				if err != nil || record.Token == nil || record.Token.AccessToken != "fresh" {
 					b.Errorf("expected a refreshed token, err = %v", err)
 				}

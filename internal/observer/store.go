@@ -12,13 +12,15 @@ import (
 
 	observerdb "github.com/accuknox/agentz/internal/observer/db"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/tidwall/gjson"
 	"k8s.io/apimachinery/pkg/types"
 )
 
 type dbStore struct {
-	pool *pgxpool.Pool
+	// db is a pool, or a transaction whose savepoints isolate each batch.
+	db interface {
+		Begin(context.Context) (pgx.Tx, error)
+	}
 }
 
 // recordError identifies a source event only when its statement is known.
@@ -37,7 +39,7 @@ func (s *dbStore) insertBatch(ctx context.Context, b *batch) error {
 		return nil
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
@@ -220,6 +222,7 @@ func insertTraceEventBatch(ctx context.Context, tx pgx.Tx, traces []traceSpanEve
 	q := observerdb.New(tx)
 	spans := make([]observerdb.InsertTraceSpanParams, 0, len(traces))
 	payloads := make([]observerdb.InsertTraceSpanPayloadParams, 0, len(traces))
+	payloadIndex := make([]int, 0, len(traces))
 	mcpInvocations := make([]observerdb.InsertMCPToolInvocationParams, 0, len(traces))
 	mcpTraceIndex := make([]int, 0, len(traces))
 	traceIDs := make([][]byte, 0, len(traces))
@@ -228,7 +231,11 @@ func insertTraceEventBatch(ctx context.Context, tx pgx.Tx, traces []traceSpanEve
 	seenTraceSessions := make(map[string]struct{}, len(traces))
 	for i, ev := range traces {
 		spans = append(spans, ev.span)
-		payloads = append(payloads, ev.payload)
+		// A cluster that holds the content sends none.
+		if !ev.span.InstallationID.Valid {
+			payloads = append(payloads, ev.payload)
+			payloadIndex = append(payloadIndex, i)
+		}
 		if ev.mcpToolCall != nil {
 			mcpInvocations = append(mcpInvocations, *ev.mcpToolCall)
 			mcpTraceIndex = append(mcpTraceIndex, i)
@@ -263,7 +270,7 @@ func insertTraceEventBatch(ctx context.Context, tx pgx.Tx, traces []traceSpanEve
 
 	q.InsertTraceSpanPayload(ctx, payloads).Exec(func(i int, err error) {
 		if err != nil && batchErr == nil {
-			batchErr = &recordError{error: err, index: i, stage: "trace payload"}
+			batchErr = &recordError{error: err, index: payloadIndex[i], stage: "trace payload"}
 		}
 	})
 	if batchErr != nil {

@@ -1,10 +1,14 @@
 "use client"
 
 import * as React from "react"
+import { useRouter } from "next/navigation"
+import { toast } from "sonner"
 import {
   oauthBroadcastChannelName,
+  oauthCancelResultSchema,
   oauthWindowMessageSource,
   parseOAuthPopupMessage,
+  type OAuthCancelResult,
   type OAuthPopupMessage,
 } from "@/lib/mcp-oauth-shared"
 
@@ -18,25 +22,54 @@ type OAuthPopupHandlers = {
   onSuccess: (warning?: string) => void
 }
 
-type OAuthPopupCleanup = {
-  cancelPending?: boolean
-  closePopup?: boolean
-  resetState?: boolean
+type Flow = {
+  id: string
+  canceled?: Promise<OAuthCancelResult | undefined>
 }
 
 const popupFeatures = "popup=yes,width=520,height=760,resizable=yes,scrollbars=yes"
 
+// Together these outlast the gateway's limit for one exchange with a provider.
+const cancelDelays = [1000, 2000, 4000, 8000, 15_000, 30_000]
+
+const unresolvedMessage =
+  "This sign-in may still finish. Refresh to check before you start it again."
+
+/** Asks until the sign-in has ended. Returns nothing when that stays unknown. */
+async function requestCancel(flowId: string) {
+  for (const delay of [0, ...cancelDelays]) {
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
+    try {
+      const response = await fetch(`/mcps/oauth/pending?flowId=${encodeURIComponent(flowId)}`, {
+        method: "POST",
+        keepalive: true,
+      })
+      if (response.ok) return oauthCancelResultSchema.parse(await response.json())
+    } catch {
+      // A lost answer is safe to ask for again.
+    }
+  }
+  return undefined
+}
+
+function cancelFlow(flow: Flow) {
+  flow.canceled ??= requestCancel(flow.id)
+  return flow.canceled
+}
+
+/** Opens a provider's sign-in. Leaving the page or form that opened it cancels it. */
 export function useOAuthPopup(windowNamePrefix: string) {
+  const router = useRouter()
   const [flowId, setFlowId] = React.useState<string>()
   const mounted = React.useRef(false)
-  const activeFlowIdRef = React.useRef<string | undefined>(undefined)
+  const activeFlowRef = React.useRef<Flow | undefined>(undefined)
   const handledFlowIdRef = React.useRef<string | undefined>(undefined)
   const popupRef = React.useRef<Window | null>(null)
   const popupPollRef = React.useRef<number | null>(null)
   const broadcastChannelRef = React.useRef<BroadcastChannel | null>(null)
   const messageHandlerRef = React.useRef<((event: MessageEvent<unknown>) => void) | null>(null)
 
-  const cleanup = React.useCallback((options: OAuthPopupCleanup = {}) => {
+  const cleanup = React.useCallback(() => {
     const handler = messageHandlerRef.current
     if (handler) {
       window.removeEventListener("message", handler)
@@ -51,31 +84,29 @@ export function useOAuthPopup(windowNamePrefix: string) {
       popupPollRef.current = null
     }
 
-    if (options.closePopup && popupRef.current && !popupRef.current.closed) {
-      popupRef.current.close()
-    }
+    popupRef.current?.close()
     popupRef.current = null
-    activeFlowIdRef.current = undefined
-
-    if (options.resetState !== false) {
-      setFlowId(undefined)
-    }
-
-    if (options.cancelPending) {
-      void fetch("/mcps/oauth/pending", {
-        method: "POST",
-        keepalive: true,
-      }).catch(() => {})
-    }
+    activeFlowRef.current = undefined
+    setFlowId(undefined)
   }, [])
+
+  const cancel = React.useCallback(async () => {
+    const flow = activeFlowRef.current
+    cleanup()
+    if (!flow) return
+    const result = await cancelFlow(flow)
+    if (result?.state === "failed") return
+    toast.warning(result?.message ?? unresolvedMessage, { description: result?.warning })
+    if (result) router.refresh()
+  }, [cleanup, router])
 
   React.useEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
-      cleanup({ closePopup: true, resetState: false })
+      void cancel()
     }
-  }, [cleanup])
+  }, [cancel])
 
   const open = React.useCallback(
     (oauth: OAuthPopup, handlers: OAuthPopupHandlers) => {
@@ -83,13 +114,10 @@ export function useOAuthPopup(windowNamePrefix: string) {
         return
       }
 
-      cleanup({
-        cancelPending: activeFlowIdRef.current !== undefined,
-        closePopup: true,
-      })
-      activeFlowIdRef.current = oauth.flowId
+      void cancel()
+      const flow: Flow = { id: oauth.flowId }
+      activeFlowRef.current = flow
       handledFlowIdRef.current = oauth.flowId
-      let completed = false
 
       function handlePopupMessage(data: unknown) {
         const message = parseOAuthPopupMessage(data)
@@ -97,14 +125,13 @@ export function useOAuthPopup(windowNamePrefix: string) {
           return
         }
 
-        completed = true
         const acknowledgement: OAuthPopupMessage = {
           source: oauthWindowMessageSource,
           kind: "ack",
           flowId: message.flowId,
         }
         broadcastChannelRef.current?.postMessage(acknowledgement)
-        cleanup({ closePopup: true })
+        cleanup()
 
         if (message.status === "success") {
           handlers.onSuccess(message.warning)
@@ -132,7 +159,7 @@ export function useOAuthPopup(windowNamePrefix: string) {
 
       const popup = window.open(oauth.url, `${windowNamePrefix}-${oauth.flowId}`, popupFeatures)
       if (!popup) {
-        cleanup({ cancelPending: true })
+        void cancel()
         handlers.onError("OAuth popup was blocked by the browser. Allow popups and try again.")
         return
       }
@@ -140,16 +167,21 @@ export function useOAuthPopup(windowNamePrefix: string) {
       popupRef.current = popup
       setFlowId(oauth.flowId)
       popupPollRef.current = window.setInterval(() => {
-        if (!popupRef.current?.closed || completed) {
-          return
-        }
-
-        cleanup({ cancelPending: true })
-        handlers.onError("OAuth popup was closed before authentication completed.")
+        if (!popup.closed) return
+        if (popupPollRef.current !== null) window.clearInterval(popupPollRef.current)
+        void cancelFlow(flow).then((result) => {
+          if (activeFlowRef.current !== flow) return
+          cleanup()
+          if (result?.state === "completed") {
+            handlers.onSuccess(result.warning)
+            return
+          }
+          handlers.onError(result?.message ?? unresolvedMessage)
+        })
       }, 400)
     },
-    [cleanup, windowNamePrefix]
+    [cancel, cleanup, windowNamePrefix]
   )
 
-  return { cleanup, flowId, open }
+  return { flowId, open }
 }

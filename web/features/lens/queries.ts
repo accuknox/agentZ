@@ -17,11 +17,13 @@ import {
   type AppPayload,
   type AppSpan,
   type AppTrace,
+  type CapturedContentGap,
   type FileObservabilityEventAggregated,
   type GetMcpGraphData,
   type ListSpansData,
   type ListTraceSessionsData,
   type NetworkObservabilityEventAggregated,
+  type ObservabilityGap,
   type ProcessObservabilityEventAggregated,
   type Span,
   type TraceSession,
@@ -192,6 +194,7 @@ export async function listTraceRecording(
   return {
     data: {
       steps: readTraceRecording(result.data.recording),
+      gaps: result.data.recording.flatMap(({ gap }) => gap ?? []),
       nextPageToken: result.data.next_page_token,
     },
     error: undefined,
@@ -212,6 +215,7 @@ export async function readSpanDetail(
   let span: Span | AppSpan
   let payload: AppPayload
   let toolError = "null"
+  let gap: CapturedContentGap | undefined
   if (subject.kind !== "agent") {
     const result = await getAppOperation({
       ...call,
@@ -221,6 +225,7 @@ export async function readSpanDetail(
     span = result.data.span
     payload = result.data.payload
     toolError = result.data.tool_error
+    gap = result.data.gap
   } else {
     const result = await getSpanDetail({
       ...call,
@@ -228,6 +233,7 @@ export async function readSpanDetail(
     })
     if (result.error) return { data: undefined, error: result.error }
     span = result.data.span
+    gap = result.data.gap
     const json = (value: unknown) => JSON.stringify(value, null, 2)
     payload = {
       input_messages: json(result.data.payload.input_messages),
@@ -252,6 +258,7 @@ export async function readSpanDetail(
         payloadSection("tool_result", "Tool result", payload.tool_result, "result"),
         payloadSection("tool_error", "Tool error", toolError, "error"),
       ],
+      gap,
     },
     error: undefined,
   }
@@ -321,8 +328,12 @@ export async function listTelemetryEvents(
   return { data: { tab, ...telemetryPage(result.data) }, error: undefined }
 }
 
-function telemetryPage<Event>(page: { events: Event[]; next_page_token: string }) {
-  return { events: page.events, nextPageToken: page.next_page_token }
+function telemetryPage<Event>(page: {
+  events: Event[]
+  next_page_token: string
+  gap?: ObservabilityGap
+}) {
+  return { events: page.events, nextPageToken: page.next_page_token, gap: page.gap }
 }
 
 /** listTelemetrySummary reads one page of aggregated runtime telemetry and its chart. */
@@ -353,8 +364,13 @@ export async function listTelemetrySummary(
 function summaryPage(page: {
   events: { last_seen: string; occurrences: number }[]
   next_page_token: string
+  gap?: ObservabilityGap
 }) {
-  return { chart: telemetryChart(page.events), nextPageToken: page.next_page_token }
+  return {
+    chart: telemetryChart(page.events),
+    nextPageToken: page.next_page_token,
+    gap: page.gap,
+  }
 }
 
 function processRow(event: ProcessObservabilityEventAggregated) {

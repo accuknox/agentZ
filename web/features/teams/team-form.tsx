@@ -145,7 +145,7 @@ export function TeamForm({
                   onValueChangeAction={field.onChange}
                   options={memberOptions}
                   placeholder="Select active members"
-                  searchPlaceholder="Search active members…"
+                  searchPlaceholder="Search active members..."
                   value={field.value}
                   disabled={pending}
                 />
@@ -168,7 +168,7 @@ export function TeamForm({
                   onValueChangeAction={field.onChange}
                   options={roleOptions}
                   placeholder="Select Roles"
-                  searchPlaceholder="Search roles…"
+                  searchPlaceholder="Search roles..."
                   value={field.value}
                   disabled={pending}
                 />
@@ -182,7 +182,7 @@ export function TeamForm({
           <Button asChild variant="outline">
             <Link href={root as Route}>Cancel</Link>
           </Button>
-          <LoadingButton pending={pending} pendingLabel="Saving…" type="submit">
+          <LoadingButton pending={pending} pendingLabel="Saving..." type="submit">
             <Save data-icon="inline-start" />
             {data.team ? "Update team" : "Create team"}
           </LoadingButton>

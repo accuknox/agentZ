@@ -10,7 +10,9 @@ import { deleteAgentFormAction, type AgentActionScope } from "@/features/agents/
 import { listSandboxesCachedQuery } from "@/data/sandbox.queries"
 import { listImmutableSkillsCachedQuery } from "@/data/skill.queries"
 import { resolveWorkspace } from "@/data/workspaces"
+import { WorkspaceLimits } from "@/features/workspaces/workspace-health"
 import type { Error as GatewayError } from "@/lib/gateway/client"
+import { isClusterFailure } from "@/lib/resource-target"
 import * as z from "zod"
 import { searchParamStringSchema } from "@/lib/search-params"
 
@@ -107,8 +109,13 @@ async function loadAgents({
       )
     )
   if (agents.error) return failed(agents.error)
-  const resourcesError = sandboxes?.error ?? skills?.error
+  // Agents still list when their cluster cannot. Creating one needs a sandbox, but not a skill.
+  const placed = Boolean(scope.workspace.installation_id)
+  const resourcesError = [sandboxes?.error, skills?.error].find(
+    (error) => error && !(placed && isClusterFailure(error))
+  )
   if (resourcesError) return failed(resourcesError)
+  const blocker = sandboxes?.error
   if (!author && agents.agents.length === 0) return page(<AdministrationState kind="forbidden" />)
 
   const workspacePath: AgentActionScope["workspacePath"] = `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`
@@ -118,21 +125,30 @@ async function loadAgents({
     workspaceType: scope.workspace.type,
   }
 
-  const createAction = author ? (
-    <AgentDialog
-      actionScope={actionScope}
-      immutableSkills={skills?.skills ?? []}
-      sandboxes={sandboxes?.sandboxes ?? []}
-      initialNextSandboxPageToken={sandboxes?.nextPageToken ?? ""}
-    />
-  ) : undefined
+  const createAction =
+    author && !blocker ? (
+      <AgentDialog
+        actionScope={actionScope}
+        immutableSkills={skills?.skills ?? []}
+        sandboxes={sandboxes?.sandboxes ?? []}
+        initialNextSandboxPageToken={sandboxes?.nextPageToken ?? ""}
+      />
+    ) : undefined
   return page(
     <>
       <RememberRoute />
+      {placed ? <WorkspaceLimits workspaceId={workspaceId} /> : null}
+      {blocker ? (
+        <p className="text-sm text-muted-foreground">
+          {blocker.code === "cluster_incompatible"
+            ? blocker.message
+            : "This cluster cannot be reached."}
+        </p>
+      ) : null}
       <AgentTable
         actionScope={actionScope}
         agents={agents.agents}
-        canCreate={author}
+        canCreate={author && !blocker}
         immutableSkills={skills?.skills ?? []}
         sandboxes={sandboxes?.sandboxes ?? []}
         initialNextSandboxPageToken={sandboxes?.nextPageToken ?? ""}

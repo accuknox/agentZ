@@ -14,6 +14,7 @@ import {
   timestamp,
   unique,
   uniqueIndex,
+  uuid,
 } from "drizzle-orm/pg-core"
 import type {
   ChatInputRequest,
@@ -186,6 +187,7 @@ export const eventTrailTarget = pgEnum("event_trail_target", [
   "guardrail_settings",
   "external_access_guardrails",
   "workflow",
+  "cluster",
 ])
 export const destructiveOperation = pgEnum("destructive_operation", [
   "membership_disable",
@@ -232,9 +234,14 @@ export const workspaces = pgTable(
     name: text("name").notNull(),
     slug: text("slug").notNull(),
     namespace: text("namespace").notNull().unique(),
+    installationId: uuid("installation_id"),
+    workerUid: text("worker_uid"),
+    creationDigest: text("creation_digest"),
     type: workspaceType("type").default("general").notNull(),
     state: workspaceState("state").default("provisioning").notNull(),
     provisioningAttempt: bigint("provisioning_attempt", { mode: "number" }).default(1).notNull(),
+    /** Orders selections sent to a customer cluster, so a delayed one cannot win. */
+    inheritanceRevision: bigint("inheritance_revision", { mode: "number" }).default(1).notNull(),
     failureReason: text("failure_reason"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -244,6 +251,15 @@ export const workspaces = pgTable(
       .notNull(),
   },
   (table) => [
+    foreignKey({
+      name: "workspaces_installation_organization_fk",
+      columns: [table.installationId, table.organizationId],
+      foreignColumns: [installations.id, installations.organizationId],
+    }).onDelete("restrict"),
+    check(
+      "workspaces_placement_ck",
+      sql`(${table.installationId} IS NULL AND ${table.workerUid} IS NULL) OR (${table.installationId} IS NOT NULL AND ${table.type} = 'general')`
+    ),
     uniqueIndex("workspaces_organization_slug_uidx").on(table.organizationId, table.slug),
     unique("workspaces_id_organization_uidx").on(table.id, table.organizationId),
     index("workspaces_organization_state_idx").on(table.organizationId, table.state),
@@ -252,6 +268,78 @@ export const workspaces = pgTable(
       "workspaces_state_failure_reason_ck",
       sql`(${table.state} = 'failed' AND NULLIF(BTRIM(${table.failureReason}), '') IS NOT NULL) OR
         (${table.state} <> 'failed' AND ${table.failureReason} IS NULL)`
+    ),
+  ]
+)
+
+/** The primary key gives an installation identity to one organization for its lifetime. */
+export const installations = pgTable(
+  "installations",
+  {
+    id: uuid("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "restrict" }),
+    name: text("name").notNull(),
+    /** The gateway records the physical cluster on first join. Rejoining must match it. */
+    clusterUid: uuid("cluster_uid").unique(),
+    placementEnabled: boolean("placement_enabled").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    /** Set when the cluster confirms removal. The row stays for history and frees its name. */
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+  },
+  (table) => [
+    unique("installations_id_organization_uidx").on(table.id, table.organizationId),
+    uniqueIndex("installations_organization_name_uidx")
+      .on(table.organizationId, sql`lower(${table.name})`)
+      .where(sql`${table.deletedAt} IS NULL`),
+  ]
+)
+
+export const organizationRemovals = pgTable("organization_removals", {
+  organizationId: text("organization_id")
+    .primaryKey()
+    .references(() => organizations.id),
+  requestedBy: text("requested_by").notNull(),
+  requestedAt: timestamp("requested_at", { withTimezone: true })
+    .default(sql`clock_timestamp()`)
+    .notNull(),
+  evidence: jsonb("evidence").notNull(),
+  problem: text("problem").default("").notNull(),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+})
+
+export const workspaceRemovals = pgTable("workspace_removals", {
+  workspaceId: text("workspace_id")
+    .primaryKey()
+    .references(() => workspaces.id),
+  installationId: uuid("installation_id"),
+  namespace: text("namespace").notNull(),
+  uid: text("uid").notNull(),
+  evidence: jsonb("evidence").notNull(),
+  phase: text("phase").default("requested").notNull(),
+  problem: text("problem").default("").notNull(),
+})
+
+export const installationRemovals = pgTable(
+  "installation_removals",
+  {
+    installationId: uuid("installation_id")
+      .primaryKey()
+      .references(() => installations.id),
+    requestedBy: text("requested_by").notNull(),
+    requestedAt: timestamp("requested_at", { withTimezone: true })
+      .default(sql`clock_timestamp()`)
+      .notNull(),
+    evidence: jsonb("evidence").notNull(),
+    problem: text("problem").default("").notNull(),
+    abandonedAt: timestamp("abandoned_at", { withTimezone: true }),
+    abandonedBy: text("abandoned_by"),
+  },
+  (table) => [
+    check(
+      "installation_removals_check",
+      sql`(${table.abandonedAt} IS NULL) = (${table.abandonedBy} IS NULL)`
     ),
   ]
 )
@@ -371,14 +459,24 @@ export const guardrailClientAccess = pgTable(
   ]
 )
 
-// Applications belong to one organization, so only its policies may apply in every Workspace.
-export const applicationGuardrails = pgTable("application_guardrails", {
-  clientId: text("client_id")
-    .primaryKey()
-    .references(() => oauthClients.clientId, { onDelete: "cascade" }),
-  policies: jsonb("policies").$type<ResourceReference[]>().default([]).notNull(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-})
+export const applicationGuardrails = pgTable(
+  "application_guardrails",
+  {
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oauthClients.clientId, { onDelete: "cascade" }),
+    installationId: uuid("installation_id").references(() => installations.id, {
+      onDelete: "restrict",
+    }),
+    policies: jsonb("policies").$type<ResourceReference[]>().default([]).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("application_guardrails_target")
+      .on(table.clientId, table.installationId)
+      .nullsNotDistinct(),
+  ]
+)
 
 // Projects are personal records. Agent authorization never grants project ownership.
 export const codingProjects = pgTable(
@@ -490,6 +588,10 @@ export const workspaceInheritedResources = pgTable(
     organizationId: text("organization_id").notNull(),
     resource: permissionResource("resource").notNull(),
     resourceName: text("resource_name").notNull(),
+    /** What the workspace asked for, and what its cluster last confirmed. They differ
+     * only while a customer cluster applies a change. Either one keeps the resource. */
+    selected: boolean("selected").notNull().default(true),
+    applied: boolean("applied").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -995,7 +1097,8 @@ export type CleanupRequestPayload = CleanupImpact &
       }
     | { operation: "team_delete"; team_id: string }
     | { operation: "role_reduce"; role_id: string }
-    | { operation: "access_revoke" | "workspace_delete"; workspace_id: string }
+    | { operation: "access_revoke"; workspace_id: string }
+    | { operation: "workspace_delete"; workspace_id: string; actor_id: string }
   )
 
 export const cleanupRequests = pgTable(
@@ -1093,6 +1196,10 @@ export const lastAccessibleContexts = pgTable(
       .references(() => organizations.id, { onDelete: "cascade" }),
     workspaceId: text("workspace_id"),
     route: text("route").notNull(),
+    /** The cluster last chosen in organization resource views. Null means Hosted. */
+    installationId: uuid("installation_id").references(() => installations.id, {
+      onDelete: "set null",
+    }),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .defaultNow()
       .$onUpdate(() => dayjs().toDate())

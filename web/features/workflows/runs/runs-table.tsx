@@ -40,6 +40,7 @@ import {
 } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { useTokenPagination } from "@/lib/use-token-pagination"
+import { active, deliveryLabels } from "@/features/workflows/run-view"
 import { runStatus, Status } from "@/components/status"
 import { AlertDescription, Alert } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -158,6 +159,22 @@ export function RunsTable({
         cell: ({ row: { original } }) => (
           <span className="flex min-w-0 flex-col">
             <span className="truncate font-medium">{original.name}</span>
+            {original.stop_requested ? (
+              <span className="truncate text-xs text-muted-foreground">
+                {original.stop_requested === "delete" ? "Deletion pending" : "Cancellation pending"}
+              </span>
+            ) : null}
+            {original.observed_at ? (
+              <span className="truncate text-xs text-muted-foreground">
+                Offline, last confirmed{" "}
+                <RelativeDateTime value={original.observed_at} className="inline" />
+              </span>
+            ) : null}
+            {!active(original) && original.delivery_status ? (
+              <span className="truncate text-xs text-muted-foreground">
+                {deliveryLabels[original.delivery_status]}
+              </span>
+            ) : null}
             <span
               className={cn(
                 "flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground",

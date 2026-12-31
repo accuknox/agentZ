@@ -15,12 +15,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	workflowdb "github.com/accuknox/agentz/internal/gateway/workflow/db"
+	"github.com/accuknox/agentz/internal/native"
 )
 
 const (
@@ -89,6 +91,8 @@ func (s *Service) openCodeKeyAuth(ctx context.Context, key gatewaydb.GatewayGetA
 	return requestAuth{
 		apiKeyID:        key.ID,
 		apiKeyAgent:     agentName,
+		installationID:  scope.installationID,
+		workspaceUID:    scope.workspaceUID,
 		apiKeyExpiry:    key.ExpiresAt.Time,
 		userID:          scope.CreatorUserID,
 		userName:        scope.CreatorUserName,
@@ -131,6 +135,8 @@ func (s *Service) resolveWebhookAPIKeyAuth(r *http.Request) (requestAuth, error)
 	}
 	return requestAuth{
 		apiKeyID:        key.ID,
+		installationID:  scope.installationID,
+		workspaceUID:    scope.workspaceUID,
 		apiKeyExpiry:    key.ExpiresAt.Time,
 		userID:          scope.CreatorUserID,
 		userName:        scope.CreatorUserName,
@@ -152,6 +158,8 @@ func (s *Service) getAPIKeyByHash(ctx context.Context, rawKey string, configID s
 type apiKeyScope struct {
 	gatewaydb.GatewayGetAPIKeyScopeByKeyRow
 	TenantNamespace string
+	installationID  string
+	workspaceUID    types.UID
 }
 
 func (s *Service) apiKeyScope(ctx context.Context, key gatewaydb.GatewayGetAPIKeyByHashRow) (apiKeyScope, error) {
@@ -162,12 +170,13 @@ func (s *Service) apiKeyScope(ctx context.Context, key gatewaydb.GatewayGetAPIKe
 	if err != nil {
 		return apiKeyScope{}, fmt.Errorf("resolve api key scope: %w", err)
 	}
-	workspace, err := s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
-		ID:             scope.WorkspaceID,
-		OrganizationID: scope.OrganizationID,
-	})
-	if err != nil {
-		return apiKeyScope{}, fmt.Errorf("resolve api key workspace: %w", err)
+	placement := resourceAccess{
+		organizationID: scope.OrganizationID,
+		workspaceID:    scope.WorkspaceID,
+	}
+	workspace, apiErr := s.configurationPlacement(ctx, &placement)
+	if apiErr != nil {
+		return apiKeyScope{}, fmt.Errorf("resolve api key workspace: %w", apiErr)
 	}
 	if scope.RevokedAt.Valid {
 		reason := strings.TrimSpace(scope.RevokedReason.String)
@@ -179,6 +188,8 @@ func (s *Service) apiKeyScope(ctx context.Context, key gatewaydb.GatewayGetAPIKe
 	return apiKeyScope{
 		GatewayGetAPIKeyScopeByKeyRow: scope,
 		TenantNamespace:               workspace.Namespace,
+		installationID:                placement.installationID,
+		workspaceUID:                  placement.owner.UID,
 	}, nil
 }
 
@@ -276,7 +287,7 @@ func (s *Service) validateAPIKeyTargets(ctx context.Context, scope apiKeyScope, 
 		if target.TargetType != gatewaydb.ApiKeyTargetTypeWorkflow {
 			continue
 		}
-		_, err := workflows.WorkflowGet(ctx, workflowdb.WorkflowGetParams{
+		_, err := workflows.WorkflowInputSchema(ctx, workflowdb.WorkflowInputSchemaParams{
 			TenantNamespace: scope.TenantNamespace,
 			AgentName:       target.AgentName,
 			WorkflowName:    target.WorkflowName,
@@ -329,7 +340,7 @@ type openCodeTicketResponse struct {
 
 // recordOpenCodeTicket remembers the key that requested a ticket. OpenCode clients open
 // terminals with single-use tickets, since browsers cannot set headers on WebSocket upgrades.
-func (s *Service) recordOpenCodeTicket(ctx context.Context, resp *http.Response, route *opencodeRouteMatch, auth requestAuth, agentName string) error {
+func (s *Service) recordOpenCodeTicket(ctx context.Context, resp *http.Response, route *native.Match, auth requestAuth, agentName string) error {
 	body, err := decodeOpenCodeResponse[openCodeTicketResponse](resp)
 	if err != nil {
 		return err
@@ -352,7 +363,7 @@ func (s *Service) recordOpenCodeTicket(ctx context.Context, resp *http.Response,
 // openCodeTicket returns the route and ticket of a terminal upgrade that
 // carries a ticket instead of a credential. Upgrades with a credential, like
 // the AgentZ web app's, authenticate with it as usual.
-func openCodeTicket(r *http.Request) (*opencodeRouteMatch, string, bool) {
+func openCodeTicket(r *http.Request) (*native.Match, string, bool) {
 	ticket := r.URL.Query().Get("ticket")
 	upgrade := r.Method == http.MethodGet && strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
 	credential := r.Header.Get("Authorization") != "" || strings.Contains(r.Header.Get("Sec-WebSocket-Protocol"), "agentz.bearer.")
@@ -363,7 +374,7 @@ func openCodeTicket(r *http.Request) (*opencodeRouteMatch, string, bool) {
 	if agentName := chi.URLParam(r, "agentName"); agentName != "" {
 		path = strings.TrimPrefix(path, opencodePrefix+"/"+agentName)
 	}
-	route, _ := matchOpenCodeRoute(r.Method, path)
+	route, _ := native.Resolve(r.Method, path)
 	if route == nil {
 		return nil, "", false
 	}

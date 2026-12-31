@@ -80,9 +80,13 @@ control-plane: controller-manager
 {{- end -}}
 
 {{- define "manager.gatewayServiceAccountName" -}}
+{{- if .Values.config.worker -}}
+{{- include "worker.runtimeName" . -}}
+{{- else -}}
 {{- $namespace := default .Release.Namespace .Values.config.gatewayServiceAccountNamespace -}}
 {{- $prefix := include "manager.namespacedPrefix" (dict "Name" .Release.Name "Namespace" $namespace) -}}
 {{- default (printf "%sgateway" $prefix | trunc 63 | trimSuffix "-") .Values.config.gatewayServiceAccountName -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "manager.webhookSecretName" -}}

@@ -60,6 +60,7 @@ type HitlStore = {
   sessions: Pick<SessionInfo, "id" | "parentID">[]
 }
 
+const emptyChatStore: ChatStore = { inbox: [], messages: [] }
 const emptyHitlStore: HitlStore = { forms: [], permissions: [], sessions: [] }
 
 function deriveSessionIsBusy(messages: SessionMessageInfo[], active: boolean | undefined) {
@@ -94,25 +95,42 @@ function editAssistant(
   return { ...store, messages: store.messages.with(index, edit(message)) }
 }
 
-// Streaming events target the latest content item of a kind.
+// Text and reasoning events carry their ordinal among the message's items of that kind.
+type ContentRef = { assistantMessageID: string; ordinal?: number }
+
 function editContent<T extends Content>(
   store: ChatStore,
-  messageID: string,
+  { assistantMessageID, ordinal = -1 }: ContentRef,
   match: (item: Content) => item is T,
   edit: (item: T) => T
 ): ChatStore {
-  return editAssistant(store, messageID, (assistant) => {
-    const item = assistant.content.findLast(match)
+  return editAssistant(store, assistantMessageID, (assistant) => {
+    const items = assistant.content.filter(match)
+    const item = items.at(ordinal) ?? items.at(-1)
     if (!item) return assistant
     const index = assistant.content.lastIndexOf(item)
     return { ...assistant, content: assistant.content.with(index, edit(item)) }
   })
 }
 
+// History read after a reconnect can already hold an item that a queued event starts.
+function startContent(
+  store: ChatStore,
+  { assistantMessageID, ordinal = 0 }: ContentRef,
+  match: (item: Content) => boolean,
+  item: Content
+): ChatStore {
+  return editAssistant(store, assistantMessageID, (assistant) =>
+    assistant.content.filter(match).length > ordinal
+      ? assistant
+      : { ...assistant, content: [...assistant.content, item] }
+  )
+}
+
 type Content = SessionMessageAssistant["content"][number]
 const textItem = (item: Content): item is SessionMessageAssistantText => item.type === "text"
 const reasoningItem = (item: Content): item is SessionMessageAssistantReasoning =>
-  item.type === "reasoning" && !item.time?.completed
+  item.type === "reasoning"
 const toolItem =
   (id: string) =>
   (item: Content): item is SessionMessageAssistantTool =>
@@ -133,6 +151,9 @@ function appendMessage(store: ChatStore, message: SessionMessageInfo): ChatStore
   return { ...store, messages: [...store.messages, message] }
 }
 
+const runningCompaction = (message: SessionMessageInfo) =>
+  message.type === "compaction" && message.status === "running"
+
 const idleOutcomes = {
   "session.execution.succeeded": "succeeded",
   "session.execution.failed": "failed",
@@ -141,7 +162,7 @@ const idleOutcomes = {
 
 // applyEvent mirrors OpenCode's message projector for one session, so live
 // events and history reads converge on the same transcript.
-function applyEvent(store: ChatStore, event: OpenCodeEvent): ChatStore {
+export function applyEvent(store: ChatStore, event: OpenCodeEvent): ChatStore {
   switch (event.type) {
     case "session.inbox.enqueued": {
       const item = {
@@ -219,67 +240,56 @@ function applyEvent(store: ChatStore, event: OpenCodeEvent): ChatStore {
         retry: { attempt: event.data.attempt, at: event.data.at, error: event.data.error },
       }))
     case "session.text.started":
-      return editAssistant(store, event.data.assistantMessageID, (assistant) => ({
-        ...assistant,
-        content: [...assistant.content, { type: "text", text: "" }],
-      }))
+      return startContent(store, event.data, textItem, { type: "text", text: "" })
     case "session.text.delta":
-      return editContent(store, event.data.assistantMessageID, textItem, (text) => ({
+      return editContent(store, event.data, textItem, (text) => ({
         ...text,
         text: text.text + event.data.delta,
       }))
     case "session.text.ended":
-      return editContent(store, event.data.assistantMessageID, textItem, (text) => ({
+      return editContent(store, event.data, textItem, (text) => ({
         ...text,
         text: event.data.text,
       }))
     case "session.reasoning.started":
-      return editAssistant(store, event.data.assistantMessageID, (assistant) => ({
-        ...assistant,
-        content: [
-          ...assistant.content,
-          { type: "reasoning", text: "", time: { created: event.created } },
-        ],
-      }))
+      return startContent(store, event.data, reasoningItem, {
+        type: "reasoning",
+        text: "",
+        time: { created: event.created },
+      })
     case "session.reasoning.delta":
-      return editContent(store, event.data.assistantMessageID, reasoningItem, (reasoning) => ({
+      return editContent(store, event.data, reasoningItem, (reasoning) => ({
         ...reasoning,
         text: reasoning.text + event.data.delta,
       }))
     case "session.reasoning.ended":
-      return editContent(store, event.data.assistantMessageID, reasoningItem, (reasoning) => ({
+      return editContent(store, event.data, reasoningItem, (reasoning) => ({
         ...reasoning,
         text: event.data.text,
         time: { created: reasoning.time?.created ?? event.created, completed: event.created },
       }))
     case "session.tool.input.started":
-      return editAssistant(store, event.data.assistantMessageID, (assistant) => ({
-        ...assistant,
-        content: [
-          ...assistant.content,
-          {
-            type: "tool",
-            id: event.data.id,
-            name: event.data.name,
-            state: { status: "streaming", input: "" },
-            time: { created: event.created },
-          },
-        ],
-      }))
+      return startContent(store, event.data, toolItem(event.data.id), {
+        type: "tool",
+        id: event.data.id,
+        name: event.data.name,
+        state: { status: "streaming", input: "" },
+        time: { created: event.created },
+      })
     case "session.tool.called":
-      return editContent(store, event.data.assistantMessageID, toolItem(event.data.id), (tool) => ({
+      return editContent(store, event.data, toolItem(event.data.id), (tool) => ({
         ...tool,
         state: { status: "running", input: event.data.input, metadata: {} },
         time: { ...tool.time, ran: event.created },
       }))
     case "session.tool.progress":
-      return editContent(store, event.data.assistantMessageID, toolItem(event.data.id), (tool) =>
+      return editContent(store, event.data, toolItem(event.data.id), (tool) =>
         tool.state.status === "running"
           ? { ...tool, state: { ...tool.state, metadata: event.data.metadata } }
           : tool
       )
     case "session.tool.success":
-      return editContent(store, event.data.assistantMessageID, toolItem(event.data.id), (tool) =>
+      return editContent(store, event.data, toolItem(event.data.id), (tool) =>
         tool.state.status === "running"
           ? {
               ...tool,
@@ -294,7 +304,7 @@ function applyEvent(store: ChatStore, event: OpenCodeEvent): ChatStore {
           : tool
       )
     case "session.tool.failed":
-      return editContent(store, event.data.assistantMessageID, toolItem(event.data.id), (tool) =>
+      return editContent(store, event.data, toolItem(event.data.id), (tool) =>
         tool.state.status === "streaming" || tool.state.status === "running"
           ? {
               ...tool,
@@ -338,12 +348,10 @@ function applyEvent(store: ChatStore, event: OpenCodeEvent): ChatStore {
       )
     case "session.compaction.ended":
     case "session.compaction.failed": {
-      const index = store.messages.findLastIndex(
-        (message) => message.type === "compaction" && message.status === "running"
-      )
+      const index = store.messages.findLastIndex(runningCompaction)
       const current = store.messages[index]
-      const id = current?.id ?? eventMessageID(event.id)
-      const time = current?.time ?? { created: event.created }
+      if (!current) return store
+      const { id, time } = current
       const message: SessionMessageInfo =
         event.type === "session.compaction.ended"
           ? {
@@ -362,9 +370,7 @@ function applyEvent(store: ChatStore, event: OpenCodeEvent): ChatStore {
               error: event.data.error,
               time,
             }
-      return current
-        ? { ...store, messages: store.messages.with(index, message) }
-        : appendMessage(store, message)
+      return { ...store, messages: store.messages.with(index, message) }
     }
     case "session.revert.committed": {
       const { to } = event.data
@@ -548,6 +554,11 @@ const historyStore = (pages: SessionMessagePage[]): ChatStore => ({
   messages: pages.toReversed().flatMap((page) => page.messages),
 })
 
+// Only server reads replace the live baseline. Publishing settled events
+// into the cache must not discard events arriving during that publication.
+const storeVersion = (sessionID?: string, history?: InfiniteData<SessionMessagePage>) =>
+  `${sessionID}:${history?.pages[0]?.revision}`
+
 // Creation, stream events and revert responses all publish the same metadata.
 export async function updateSessionInfo(
   queryClient: QueryClient,
@@ -725,7 +736,7 @@ export function useOpencodeChat(
   const deletion = useSessionDeletion(workspaceId, agentName, sessionID)
   const live = agentLive && !deletion
   const queryClient = useQueryClient()
-  const [liveStore, setLiveStore] = useState<{ store: ChatStore; version: object }>()
+  const [liveStore, setLiveStore] = useState<{ store: ChatStore; version: string }>()
   // Several event batches can arrive before React renders. Each builds on the last.
   const latestLive = useRef(liveStore)
   const [streamError, setStreamError] = useState<string>()
@@ -769,27 +780,24 @@ export function useOpencodeChat(
   const historyReady =
     !openingHistory?.isInvalidated || history.dataUpdatedAt !== openingHistory.dataUpdatedAt
   // The preview bridges until the Agent confirms the conversation itself.
-  const previewing = accessConfirmed && session.data === undefined && !session.error
+  const previewing =
+    accessConfirmed &&
+    !sessionUnavailable &&
+    (!live || (session.data === undefined && !session.error))
   const previewMessages =
     !history.data && ((authorized && !openingSession?.isInvalidated) || previewing)
       ? preview.data
       : undefined
+  const readable =
+    Boolean(sessionID) && (previewing || (authorized && sessionReady && historyReady))
   const baseStore = useMemo((): ChatStore => {
-    if (!sessionID || !(previewing || (authorized && sessionReady && historyReady)))
-      return { inbox: [], messages: [] }
+    if (!readable) return emptyChatStore
     if (history.data) return historyStore(history.data.pages)
     return { inbox: [], messages: previewMessages ?? [] }
-  }, [authorized, history.data, historyReady, previewing, sessionID, sessionReady, previewMessages])
-  // Only server reads replace the live baseline. Publishing settled events
-  // into the cache must not discard events arriving during that publication.
+  }, [history.data, previewMessages, readable])
   const firstHistoryPage = history.data?.pages[0]
-  const historyVersion = firstHistoryPage?.revision
-  const baseStoreVersion = useMemo(
-    () => ({ historyVersion, sessionID }),
-    [historyVersion, sessionID]
-  )
-  const store =
-    !sessionUnavailable && liveStore?.version === baseStoreVersion ? liveStore.store : baseStore
+  const baseStoreVersion = storeVersion(sessionID, history.data)
+  const store = readable && liveStore?.version === baseStoreVersion ? liveStore.store : baseStore
 
   const hitlStore = hitl.data ?? emptyHitlStore
 
@@ -808,7 +816,7 @@ export function useOpencodeChat(
   }, [agentName, hitlStore, liveSession, queryClient, sessionID, workspaceId])
 
   const flushEvents = useEffectEvent((events: OpenCodeEvent[]) => {
-    if (!sessionID || sessionDeletion(queryClient, workspaceId, agentName, sessionID)) return
+    if (!sessionID || sessionDeletion(queryClient, workspaceId, agentName, sessionID)) return false
 
     const storeEvents: OpenCodeEvent[] = []
     let refreshSession = false
@@ -890,8 +898,12 @@ export function useOpencodeChat(
     }
 
     if (storeEvents.length > 0) {
-      let next =
-        latestLive.current?.version === baseStoreVersion ? latestLive.current.store : baseStore
+      // React renders a finished read later. Events added to the older version would be lost.
+      const read = queryClient.getQueryData(historyOptions.queryKey)
+      const version = storeVersion(sessionID, read)
+      let next = baseStore
+      if (latestLive.current?.version === version) next = latestLive.current.store
+      else if (read) next = historyStore(read.pages)
       for (const event of storeEvents) {
         // Admitted before this view loaded its inbox, so only history has the prompt.
         if (
@@ -900,9 +912,16 @@ export function useOpencodeChat(
           !next.messages.some((message) => message.id === event.data.inboxID)
         )
           refreshHistory = true
+        // Without its start here, only history knows which compaction this settles.
+        if (
+          (event.type === "session.compaction.ended" ||
+            event.type === "session.compaction.failed") &&
+          !next.messages.some(runningCompaction)
+        )
+          refreshHistory = true
         next = applyEvent(next, event)
       }
-      latestLive.current = { store: next, version: baseStoreVersion }
+      latestLive.current = { store: next, version }
       setLiveStore(latestLive.current)
       // Tools still running when execution ends were settled by a projection
       // this view did not observe.
@@ -934,7 +953,7 @@ export function useOpencodeChat(
     // Events supply final content and removals. Refetching a moving history
     // page on completion replaces mounted turns and their geometry.
     if (refreshSession) void refetchSession()
-    if (refreshHistory) void refetchHistory()
+    return refreshHistory
   })
 
   useEffect(() => {
@@ -945,17 +964,28 @@ export function useOpencodeChat(
       0,
       -1
     )
+    const historyKey = sessionMessagesQueryOptions(agentName, workspaceId, sessionID).queryKey
     const diffKey = sessionDiffQueryOptions(agentName, workspaceId, sessionID).queryKey
     const abortController = new AbortController()
     const queue: OpenCodeEvent[] = []
     let flushTimer: ReturnType<typeof setTimeout> | undefined
     let textLength = 0
+    let reading: Promise<unknown> | undefined
 
     function flushQueue() {
       clearTimeout(flushTimer)
       flushTimer = undefined
-      if (queue.length === 0) return
-      flushEvents(queue.splice(0))
+      if (!reading && queue.length > 0 && flushEvents(queue.splice(0))) void readHistory()
+    }
+
+    // This chat's later events stay queued, because the read replaces what they would edit.
+    async function readHistory() {
+      const read = refetchHistory()
+      reading = read
+      await read
+      if (reading !== read) return
+      reading = undefined
+      flushQueue()
     }
 
     function lost(down: boolean) {
@@ -963,7 +993,7 @@ export function useOpencodeChat(
       flushQueue()
       void queryClient.invalidateQueries({ queryKey: sessionKey, refetchType: "none" })
       void refetchSession()
-      setStreamError("Connection lost. Reconnecting…")
+      setStreamError("Connection lost. Reconnecting...")
     }
 
     async function consume() {
@@ -980,10 +1010,24 @@ export function useOpencodeChat(
         if (signal.aborted) return
         if (event.type === "server.connected") {
           if (deleting()) continue
+          reading = undefined
           flushQueue()
           void queryClient.invalidateQueries({ queryKey: diffKey })
+          const opening = !queryClient.getQueryData(historyKey)
           await Promise.all([refetchSession(), refetchHistory(), refetchHitl(), refetchStatus()])
+          // That joined a first read from before this stream, which can miss events.
+          if (opening) void readHistory()
           setStreamError(undefined)
+          continue
+        }
+
+        // Approvals and other chats do not wait for this chat's history.
+        const transcript =
+          "sessionID" in event.data &&
+          event.data.sessionID === sessionID &&
+          !hitlEvents.has(event.type)
+        if (reading && !transcript) {
+          flushEvents([event])
           continue
         }
 
@@ -1021,6 +1065,7 @@ export function useOpencodeChat(
     return () => {
       abortController.abort()
       clearTimeout(flushTimer)
+      reading = undefined
     }
   }, [
     agentName,
@@ -1036,7 +1081,7 @@ export function useOpencodeChat(
     workspaceId,
   ])
 
-  const messages = store.messages
+  const { messages, inbox } = live || accessConfirmed ? store : emptyChatStore
   const permissionRequest = firstVisibleRequest(
     hitlStore.permissions,
     hitlStore.sessions,
@@ -1107,13 +1152,10 @@ export function useOpencodeChat(
   ])
   // Undelivered prompts render after the transcript until OpenCode admits them.
   const timelineMessages = useMemo(
-    () => [
-      ...messages,
-      ...store.inbox.flatMap((item) => inboxMessage(item, item.time.created) ?? []),
-    ],
-    [messages, store.inbox]
+    () => [...messages, ...inbox.flatMap((item) => inboxMessage(item, item.time.created) ?? [])],
+    [messages, inbox]
   )
-  const pending = useMemo(() => store.inbox.map((item) => item.id), [store.inbox])
+  const pending = useMemo(() => inbox.map((item) => item.id), [inbox])
 
   const reload = useCallback(() => {
     if (!sessionID) return
@@ -1122,6 +1164,8 @@ export function useOpencodeChat(
     void refetchHistory()
     void refetchHitl()
     void refetchStatus()
+    // Only the stream's own read is ordered with its events.
+    setStreamEpoch((current) => current + 1)
   }, [authorized, refetchHistory, refetchHitl, refetchSession, refetchStatus, sessionID])
 
   const reconnectStream = useCallback(() => {
@@ -1135,18 +1179,18 @@ export function useOpencodeChat(
     const page = result.data?.pages.at(-1)
     if (!page) return
 
+    // Without live events the timeline renders the cached pages, including this one.
     const current = latestLive.current
-    const base = current?.version === baseStoreVersion ? current.store : baseStore
-    const known = new Set(base.messages.map((message) => message.id))
+    if (current?.version !== storeVersion(sessionID, result.data)) return
+    const { messages } = current.store
+    const known = new Set(messages.map((message) => message.id))
+    const earlier = page.messages.filter((message) => !known.has(message.id))
     latestLive.current = {
-      store: {
-        ...base,
-        messages: [...page.messages.filter((message) => !known.has(message.id)), ...base.messages],
-      },
-      version: baseStoreVersion,
+      ...current,
+      store: { ...current.store, messages: [...earlier, ...messages] },
     }
     setLiveStore(latestLive.current)
-  }, [baseStore, baseStoreVersion, fetchNextHistoryPage, sessionID])
+  }, [fetchNextHistoryPage, sessionID])
 
   return {
     blocked: permissionRequest !== undefined || formRequest !== undefined,

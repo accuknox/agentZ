@@ -20,10 +20,11 @@ export function GuardrailsSkeleton() {
   if (view?.[0] === "events")
     return <GuardrailEventsSkeleton basePath={basePath} workspace={!!workspaceSlug} />
   if (view?.[0] === "settings") return <GuardrailSettingsSkeleton />
-  if (view?.[0] === "providers") return <GuardrailConnectionList canCreate scope={{}} />
+  if (view?.[0] === "providers")
+    return <GuardrailConnectionList canCreate scope={{ organizationId: "" }} />
   return (
     <>
-      <GuardrailPolicyList canCreate canCreateConnection={false} scope={{}} />
+      <GuardrailPolicyList canCreate canCreateConnection={false} scope={{ organizationId: "" }} />
       {view?.[0] === "policies" && view[1] ? (
         <GuardrailSheetSkeleton policy editing={view[1] !== "new"} basePath={basePath} />
       ) : null}

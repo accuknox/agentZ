@@ -19,13 +19,14 @@ package secret
 import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 // RegisterWithManager registers the webhook for Secret in the manager.
-func RegisterWithManager(mgr ctrl.Manager) error {
+func RegisterWithManager(mgr ctrl.Manager, allowed networkpolicy.Destinations) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.Secret{}).
-		WithValidator(&Validator{}).
-		WithDefaulter(&Defaulter{}).
+		WithValidator(&Validator{allowed: allowed}).
+		WithDefaulter(&Defaulter{allowed: allowed}).
 		Complete()
 }

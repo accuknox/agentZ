@@ -15,15 +15,43 @@ FOR UPDATE;
 
 -- name: DashboardCreate :one
 INSERT INTO dashboards (
-  tenant_namespace, organization_id, workspace_id, agent_name, name, title
+  tenant_namespace, organization_id, workspace_id, agent_name, name, title, created_at
 )
-SELECT sqlc.arg(tenant_namespace), o.organization_id, o.workspace_id, o.agent_name, sqlc.arg(name), sqlc.arg(title)
+SELECT sqlc.arg(tenant_namespace), o.organization_id, o.workspace_id, o.agent_name, sqlc.arg(name), sqlc.arg(title), coalesce(sqlc.narg(original_created_at)::timestamptz, now())
 FROM agent_owners o
 WHERE o.organization_id = sqlc.arg(organization_id)
   AND o.workspace_id = sqlc.arg(workspace_id)
   AND o.agent_name = sqlc.arg(agent_name)
 FOR KEY SHARE
 RETURNING *;
+
+-- name: DashboardBeginEdit :one
+-- Vacate the name inside this transaction. The retiring row's delete trigger
+-- accounts for just the widgets that do not move to the new definition.
+UPDATE dashboards SET name = gen_random_uuid()::text
+WHERE tenant_namespace = @tenant_namespace AND workspace_id = @workspace_id
+  AND agent_name = @agent_name AND name = @name AND id = @revision
+RETURNING *;
+
+-- name: DashboardRetainWidgets :exec
+UPDATE dashboard_widgets w
+SET dashboard_id = @dashboard_id, position = input.position, title = input.title,
+    width = input.width, definition = input.definition
+FROM jsonb_to_recordset(@widgets::jsonb) AS input(
+  position integer, name text, title text, width text, definition jsonb
+)
+WHERE w.tenant_namespace = @tenant_namespace AND w.dashboard_id = @previous_id
+  AND w.name = input.name
+  AND (w.definition - 'title' - 'width') = (input.definition - 'title' - 'width');
+
+-- name: DashboardDefinitionReceipt :one
+SELECT request_hash, revision FROM dashboard_definition_receipts
+WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name
+  AND idempotency_key = @idempotency_key;
+
+-- name: DashboardSaveDefinitionReceipt :exec
+INSERT INTO dashboard_definition_receipts(tenant_namespace, agent_name, idempotency_key, request_hash, revision)
+VALUES (@tenant_namespace, @agent_name, @idempotency_key, @request_hash, @revision);
 
 -- name: DashboardCreateWidgets :exec
 INSERT INTO dashboard_widgets (
@@ -40,7 +68,8 @@ FROM jsonb_to_recordset(sqlc.arg(widgets)::jsonb) AS input(
   mode text,
   width text,
   definition jsonb
-);
+)
+ON CONFLICT (dashboard_id, name) DO NOTHING;
 
 -- name: DashboardGet :one
 SELECT d.*
@@ -141,7 +170,8 @@ FOR UPDATE OF d, w;
 -- name: DashboardDelete :one
 DELETE FROM dashboards d
 USING agent_owners o, agents a
-WHERE d.tenant_namespace = sqlc.arg(tenant_namespace)
+WHERE d.id = @revision
+  AND d.tenant_namespace = sqlc.arg(tenant_namespace)
   AND d.workspace_id = sqlc.arg(workspace_id)
   AND d.agent_name = sqlc.arg(agent_name)
   AND d.name = sqlc.arg(name)

@@ -25,7 +25,7 @@ import (
 // MigrateCmd applies Go-owned migrations after the web schema is ready.
 var MigrateCmd = &cli.Command{
 	Name:  "migrate",
-	Usage: "Apply pending gateway, observer, workflow, dashboard, and River migrations",
+	Usage: "Apply pending PostgreSQL migrations for AgentZ and River",
 	Flags: []cli.Flag{
 		&cli.StringFlag{
 			Name:     "postgres-dsn",
@@ -88,7 +88,8 @@ var MigrateCmd = &cli.Command{
 			return err
 		}
 
-		owners := []string{"gateway", "observer", "gateway/workflow", "gateway/dashboard"}
+		// Shared changes run after the component schemas they build on.
+		owners := []string{"gateway", "observer", "gateway/workflow", "gateway/dashboard", "platform"}
 		for _, owner := range owners {
 			// give each stream its own lock retry budget.
 			name := filepath.Base(owner)

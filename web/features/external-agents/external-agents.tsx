@@ -521,7 +521,7 @@ export function ExternalAgents({
       />
       {editor ? (
         <ExternalAgentEditor
-          workspaceId={workspace.id}
+          workspace={workspace}
           editor={editor}
           canManageCopilotStudio={organization.superadmin || workspace.capabilities.administer}
           orgSlug={orgSlug}

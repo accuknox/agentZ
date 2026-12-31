@@ -13,7 +13,13 @@ import {
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
-import { active, projectRun, type RunView, type StageView } from "@/features/workflows/run-view"
+import {
+  active,
+  deliveryLabels,
+  projectRun,
+  type RunView,
+  type StageView,
+} from "@/features/workflows/run-view"
 import { RunElapsed } from "@/features/workflows/run-elapsed"
 import { useLiveRun } from "@/features/workflows/use-live-run"
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
@@ -39,6 +45,7 @@ import { cn } from "@/lib/utils"
 import { triggerIcons } from "./runs-table"
 import { GraphSkeleton } from "../graph-skeleton"
 import { RunFiles, type StepSource } from "./run-files"
+import { shortRevision } from "../publication"
 import { KindIcon, StageSpine, stageStatus, stepStatus, useSettled } from "./run-steps"
 import { definitions, panel, RunTime, StepPanels, stepTabLabels, stepTabs } from "./step-inspector"
 
@@ -61,11 +68,17 @@ type RunDetailProps = {
   workflow: Workflow
   initialRun: WorkflowRunDetail
   initialSteps: GetStepsResponse
+  stepsUnavailable: boolean
   trigger?: string
   cancelRunAction: () => Promise<Error | undefined>
 }
 
 const stageTabs = ["overview", "instructions"] as const
+
+const stopNotices = {
+  cancel: "Cancellation requested. The run may continue until its cluster confirms it.",
+  delete: "Deletion requested. The run may continue until its cluster confirms it.",
+} satisfies Record<NonNullable<WorkflowRunDetail["stop_requested"]>, string>
 
 /** RunDetail shows a run live: a header over its stages, batches and steps, with the selection in an inspector. */
 export function RunDetail({
@@ -74,6 +87,7 @@ export function RunDetail({
   workflow,
   initialRun,
   initialSteps,
+  stepsUnavailable,
   trigger,
   cancelRunAction,
 }: RunDetailProps) {
@@ -133,6 +147,7 @@ export function RunDetail({
       <RunHeader
         view={view}
         reconnecting={reconnecting}
+        stepsUnavailable={stepsUnavailable && state.steps.size === 0}
         trigger={trigger}
         sessionHref={
           run.session_id
@@ -214,6 +229,7 @@ export function RunDetail({
 function RunHeader({
   view: { run, stages, counts, redone, tokens, activity, detail },
   reconnecting,
+  stepsUnavailable,
   trigger,
   sessionHref,
   cancelRunAction,
@@ -221,6 +237,7 @@ function RunHeader({
 }: {
   view: RunView
   reconnecting: boolean
+  stepsUnavailable: boolean
   trigger?: string
   sessionHref?: Route
   cancelRunAction: () => Promise<Error | undefined>
@@ -264,12 +281,12 @@ function RunHeader({
               </Link>
             </Button>
           ) : null}
-          {finished ? null : (
+          {finished || run.stop_requested ? null : (
             <HoldToConfirm
               size="sm"
               variant="outline"
               pending={canceling}
-              pendingLabel="Canceling…"
+              pendingLabel="Canceling..."
               onConfirm={() =>
                 startCancel(async () => {
                   const error = await cancelRunAction()
@@ -282,6 +299,18 @@ function RunHeader({
           )}
         </div>
       </div>
+      {run.stop_requested || run.observed_at || stepsUnavailable ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {run.stop_requested ? stopNotices[run.stop_requested] : null}{" "}
+          {run.observed_at ? (
+            <>
+              This cluster cannot be reached. Showing the run as last confirmed{" "}
+              <RelativeDateTime value={run.observed_at} className="inline" />.{" "}
+            </>
+          ) : null}
+          {stepsUnavailable ? "Its steps are kept on the cluster and could not be loaded." : null}
+        </p>
+      ) : null}
       <dl className={factList}>
         <div>
           <dt>Trigger</dt>
@@ -290,6 +319,22 @@ function RunHeader({
             <span className="truncate">{trigger ?? run.trigger_type}</span>
           </dd>
         </div>
+        {run.revision ? (
+          <div>
+            <dt>Version</dt>
+            <dd>
+              <code title={run.revision}>{shortRevision(run.revision)}</code>
+            </dd>
+          </div>
+        ) : null}
+        {run.scheduled_for ? (
+          <div>
+            <dt>Scheduled for</dt>
+            <dd>
+              <RunTime value={run.scheduled_for} format="lll" />
+            </dd>
+          </div>
+        ) : null}
         <div>
           <dt>Started</dt>
           <dd>
@@ -302,6 +347,12 @@ function RunHeader({
             <RunElapsed {...run} />
           </dd>
         </div>
+        {finished && run.delivery_status ? (
+          <div>
+            <dt>Result</dt>
+            <dd>{deliveryLabels[run.delivery_status]}</dd>
+          </div>
+        ) : null}
         {run.canceled_by ? (
           <div>
             <dt>Canceled by</dt>
@@ -498,7 +549,7 @@ function LiveIndicator({ reconnecting }: { reconnecting: boolean }) {
             : "bg-success motion-safe:animate-[pulse_2.4s_ease-in-out_infinite]"
         )}
       />
-      {reconnecting ? "Reconnecting…" : "Live"}
+      {reconnecting ? "Reconnecting..." : "Live"}
     </span>
   )
 }

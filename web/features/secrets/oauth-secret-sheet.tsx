@@ -1,5 +1,5 @@
 "use client"
-import type { StartOAuthSecretAction } from "@/features/secrets/actions"
+import type { SecretSignInSettings, StartOAuthSecretAction } from "@/features/secrets/actions"
 import {
   oauthMetadataFields,
   requiredOAuthMetadata,
@@ -39,8 +39,14 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
-import { oauthSecretFormInputSchema } from "@/lib/validation/secrets"
-import type { PutSecretFormState } from "@/data/types"
+import {
+  customerOAuthSecretFormInputSchema,
+  oauthSecretFormInputSchema,
+} from "@/lib/validation/secrets"
+import { useProviderSignIn } from "@/features/credentials/use-provider-sign-in"
+import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
+import { browserCall, type GatewayScope } from "@/lib/gateway/call"
+import { discoverSecretAuthorization, type Error as GatewayError } from "@/lib/gateway/client"
 import { useOAuthPopup } from "@/lib/use-oauth-popup"
 import {
   findOAuthSecretCatalogByServerURL,
@@ -48,6 +54,7 @@ import {
   type OAuthSecretCatalogItem,
 } from "./catalog"
 import { SecretHostsField } from "./secret-hosts-field"
+import type { SecretSealing } from "./sealing"
 
 type OAuthSecretFormInput = z.input<typeof oauthSecretFormInputSchema>
 type OAuthSecretFormValues = z.output<typeof oauthSecretFormInputSchema>
@@ -116,16 +123,22 @@ export function OAuthSecretSheet({
   agentName,
   open,
   onOpenChangeAction,
+  scope,
+  sealing,
   startOAuthAction,
 }: {
   agentName: string
   open: boolean
   onOpenChangeAction: (open: boolean) => void
+  scope: GatewayScope
+  /** Set for an agent on the organization's own cluster. */
+  sealing?: SecretSealing
   startOAuthAction: StartOAuthSecretAction
 }) {
   const router = useRouter()
+  const signIn = useProviderSignIn(scope)
 
-  const [serverError, setServerError] = React.useState<PutSecretFormState["error"]>()
+  const [serverError, setServerError] = React.useState<GatewayError>()
   const {
     clearErrors,
     control,
@@ -138,17 +151,15 @@ export function OAuthSecretSheet({
     setValue,
     trigger,
   } = useForm<OAuthSecretFormInput, undefined, OAuthSecretFormValues>({
-    resolver: zodResolver(oauthSecretFormInputSchema),
+    resolver: zodResolver(
+      sealing ? customerOAuthSecretFormInputSchema : oauthSecretFormInputSchema
+    ),
     mode: "onSubmit",
     reValidateMode: "onChange",
     defaultValues: initialFormValues,
   })
   const [clientSubmitError, setClientSubmitError] = React.useState<string>()
-  const {
-    cleanup: cleanupPopupFlow,
-    flowId: oauthPopupFlowId,
-    open: openOAuthPopup,
-  } = useOAuthPopup("oauth-secret")
+  const { flowId: oauthPopupFlowId, open: openOAuthPopup } = useOAuthPopup("oauth-secret")
   const [catalogPickerOpen, setCatalogPickerOpen] = React.useState(false)
   const [catalogQuery, setCatalogQuery] = React.useState("")
   const deferredCatalogQuery = React.useDeferredValue(catalogQuery.trim())
@@ -172,7 +183,22 @@ export function OAuthSecretSheet({
     isDiscoveryPendingForCurrentURL,
     refreshDiscovery,
     resetDiscovery,
-  } = useOAuthDiscovery("secret", trimmedEndpointURL, open, () => trigger("endpoint_url"))
+  } = useOAuthDiscovery(
+    "secret",
+    trimmedEndpointURL,
+    open,
+    {
+      key: [scope.organizationId, scope.workspaceId, agentName],
+      discover: async (endpoint_url, signal) =>
+        discoverSecretAuthorization({
+          ...browserCall(scope, signal),
+          baseUrl: await getGatewayBaseURL(signal),
+          body: { endpoint_url },
+          path: { agentName },
+        }),
+    },
+    () => trigger("endpoint_url")
+  )
   const oauthDiscoveryState = useWatch({
     control,
     name: "oauth_discovery_state",
@@ -292,7 +318,7 @@ export function OAuthSecretSheet({
     setValue("resource", discoveredOAuth.resource ?? "", {
       shouldValidate: true,
     })
-    setValue("scopes", (oauthQuery.data?.default_scopes ?? []).join("\n"), {
+    setValue("scopes", (oauthQuery.data?.oauth.scopes ?? []).join("\n"), {
       shouldValidate: true,
     })
   }, [currentDiscoveryState, oauthQuery.data, setValue, trimmedEndpointURL])
@@ -327,19 +353,37 @@ export function OAuthSecretSheet({
 
   function onSheetOpenChange(nextOpen: boolean) {
     if (!nextOpen) {
-      cleanupPopupFlow({
-        closePopup: true,
-        cancelPending: Boolean(oauthPopupFlowId),
-      })
       resetOAuthSheet()
     }
     onOpenChangeAction(nextOpen)
   }
 
-  async function submitAction() {
+  async function submitAction(values: OAuthSecretFormValues) {
+    const { client_id, client_secret, endpoint_url, hosts, key, provider } = values
+    const auth = {
+      issuer: values.issuer,
+      authorization_endpoint: values.authorization_endpoint,
+      token_endpoint: values.token_endpoint,
+      registration_endpoint: values.registration_endpoint,
+      resource: values.resource,
+      scopes: values.scopes,
+    }
+    const settings = { auth, endpoint_url, hosts, key, provider } satisfies SecretSignInSettings
     try {
-      const result = await startOAuthAction(agentName, getValues())
-      if (result.error) {
+      const result = await signIn({
+        client: client_id && client_secret ? { client_id, client_secret } : undefined,
+        draft: [agentName, getValues()],
+        expected: sealing && {
+          configuration: { agent: agentName, hosts, key },
+          installationId: sealing.installationId,
+          kind: "agent_secret",
+          oauth: { ...auth, endpoint_url, provider },
+          purpose: "create",
+          workspaceId: sealing.workspaceId,
+        },
+        start: (id, client) => startOAuthAction(agentName, settings, id, client),
+      })
+      if ("error" in result) {
         setServerError(result.error)
         const messages = new Map<keyof OAuthSecretFormInput, string[]>()
         for (const error of result.error.errors ?? []) {
@@ -354,21 +398,19 @@ export function OAuthSecretSheet({
         return
       }
 
-      if (result.status === "oauth_pending" && result.oauth) {
-        openOAuthPopup(result.oauth, {
-          onError: setClientSubmitError,
-          onSuccess(warning) {
-            if (warning) {
-              toast.warning(warning)
-            } else {
-              toast.success("Secret created")
-            }
-            reset(initialFormValues)
-            onOpenChangeAction(false)
-            router.refresh()
-          },
-        })
-      }
+      openOAuthPopup(result.oauth, {
+        onError: setClientSubmitError,
+        onSuccess(warning) {
+          if (warning) {
+            toast.warning(warning)
+          } else {
+            toast.success("Secret created")
+          }
+          reset(initialFormValues)
+          onOpenChangeAction(false)
+          router.refresh()
+        },
+      })
     } catch (error) {
       setClientSubmitError(
         error instanceof Error ? error.message : "OAuth secret creation could not be started."
@@ -584,6 +626,7 @@ export function OAuthSecretSheet({
                 control={control}
                 render={({ field, fieldState }) => (
                   <SecretHostsField
+                    allowPrivate={Boolean(sealing)}
                     name={field.name}
                     value={field.value}
                     inputRef={field.ref}

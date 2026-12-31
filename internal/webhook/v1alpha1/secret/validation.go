@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/sinjector"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -39,13 +40,15 @@ var secretKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // Validator validates Secret resources.
 //
 // +kubebuilder:object:generate=false
-type Validator struct{}
+type Validator struct {
+	allowed networkpolicy.Destinations
+}
 
 var _ admission.Validator[*agentzv1alpha1.Secret] = &Validator{}
 
 // Validate checks one Secret resource against the admission rules.
-func Validate(secret *agentzv1alpha1.Secret) error {
-	fields := validateSpec(secret.Spec, field.NewPath("spec"))
+func Validate(secret *agentzv1alpha1.Secret, allowed networkpolicy.Destinations) error {
+	fields := validateSpec(secret.Spec, field.NewPath("spec"), allowed)
 	if len(fields) == 0 {
 		return nil
 	}
@@ -54,7 +57,7 @@ func Validate(secret *agentzv1alpha1.Secret) error {
 
 // ValidateCreate validates Secret creation.
 func (v *Validator) ValidateCreate(_ context.Context, secret *agentzv1alpha1.Secret) (admission.Warnings, error) {
-	return nil, Validate(secret)
+	return nil, Validate(secret, v.allowed)
 }
 
 // ValidateUpdate validates Secret updates.
@@ -63,7 +66,7 @@ func (v *Validator) ValidateUpdate(_ context.Context, oldSecret, newSecret *agen
 	if apiequality.Semantic.DeepEqual(oldSecret.Spec, newSecret.Spec) {
 		return nil, nil
 	}
-	if err := Validate(newSecret); err != nil {
+	if err := Validate(newSecret, v.allowed); err != nil {
 		return nil, err
 	}
 
@@ -92,7 +95,7 @@ func (v *Validator) ValidateDelete(_ context.Context, _ *agentzv1alpha1.Secret) 
 	return nil, nil
 }
 
-func validateSpec(spec agentzv1alpha1.SecretSpec, path *field.Path) field.ErrorList {
+func validateSpec(spec agentzv1alpha1.SecretSpec, path *field.Path, allowed networkpolicy.Destinations) field.ErrorList {
 	fields := field.ErrorList{}
 
 	if strings.TrimSpace(spec.AgentRef.Name) == "" {
@@ -113,7 +116,7 @@ func validateSpec(spec agentzv1alpha1.SecretSpec, path *field.Path) field.ErrorL
 		fields = append(fields, field.Invalid(path.Child("key"), spec.Key, "is reserved by the platform"))
 	}
 
-	hosts, err := sinjector.ParseSecretHosts(spec.Hosts)
+	hosts, err := sinjector.ParseSecretHosts(spec.Hosts, allowed)
 	switch {
 	case err != nil:
 		fields = append(fields, field.Invalid(path.Child("hosts"), spec.Hosts, err.Error()))

@@ -1,0 +1,79 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "internal/runtime/runtimepb/agents.proto";
+import "internal/runtime/runtimepb/contract.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+service Conversations {
+  option (contract) = 1;
+
+  rpc Inspect(ConversationRef) returns (ConversationState);
+  rpc Ready(ConversationReady) returns (ConversationReadiness);
+  rpc Admit(stream ConversationInput) returns (Admission);
+  rpc Close(ConversationStop) returns (ConversationSettlement) {
+    option (control) = true;
+  }
+  rpc Interrupt(ConversationStop) returns (ConversationSettlement) {
+    option (control) = true;
+  }
+  rpc Retire(ConversationRef) returns (ConversationSettlement);
+}
+
+message ConversationRef {
+  AgentRef agent = 1;
+  string session_id = 2;
+  int64 generation = 3;
+}
+
+message ConversationState {
+  bool steps_active = 1;
+  int64 closed_through = 2;
+}
+
+message ConversationReady {
+  ConversationRef conversation = 1;
+  bool queue = 2;
+}
+
+message ConversationReadiness {
+  bool ready = 1;
+  bool previous_run_failed = 2;
+  bool session_missing = 3;
+  int64 closed_through = 4;
+}
+
+// The first frame identifies the reserved dispatch. Subsequent frames
+// contain only the remaining bytes of ChatInputContent.
+message ConversationInput {
+  ConversationRef conversation = 1;
+  string id = 2;
+  int64 dispatch_id = 3;
+  string message_id = 4;
+  bytes actor_json = 5;
+  bool steer = 6;
+  bool synthetic = 7;
+  repeated string step_ids = 8;
+  repeated string unprocessed_steps = 9;
+  bool hold = 10;
+  bytes content_json = 11;
+  // Creation time of the control-plane chat, in Unix microseconds.
+  int64 session_created_at = 12;
+}
+
+message Admission {
+  int32 status = 1;
+  bool held = 2;
+}
+
+message ConversationStop {
+  ConversationRef conversation = 1;
+  int64 through = 2;
+}
+
+message ConversationSettlement {
+  bool interrupted = 1;
+  bool settled = 2;
+}

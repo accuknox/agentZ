@@ -5,11 +5,15 @@ import { SkillsClient, SkillsSkeleton } from "@/features/skills/skills-client"
 
 export const metadata = { title: "Skills" }
 
-export default function OrganizationSkillsPage({ params }: PageProps<"/orgs/[orgSlug]/skills">) {
+export default function OrganizationSkillsPage({
+  params,
+  searchParams,
+}: PageProps<"/orgs/[orgSlug]/skills">) {
   return (
     <ScopedResourcePage
       fallback={<SkillsSkeleton workspace={false} />}
       params={params}
+      searchParams={searchParams}
       resource="skills"
       title={resourceLabels.skill.collection}
     >
@@ -20,7 +24,9 @@ export default function OrganizationSkillsPage({ params }: PageProps<"/orgs/[org
             agents={[]}
             canCreateImmutable={scope.capabilities.create}
             canReadImmutable={scope.capabilities.read}
+            clusters={scope.clusters}
             pageScope={scope.pageScope}
+            scope={{ organizationId: scope.organizationId, installationId: scope.installationId }}
           />
         </>
       )}

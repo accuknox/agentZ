@@ -14,10 +14,12 @@ import (
 func TestReservedNames(t *testing.T) {
 	t.Parallel()
 	names := map[string]bool{
-		"agentz-immutable-skills-bucket":     true,
-		agentzv1alpha1.InferencePoolProvider: true,
-		"ip-0d5c7e3b":                        false,
-		"openai":                             false,
+		"immutable-skills-bucket":             true,
+		"registry-pull":                       true,
+		"step-executor.service-account-token": true,
+		agentzv1alpha1.InferencePoolProvider:  true,
+		"ip-0d5c7e3b":                         false,
+		"openai":                              false,
 	}
 	for name, reserved := range names {
 		provider := &agentzv1alpha1.InferenceProvider{ObjectMeta: metav1.ObjectMeta{Name: name}}

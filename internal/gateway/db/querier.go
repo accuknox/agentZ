@@ -13,24 +13,71 @@ import (
 )
 
 type Querier interface {
+	BindConfiguration(ctx context.Context, arg BindConfigurationParams) (ConfigurationChange, error)
+	CompleteConfiguration(ctx context.Context, arg CompleteConfigurationParams) (uuid.UUID, error)
+	ConfigurationAttempt(ctx context.Context, operationID uuid.UUID) (ConfigurationChange, error)
+	ConfigurationSummaries(ctx context.Context, arg ConfigurationSummariesParams) ([]ConfigurationSummariesRow, error)
+	DueConfigurations(ctx context.Context, kind string) ([]ConfigurationChange, error)
+	// Nothing here claims that the cluster removed anything. Encrypted values are
+	// discarded, because the only key that opens them is lost to AgentZ.
+	GatewayAbandonInstallation(ctx context.Context, arg GatewayAbandonInstallationParams) error
+	// Ends the cleanup of a workspace whose cluster was abandoned, without
+	// recording it as confirmed.
+	GatewayAbandonWorkspaceRemoval(ctx context.Context, arg GatewayAbandonWorkspaceRemovalParams) ([]string, error)
+	// The receipt and the removal of the ciphertext are one change.
+	GatewayAcceptCredential(ctx context.Context, arg GatewayAcceptCredentialParams) (int64, error)
+	GatewayActivateCredential(ctx context.Context, arg GatewayActivateCredentialParams) (int64, error)
+	GatewayActivateWorkflowRevision(ctx context.Context, arg GatewayActivateWorkflowRevisionParams) (string, error)
 	GatewayAddAgentShareGrant(ctx context.Context, arg GatewayAddAgentShareGrantParams) (int64, error)
+	// A newer unapproved key takes the place of an earlier one.
+	GatewayAddRecipientKey(ctx context.Context, arg GatewayAddRecipientKeyParams) (uuid.UUID, error)
+	// Reserves a schedule's name and identity before its cluster hears of it.
+	GatewayAddWorkflowSchedule(ctx context.Context, arg GatewayAddWorkflowScheduleParams) error
+	// A connector's own reconnects and new enrollments replace a live route. A
+	// second connector waits for it to end.
+	GatewayAdoptClusterConnection(ctx context.Context, arg GatewayAdoptClusterConnectionParams) (int64, error)
 	GatewayAdoptCodingWorktree(ctx context.Context, arg GatewayAdoptCodingWorktreeParams) (CodingWorktree, error)
+	GatewayAdvanceWorkspaceRemoval(ctx context.Context, arg GatewayAdvanceWorkspaceRemovalParams) (int64, error)
 	// Busy checkouts are where a Coding Agent may run turns; the caller confirms
 	// them against the Agent, since a mirrored status lags the Agent.
 	GatewayAgentActivity(ctx context.Context, arg GatewayAgentActivityParams) (GatewayAgentActivityRow, error)
 	GatewayAgentExists(ctx context.Context, arg GatewayAgentExistsParams) (bool, error)
 	GatewayAgentNamespaces(ctx context.Context) ([]string, error)
+	// Every row holds a slot, from its reservation until its removal is confirmed.
+	GatewayAgentSlots(ctx context.Context, installationID uuid.UUID) (GatewayAgentSlotsRow, error)
+	GatewayAnswerAuthorization(ctx context.Context, id uuid.UUID) (int64, error)
+	GatewayApproveRecipientKey(ctx context.Context, arg GatewayApproveRecipientKeyParams) error
 	GatewayAssignWorkspaceAdmins(ctx context.Context, arg GatewayAssignWorkspaceAdminsParams) (int64, error)
+	// A dashboard write keeps these rows locked through its local commit.
+	GatewayAuthorizeWorkerAgent(ctx context.Context, arg GatewayAuthorizeWorkerAgentParams) (GatewayAuthorizeWorkerAgentRow, error)
 	GatewayBeginCodingProjectDeletion(ctx context.Context, id string) error
+	// From here on the cluster may hold a credential nobody submitted.
+	GatewayBeginCredentialAuthorization(ctx context.Context, id uuid.UUID) (int64, error)
+	// Confirms a saved agent. Only its own reservation can bind it.
+	GatewayBindAgent(ctx context.Context, arg GatewayBindAgentParams) (Agent, error)
+	GatewayBindCluster(ctx context.Context, arg GatewayBindClusterParams) (int64, error)
 	GatewayBindCodingSession(ctx context.Context, arg GatewayBindCodingSessionParams) error
+	GatewayBindCredential(ctx context.Context, arg GatewayBindCredentialParams) (CredentialOperation, error)
+	GatewayBindWorkerWorkspace(ctx context.Context, arg GatewayBindWorkerWorkspaceParams) (int64, error)
+	GatewayBindWorkflowSchedule(ctx context.Context, arg GatewayBindWorkflowScheduleParams) (int64, error)
+	GatewayChatInputTargets(ctx context.Context) ([]GatewayChatInputTargetsRow, error)
 	GatewayChatInputsStopping(ctx context.Context, arg GatewayChatInputsStoppingParams) (bool, error)
 	GatewayChatRoot(ctx context.Context, arg GatewayChatRootParams) (ChatSession, error)
 	GatewayChatSessionExists(ctx context.Context, arg GatewayChatSessionExistsParams) (bool, error)
+	GatewayChatStop(ctx context.Context, arg GatewayChatStopParams) (ChatInputSession, error)
 	GatewayCheckDelegationMCPSession(ctx context.Context, arg GatewayCheckDelegationMCPSessionParams) (bool, error)
 	GatewayCheckDelegationOrigin(ctx context.Context, origin string) (bool, error)
 	GatewayClaimCodingOperation(ctx context.Context, leaseToken string) (CodingOperation, error)
 	GatewayClaimCodingSnapshot(ctx context.Context) (CodingSnapshot, error)
 	GatewayClearAgentChatPreferences(ctx context.Context, arg GatewayClearAgentChatPreferencesParams) error
+	GatewayClearWorkflowRunCancel(ctx context.Context, arg GatewayClearWorkflowRunCancelParams) error
+	GatewayCloseCredential(ctx context.Context, id uuid.UUID) (int64, error)
+	GatewayCloseReservedCredential(ctx context.Context, id uuid.UUID) (int64, error)
+	// A person who starts over replaces a value that was never submitted, or a
+	// provider sign-in that did not finish. Rows that are already closing are
+	// returned again, so that a retry can settle them.
+	GatewayCloseUnsubmittedCredentials(ctx context.Context, arg GatewayCloseUnsubmittedCredentialsParams) ([]CredentialOperation, error)
+	GatewayCloseWorkflowRevision(ctx context.Context, arg GatewayCloseWorkflowRevisionParams) error
 	GatewayCodingConnection(ctx context.Context, userID string) (GithubConnection, error)
 	GatewayCodingCooldown(ctx context.Context, ownerID string) (time.Time, error)
 	GatewayCodingProjectAgents(ctx context.Context, arg GatewayCodingProjectAgentsParams) ([]GatewayCodingProjectAgentsRow, error)
@@ -39,24 +86,31 @@ type Querier interface {
 	GatewayCodingWorktreeBound(ctx context.Context, worktreeID string) (bool, error)
 	GatewayCompleteBackgroundInput(ctx context.Context, arg GatewayCompleteBackgroundInputParams) (ChatInput, error)
 	GatewayCompleteCleanupRequest(ctx context.Context, arg GatewayCompleteCleanupRequestParams) (string, error)
+	GatewayConfirmClusterEnrollment(ctx context.Context, id uuid.UUID) error
 	// The ticket is spent even when a check below rejects it.
 	GatewayConsumeOpenCodeTicket(ctx context.Context, arg GatewayConsumeOpenCodeTicketParams) (GatewayConsumeOpenCodeTicketRow, error)
 	GatewayContinuedSteps(ctx context.Context, inputID uuid.UUID) (GatewayContinuedStepsRow, error)
 	GatewayCopilotStudioRuntimeSubjects(ctx context.Context) ([]GatewayCopilotStudioRuntimeSubjectsRow, error)
 	GatewayCopilotStudioTenants(ctx context.Context) ([]string, error)
 	GatewayCountChatSessionShelves(ctx context.Context, arg GatewayCountChatSessionShelvesParams) (GatewayCountChatSessionShelvesRow, error)
+	GatewayCountQueuedForRecipientKey(ctx context.Context, arg GatewayCountQueuedForRecipientKeyParams) (int64, error)
 	GatewayCreateAgent(ctx context.Context, arg GatewayCreateAgentParams) (Agent, error)
 	GatewayCreateAgentOwner(ctx context.Context, arg GatewayCreateAgentOwnerParams) (AgentOwner, error)
 	GatewayCreateAgentShare(ctx context.Context, arg GatewayCreateAgentShareParams) (AgentShare, error)
 	GatewayCreateChatInput(ctx context.Context, arg GatewayCreateChatInputParams) (ChatInput, error)
+	GatewayCreateClusterEnrollment(ctx context.Context, arg GatewayCreateClusterEnrollmentParams) error
 	GatewayCreateCodingOperation(ctx context.Context, arg GatewayCreateCodingOperationParams) (CodingOperation, error)
 	GatewayCreateCodingProject(ctx context.Context, arg GatewayCreateCodingProjectParams) (CodingProject, error)
 	GatewayCreateCodingWorktree(ctx context.Context, arg GatewayCreateCodingWorktreeParams) (CodingWorktree, error)
+	GatewayCreateDownloadTicket(ctx context.Context, arg GatewayCreateDownloadTicketParams) error
 	GatewayCreateEventTrailEvent(ctx context.Context, arg GatewayCreateEventTrailEventParams) (EventTrailEvent, error)
 	GatewayCreateOpenCodeTicket(ctx context.Context, arg GatewayCreateOpenCodeTicketParams) error
 	GatewayCreateWorkspace(ctx context.Context, arg GatewayCreateWorkspaceParams) error
 	GatewayCreateWorkspaceAdminRole(ctx context.Context, arg GatewayCreateWorkspaceAdminRoleParams) (RoleScope, error)
 	GatewayDelayCodingGitHub(ctx context.Context, arg GatewayDelayCodingGitHubParams) error
+	// A pending edit or deletion can already have reached the worker.
+	GatewayDelegationProviders(ctx context.Context, arg GatewayDelegationProvidersParams) ([]GatewayDelegationProvidersRow, error)
+	GatewayDelegationWorkers(ctx context.Context) ([]GatewayDelegationWorkersRow, error)
 	GatewayDeleteAgent(ctx context.Context, arg GatewayDeleteAgentParams) error
 	GatewayDeleteAgentChatSessions(ctx context.Context, arg GatewayDeleteAgentChatSessionsParams) (int64, error)
 	GatewayDeleteAgentOwner(ctx context.Context, arg GatewayDeleteAgentOwnerParams) error
@@ -73,31 +127,57 @@ type Querier interface {
 	GatewayDeleteWorkspaceInheritedResources(ctx context.Context, arg GatewayDeleteWorkspaceInheritedResourcesParams) (int64, error)
 	GatewayDeletingCodingProjects(ctx context.Context) ([]GatewayDeletingCodingProjectsRow, error)
 	GatewayDeletingCodingWorktree(ctx context.Context, arg GatewayDeletingCodingWorktreeParams) error
+	GatewayDropWorkflowRevisions(ctx context.Context, arg GatewayDropWorkflowRevisionsParams) error
 	// Claims the unclaimed steps and queues them in one statement. Results for the
 	// same participant join a continuation that has not been sent yet.
 	GatewayEnqueueStepResults(ctx context.Context, arg GatewayEnqueueStepResultsParams) ([]string, error)
-	GatewayEnqueueWorkflowSession(ctx context.Context, arg GatewayEnqueueWorkflowSessionParams) error
+	GatewayEnqueueWorkflowSession(ctx context.Context, arg GatewayEnqueueWorkflowSessionParams) (int64, error)
 	// The aggregate forces execution of the notification CTE.
 	GatewayExpireChatSessions(ctx context.Context, arg GatewayExpireChatSessionsParams) (GatewayExpireChatSessionsRow, error)
 	GatewayFailBackgroundInput(ctx context.Context, arg GatewayFailBackgroundInputParams) (ChatInput, error)
+	GatewayFindAuthorization(ctx context.Context, stateSha256 []byte) (ProviderAuthorization, error)
+	// workspace_id is empty for organization resources, agent_uid unless the
+	// resource belongs to an Agent.
+	GatewayFindCredential(ctx context.Context, arg GatewayFindCredentialParams) (CredentialOperation, error)
 	// Each match kind has its own arm so every lookup stays an index probe.
 	GatewayFindGuardrailTraceSource(ctx context.Context, arg GatewayFindGuardrailTraceSourceParams) ([]GatewayFindGuardrailTraceSourceRow, error)
+	GatewayFindInstallation(ctx context.Context, arg GatewayFindInstallationParams) (uuid.UUID, error)
 	GatewayFinishChatCleanup(ctx context.Context, arg GatewayFinishChatCleanupParams) error
+	GatewayFinishCredentialRemoval(ctx context.Context, id uuid.UUID) (int64, error)
+	// The installation keeps its ID, so a late report still finds it retired. Its
+	// cluster becomes free to join a new installation, and its name to name one.
+	GatewayFinishInstallationRemoval(ctx context.Context, installationID uuid.UUID) (int64, error)
+	GatewayFinishOrganizationRemoval(ctx context.Context, organizationID string) (int64, error)
+	GatewayFinishScheduleDeletion(ctx context.Context, ids []uuid.UUID) error
+	GatewayFinishScheduleSuspension(ctx context.Context, arg GatewayFinishScheduleSuspensionParams) error
+	GatewayFinishWorkspaceRemoval(ctx context.Context, arg GatewayFinishWorkspaceRemovalParams) error
+	// A delivery receipt recorded meanwhile stays unless someone deleted the run.
+	GatewayForgetWorkflowRun(ctx context.Context, arg GatewayForgetWorkflowRunParams) error
+	// Removes runs their cluster no longer has. One reported since settled_before
+	// may only be missing from a cache there. A delivery receipt outlives its run.
+	GatewayForgetWorkflowRuns(ctx context.Context, arg GatewayForgetWorkflowRunsParams) error
+	// Records what the installation owns before its access ends. Abandoning a
+	// removal that is still pending keeps the original evidence.
+	GatewayFreezeInstallation(ctx context.Context, arg GatewayFreezeInstallationParams) (int64, error)
 	GatewayGetAPIKeyByHash(ctx context.Context, arg GatewayGetAPIKeyByHashParams) (GatewayGetAPIKeyByHashRow, error)
 	GatewayGetAPIKeyScopeByKey(ctx context.Context, arg GatewayGetAPIKeyScopeByKeyParams) (GatewayGetAPIKeyScopeByKeyRow, error)
+	GatewayGetAgentCompute(ctx context.Context, arg GatewayGetAgentComputeParams) (GatewayGetAgentComputeRow, error)
 	GatewayGetAgentForDeletion(ctx context.Context, arg GatewayGetAgentForDeletionParams) (Agent, error)
 	GatewayGetAgentOwner(ctx context.Context, arg GatewayGetAgentOwnerParams) (AgentOwner, error)
 	GatewayGetAgentShare(ctx context.Context, arg GatewayGetAgentShareParams) (AgentShare, error)
 	GatewayGetAppMCPGraph(ctx context.Context, arg GatewayGetAppMCPGraphParams) ([]GatewayGetAppMCPGraphRow, error)
+	// A tool call read from a model response has no content of its own. Its
+	// arguments belong to that response and its result to a later request.
 	GatewayGetAppOperations(ctx context.Context, arg GatewayGetAppOperationsParams) ([]GatewayGetAppOperationsRow, error)
 	GatewayGetAppTraceChart(ctx context.Context, arg GatewayGetAppTraceChartParams) ([]GatewayGetAppTraceChartRow, error)
+	GatewayGetAuthorization(ctx context.Context, id uuid.UUID) (ProviderAuthorization, error)
 	GatewayGetBrowserSessionExpiry(ctx context.Context, arg GatewayGetBrowserSessionExpiryParams) (time.Time, error)
 	GatewayGetChatInput(ctx context.Context, arg GatewayGetChatInputParams) (ChatInput, error)
 	GatewayGetChatSession(ctx context.Context, arg GatewayGetChatSessionParams) (ChatSession, error)
 	GatewayGetChatSessionGroup(ctx context.Context, arg GatewayGetChatSessionGroupParams) (GatewayGetChatSessionGroupRow, error)
 	GatewayGetChatSessionState(ctx context.Context, arg GatewayGetChatSessionStateParams) (GatewayGetChatSessionStateRow, error)
 	GatewayGetCleanupRequest(ctx context.Context, arg GatewayGetCleanupRequestParams) (GatewayGetCleanupRequestRow, error)
-	GatewayGetClientGuardrails(ctx context.Context, arg GatewayGetClientGuardrailsParams) (GatewayGetClientGuardrailsRow, error)
+	GatewayGetClusterRoute(ctx context.Context, installationID uuid.UUID) (GatewayGetClusterRouteRow, error)
 	GatewayGetCodingOperation(ctx context.Context, arg GatewayGetCodingOperationParams) (CodingOperation, error)
 	GatewayGetCodingProject(ctx context.Context, arg GatewayGetCodingProjectParams) (CodingProject, error)
 	GatewayGetCodingThread(ctx context.Context, arg GatewayGetCodingThreadParams) (GatewayGetCodingThreadRow, error)
@@ -105,32 +185,54 @@ type Querier interface {
 	// Callbacks for a registered agent take no locks. Registration handles the rest.
 	GatewayGetCopilotStudioAgent(ctx context.Context, arg GatewayGetCopilotStudioAgentParams) (GatewayGetCopilotStudioAgentRow, error)
 	GatewayGetCopilotStudioIntegration(ctx context.Context, id string) (CopilotStudioIntegration, error)
+	GatewayGetCredential(ctx context.Context, id uuid.UUID) (CredentialOperation, error)
+	GatewayGetCurrentClusterEnrollment(ctx context.Context, arg GatewayGetCurrentClusterEnrollmentParams) (GatewayGetCurrentClusterEnrollmentRow, error)
 	// Use is recorded in the lookup's round trip, at most every five minutes per
 	// key, so busy keys do not write a row per request. Checking the target row
 	// lets concurrent requests skip the update once one of them has made it.
 	GatewayGetDelegationAPIKeyGrant(ctx context.Context, hash string) (GatewayGetDelegationAPIKeyGrantRow, error)
-	GatewayGetDelegationAgent(ctx context.Context, clientID string) (GatewayGetDelegationAgentRow, error)
 	GatewayGetDelegationGrant(ctx context.Context, arg GatewayGetDelegationGrantParams) (GatewayGetDelegationGrantRow, error)
 	GatewayGetDeletingAgent(ctx context.Context, arg GatewayGetDeletingAgentParams) (Agent, error)
+	// A ticket stays valid until it expires, so that a download can resume.
+	GatewayGetDownloadTicket(ctx context.Context, ticketHash []byte) (GatewayGetDownloadTicketRow, error)
 	GatewayGetExternalAgent(ctx context.Context, clientID string) (ExternalAgent, error)
 	GatewayGetGuardrailEvent(ctx context.Context, arg GatewayGetGuardrailEventParams) (GatewayGetGuardrailEventRow, error)
 	GatewayGetGuardrailEventChart(ctx context.Context, arg GatewayGetGuardrailEventChartParams) ([]GatewayGetGuardrailEventChartRow, error)
 	GatewayGetGuardrailRequest(ctx context.Context, arg GatewayGetGuardrailRequestParams) ([]byte, error)
+	GatewayGetInstallationOrganization(ctx context.Context, id uuid.UUID) (string, error)
+	GatewayGetInstallationRemoval(ctx context.Context, installationID uuid.UUID) (GatewayGetInstallationRemovalRow, error)
+	GatewayGetLastObservation(ctx context.Context, installationID uuid.UUID) (time.Time, error)
 	GatewayGetLensApp(ctx context.Context, arg GatewayGetLensAppParams) (GatewayGetLensAppRow, error)
 	GatewayGetMCPGraph(ctx context.Context, arg GatewayGetMCPGraphParams) ([]GatewayGetMCPGraphRow, error)
+	GatewayGetNamespaceWorkspace(ctx context.Context, namespace string) (Workspace, error)
+	GatewayGetOrganizationRemoval(ctx context.Context, organizationID string) (OrganizationRemoval, error)
+	GatewayGetRecipientKey(ctx context.Context, id string) (RecipientKey, error)
 	GatewayGetSpanDetail(ctx context.Context, arg GatewayGetSpanDetailParams) (GatewayGetSpanDetailRow, error)
+	GatewayGetWorkflowResultReceipt(ctx context.Context, arg GatewayGetWorkflowResultReceiptParams) (WorkflowResultReceipt, error)
+	GatewayGetWorkflowRevision(ctx context.Context, arg GatewayGetWorkflowRevisionParams) ([]byte, error)
+	GatewayGetWorkflowRun(ctx context.Context, arg GatewayGetWorkflowRunParams) (WorkflowRun, error)
+	GatewayGetWorkflowRunByUID(ctx context.Context, arg GatewayGetWorkflowRunByUIDParams) (WorkflowRun, error)
 	GatewayGetWorkspace(ctx context.Context, arg GatewayGetWorkspaceParams) (Workspace, error)
 	GatewayGetWorkspaceChatPreference(ctx context.Context, arg GatewayGetWorkspaceChatPreferenceParams) (WorkspaceChatPreference, error)
+	GatewayGuardrailConnectionIdentity(ctx context.Context, arg GatewayGuardrailConnectionIdentityParams) (GatewayGuardrailConnectionIdentityRow, error)
 	GatewayHasAgentTraces(ctx context.Context, arg GatewayHasAgentTracesParams) (bool, error)
 	GatewayHasLockedAgentChats(ctx context.Context, arg GatewayHasLockedAgentChatsParams) (bool, error)
+	GatewayHasUnsettledCredentials(ctx context.Context, arg GatewayHasUnsettledCredentialsParams) (bool, error)
 	GatewayHeadChatInput(ctx context.Context, arg GatewayHeadChatInputParams) (ChatInput, error)
 	GatewayHeartbeatCodingOperation(ctx context.Context, arg GatewayHeartbeatCodingOperationParams) (int64, error)
 	GatewayInsertWorkspaceInheritedResources(ctx context.Context, arg GatewayInsertWorkspaceInheritedResourcesParams) (int64, error)
+	GatewayInstallationCredentialStatus(ctx context.Context, arg GatewayInstallationCredentialStatusParams) (GatewayInstallationCredentialStatusRow, error)
+	// Counts what the installation still has to run or settle.
+	GatewayInstallationDependencies(ctx context.Context, installationID pgtype.UUID) (GatewayInstallationDependenciesRow, error)
 	GatewayInterruptCodingOperations(ctx context.Context) ([]GatewayInterruptCodingOperationsRow, error)
 	// Status reads must bypass pre-mutation worktree data until the worker refreshes it.
 	GatewayInvalidateCodingSnapshots(ctx context.Context, projectID string) error
 	GatewayIsActiveOrganizationMember(ctx context.Context, arg GatewayIsActiveOrganizationMemberParams) (bool, error)
 	GatewayIsActiveSuperadmin(ctx context.Context, arg GatewayIsActiveSuperadminParams) (bool, error)
+	// No input is dispatched while Stop holds the conversation, so this is the
+	// last dispatch a pending Stop closes, however often it is retried.
+	GatewayLastChatDispatch(ctx context.Context, arg GatewayLastChatDispatchParams) (ChatInput, error)
+	GatewayLatestWorkflowRuns(ctx context.Context, arg GatewayLatestWorkflowRunsParams) ([]WorkflowRun, error)
 	GatewayLensAppExists(ctx context.Context, arg GatewayLensAppExistsParams) (bool, error)
 	GatewayListAPIKeyTargets(ctx context.Context, apiKeyID string) ([]GatewayListAPIKeyTargetsRow, error)
 	GatewayListAccessibleWorkspaces(ctx context.Context, arg GatewayListAccessibleWorkspacesParams) ([]GatewayListAccessibleWorkspacesRow, error)
@@ -151,6 +253,7 @@ type Querier interface {
 	GatewayListChatSessions(ctx context.Context, arg GatewayListChatSessionsParams) ([]GatewayListChatSessionsRow, error)
 	GatewayListCleanupAgents(ctx context.Context, tenantNamespace string) ([]GatewayListCleanupAgentsRow, error)
 	GatewayListCleanupTargets(ctx context.Context, arg GatewayListCleanupTargetsParams) ([]GatewayListCleanupTargetsRow, error)
+	GatewayListClusters(ctx context.Context, arg GatewayListClustersParams) ([]GatewayListClustersRow, error)
 	GatewayListCodingOperations(ctx context.Context, arg GatewayListCodingOperationsParams) ([]CodingOperation, error)
 	GatewayListCodingProjects(ctx context.Context, arg GatewayListCodingProjectsParams) ([]CodingProject, error)
 	GatewayListCodingThreads(ctx context.Context, arg GatewayListCodingThreadsParams) ([]GatewayListCodingThreadsRow, error)
@@ -158,6 +261,8 @@ type Querier interface {
 	GatewayListCodingWorktrees(ctx context.Context, arg GatewayListCodingWorktreesParams) ([]CodingWorktree, error)
 	GatewayListCopilotStudioAgents(ctx context.Context, arg GatewayListCopilotStudioAgentsParams) ([]GatewayListCopilotStudioAgentsRow, error)
 	GatewayListCopilotStudioIntegrations(ctx context.Context, arg GatewayListCopilotStudioIntegrationsParams) ([]CopilotStudioIntegration, error)
+	// Returns the revision each resource uses and the one it is waiting for.
+	GatewayListCredentials(ctx context.Context, arg GatewayListCredentialsParams) ([]GatewayListCredentialsRow, error)
 	GatewayListDelegationGrants(ctx context.Context) ([]GatewayListDelegationGrantsRow, error)
 	GatewayListEventTrailActors(ctx context.Context, arg GatewayListEventTrailActorsParams) ([]GatewayListEventTrailActorsRow, error)
 	GatewayListEventTrailCategories(ctx context.Context, arg GatewayListEventTrailCategoriesParams) ([]string, error)
@@ -166,18 +271,24 @@ type Querier interface {
 	GatewayListEventTrailTargetTypes(ctx context.Context, arg GatewayListEventTrailTargetTypesParams) ([]EventTrailTarget, error)
 	GatewayListEventTrailWorkspaces(ctx context.Context, arg GatewayListEventTrailWorkspacesParams) ([]GatewayListEventTrailWorkspacesRow, error)
 	GatewayListExternalAgentGuardrails(ctx context.Context, arg GatewayListExternalAgentGuardrailsParams) ([]GatewayListExternalAgentGuardrailsRow, error)
-	GatewayListExternalAgentMCP(ctx context.Context, arg GatewayListExternalAgentMCPParams) ([][]byte, error)
+	GatewayListExternalAgentMCP(ctx context.Context, arg GatewayListExternalAgentMCPParams) ([]DelegationGrant, error)
 	GatewayListFileEvents(ctx context.Context, arg GatewayListFileEventsParams) ([]GatewayListFileEventsRow, error)
 	GatewayListFileEventsAggregated(ctx context.Context, arg GatewayListFileEventsAggregatedParams) ([]GatewayListFileEventsAggregatedRow, error)
 	GatewayListGuardrailEventSources(ctx context.Context, arg GatewayListGuardrailEventSourcesParams) ([]GatewayListGuardrailEventSourcesRow, error)
 	GatewayListGuardrailEvents(ctx context.Context, arg GatewayListGuardrailEventsParams) ([]GatewayListGuardrailEventsRow, error)
+	GatewayListInstallationsToRetire(ctx context.Context, organizationID string) ([]uuid.UUID, error)
 	GatewayListLensApps(ctx context.Context, arg GatewayListLensAppsParams) ([]GatewayListLensAppsRow, error)
 	GatewayListNetworkEvents(ctx context.Context, arg GatewayListNetworkEventsParams) ([]GatewayListNetworkEventsRow, error)
 	GatewayListNetworkEventsAggregated(ctx context.Context, arg GatewayListNetworkEventsAggregatedParams) ([]GatewayListNetworkEventsAggregatedRow, error)
-	GatewayListOrganizationClientGuardrails(ctx context.Context, organizationID string) ([]GatewayListOrganizationClientGuardrailsRow, error)
+	GatewayListObserverGaps(ctx context.Context, arg GatewayListObserverGapsParams) ([]GatewayListObserverGapsRow, error)
+	GatewayListOrganizationClientGuardrails(ctx context.Context, arg GatewayListOrganizationClientGuardrailsParams) ([]GatewayListOrganizationClientGuardrailsRow, error)
+	GatewayListPendingInheritance(ctx context.Context, arg GatewayListPendingInheritanceParams) ([]GatewayListPendingInheritanceRow, error)
 	GatewayListProcessEvents(ctx context.Context, arg GatewayListProcessEventsParams) ([]GatewayListProcessEventsRow, error)
 	GatewayListProcessEventsAggregated(ctx context.Context, arg GatewayListProcessEventsAggregatedParams) ([]GatewayListProcessEventsAggregatedRow, error)
 	GatewayListProvisioningWorkspaces(ctx context.Context) ([]Workspace, error)
+	// The connections that these credentials were reserved for. An empty UID means
+	// the cluster's answer was lost.
+	GatewayListReservedGuardrailConnections(ctx context.Context, arg GatewayListReservedGuardrailConnectionsParams) ([]GatewayListReservedGuardrailConnectionsRow, error)
 	GatewayListSpans(ctx context.Context, arg GatewayListSpansParams) ([]GatewayListSpansRow, error)
 	GatewayListTeamAgentShareCapabilities(ctx context.Context, arg GatewayListTeamAgentShareCapabilitiesParams) ([]PermissionAction, error)
 	// A conversation's trace includes its subagents, whose spans join the
@@ -185,34 +296,68 @@ type Querier interface {
 	// start, which is the trace's start unless the session is a subagent.
 	GatewayListTraceSessions(ctx context.Context, arg GatewayListTraceSessionsParams) ([]GatewayListTraceSessionsRow, error)
 	GatewayListUsersByID(ctx context.Context, userIds []string) ([]GatewayListUsersByIDRow, error)
+	GatewayListWebhookRuns(ctx context.Context, arg GatewayListWebhookRunsParams) ([]GatewayListWebhookRunsRow, error)
+	GatewayListWorkflowPublications(ctx context.Context, arg GatewayListWorkflowPublicationsParams) ([]GatewayListWorkflowPublicationsRow, error)
+	GatewayListWorkflowRunDeliveries(ctx context.Context, arg GatewayListWorkflowRunDeliveriesParams) ([]GatewayListWorkflowRunDeliveriesRow, error)
+	GatewayListWorkflowRuns(ctx context.Context, arg GatewayListWorkflowRunsParams) ([]WorkflowRun, error)
+	// A creation no cluster saved stays pending until its removal is recorded,
+	// even after it was refused.
+	GatewayListWorkflowSchedules(ctx context.Context, arg GatewayListWorkflowSchedulesParams) ([]GatewayListWorkflowSchedulesRow, error)
 	GatewayListWorkspaceAdminCandidates(ctx context.Context, arg GatewayListWorkspaceAdminCandidatesParams) ([]GatewayListWorkspaceAdminCandidatesRow, error)
 	GatewayListWorkspaceInheritedResources(ctx context.Context, arg GatewayListWorkspaceInheritedResourcesParams) ([]GatewayListWorkspaceInheritedResourcesRow, error)
+	// A workspace retains its references until its target confirms removal.
 	GatewayListWorkspacesSelectingOrganizationResource(ctx context.Context, arg GatewayListWorkspacesSelectingOrganizationResourceParams) ([]Workspace, error)
 	GatewayListenChatSessions(ctx context.Context) error
+	GatewayListenClusterHealth(ctx context.Context) error
+	GatewayListenClusters(ctx context.Context) error
 	GatewayListenCoding(ctx context.Context) error
 	GatewayListenExternalAgents(ctx context.Context) error
 	GatewayListenStreamAuthorization(ctx context.Context) error
 	GatewayLockActiveOrganizationMember(ctx context.Context, arg GatewayLockActiveOrganizationMemberParams) (string, error)
+	GatewayLockActiveRecipientKey(ctx context.Context, installationID uuid.UUID) (RecipientKey, error)
 	GatewayLockActiveWorkspace(ctx context.Context, arg GatewayLockActiveWorkspaceParams) (string, error)
 	GatewayLockAgentDeletion(ctx context.Context, arg GatewayLockAgentDeletionParams) (GatewayLockAgentDeletionRow, error)
 	GatewayLockAgentOwner(ctx context.Context, arg GatewayLockAgentOwnerParams) (AgentOwner, error)
+	// Serialize reservations without blocking organization foreign keys in
+	// transactions that already hold the workspace lock.
+	GatewayLockAgentQuota(ctx context.Context, organizationID string) (string, error)
 	GatewayLockAgentRow(ctx context.Context, arg GatewayLockAgentRowParams) (string, error)
 	GatewayLockAgentShares(ctx context.Context, arg GatewayLockAgentSharesParams) ([]AgentShare, error)
 	GatewayLockCodingIdentity(ctx context.Context, id string) (string, error)
 	GatewayLockCodingWorktree(ctx context.Context, id string) error
+	GatewayLockCredential(ctx context.Context, id uuid.UUID) (CredentialOperation, error)
+	// Reservations hold this row, so none can start once a removal has the lock.
+	GatewayLockInstallation(ctx context.Context, arg GatewayLockInstallationParams) (uuid.UUID, error)
 	GatewayLockOrganization(ctx context.Context, organizationID string) (GatewayLockOrganizationRow, error)
+	GatewayLockPendingRecipientKey(ctx context.Context, installationID uuid.UUID) (string, error)
 	GatewayLockPurgeAgent(ctx context.Context, arg GatewayLockPurgeAgentParams) (GatewayLockPurgeAgentRow, error)
 	GatewayLockPurgeTraces(ctx context.Context, arg GatewayLockPurgeTracesParams) ([]GatewayLockPurgeTracesRow, error)
 	GatewayLockResource(ctx context.Context, arg GatewayLockResourceParams) error
 	GatewayLockTeam(ctx context.Context, arg GatewayLockTeamParams) (string, error)
+	GatewayLockWorkflowDestination(ctx context.Context, arg GatewayLockWorkflowDestinationParams) (GatewayLockWorkflowDestinationRow, error)
+	GatewayLockWorkflowResultRun(ctx context.Context, arg GatewayLockWorkflowResultRunParams) (WorkflowRun, error)
+	// Finds the schedule a run came from. Recording a deletion waits for the lock.
+	GatewayLockWorkflowSchedule(ctx context.Context, arg GatewayLockWorkflowScheduleParams) (WorkflowSchedule, error)
+	GatewayLockWorkflowScheduleName(ctx context.Context, arg GatewayLockWorkflowScheduleNameParams) (WorkflowSchedule, error)
+	GatewayMCPRemovalPending(ctx context.Context, arg GatewayMCPRemovalPendingParams) (bool, error)
 	GatewayMarkAgentDeleting(ctx context.Context, arg GatewayMarkAgentDeletingParams) error
 	GatewayMarkChatDeleting(ctx context.Context, arg GatewayMarkChatDeletingParams) (GatewayMarkChatDeletingRow, error)
 	// A turn the gateway starts shows in the mirror without a status reader, so
 	// GatewayAgentActivity always names its checkout.
 	GatewayMarkChatSessionBusy(ctx context.Context, arg GatewayMarkChatSessionBusyParams) error
+	GatewayNextInheritanceRevision(ctx context.Context, arg GatewayNextInheritanceRevisionParams) (int64, error)
 	GatewayNotifyChatInputs(ctx context.Context, arg GatewayNotifyChatInputsParams) error
 	GatewayNotifyChatSessionPolicy(ctx context.Context) error
 	GatewayNotifyCoding(ctx context.Context, arg GatewayNotifyCodingParams) error
+	// An older read never replaces a newer one. An unchanged agent is confirmed
+	// twice a minute at most.
+	GatewayObserveAgents(ctx context.Context, arg GatewayObserveAgentsParams) error
+	// A late report never reopens a run that ended.
+	GatewayObserveWorkflowRuns(ctx context.Context, arg GatewayObserveWorkflowRunsParams) error
+	// An older read never replaces a newer one. An unchanged schedule is confirmed
+	// twice a minute at most.
+	GatewayObserveWorkflowSchedules(ctx context.Context, arg GatewayObserveWorkflowSchedulesParams) error
+	GatewayOrganizationObligations(ctx context.Context, organizationID string) (GatewayOrganizationObligationsRow, error)
 	GatewayOverdueAgentDeletions(ctx context.Context) ([]GatewayOverdueAgentDeletionsRow, error)
 	GatewayOwnedCodingDirectory(ctx context.Context, arg GatewayOwnedCodingDirectoryParams) (CodingWorktree, error)
 	// The page limit applies to the partial-index walk, so a page costs the same at any backlog.
@@ -220,46 +365,102 @@ type Querier interface {
 	GatewayPendingChatCleanup(ctx context.Context, arg GatewayPendingChatCleanupParams) ([]GatewayPendingChatCleanupRow, error)
 	// The predicate matches chat_inputs_pending_head_idx. A scalar agent lookup
 	// stays a per-head probe instead of a join against every agent.
-	GatewayPendingChatInputs(ctx context.Context, arg GatewayPendingChatInputsParams) ([]ChatInput, error)
+	// Fetch the payload under the admission lock once the conversation is ready.
+	GatewayPendingChatInputs(ctx context.Context, arg GatewayPendingChatInputsParams) ([]GatewayPendingChatInputsRow, error)
+	GatewayPendingConsumer(ctx context.Context, arg GatewayPendingConsumerParams) (bool, error)
+	GatewayPendingOrganizationDeletes(ctx context.Context, arg GatewayPendingOrganizationDeletesParams) ([]string, error)
+	GatewayPendingResults(ctx context.Context) ([]GatewayPendingResultsRow, error)
+	GatewayPendingScheduleRestrictions(ctx context.Context, arg GatewayPendingScheduleRestrictionsParams) ([]WorkflowSchedule, error)
+	GatewayPlacedAgentWorkspaces(ctx context.Context) ([]Workspace, error)
 	GatewayProjectMemberRoleTransports(ctx context.Context, arg GatewayProjectMemberRoleTransportsParams) (int64, error)
 	GatewayPruneCodingSnapshots(ctx context.Context) error
 	GatewayPruneDelegationSessions(ctx context.Context) error
 	GatewayPruneDelegationTransactions(ctx context.Context) error
 	GatewayPurgeAgentChatData(ctx context.Context, arg GatewayPurgeAgentChatDataParams) (bool, error)
 	GatewayPurgeAgentEvents(ctx context.Context, arg GatewayPurgeAgentEventsParams) (bool, error)
+	GatewayPurgeAgentWorkflowHistory(ctx context.Context, arg GatewayPurgeAgentWorkflowHistoryParams) (bool, error)
 	GatewayPurgeStepDeliveries(ctx context.Context, arg GatewayPurgeStepDeliveriesParams) (int64, error)
 	GatewayPurgeTraceChildren(ctx context.Context, arg GatewayPurgeTraceChildrenParams) (bool, error)
 	GatewayPurgeTraces(ctx context.Context, arg GatewayPurgeTracesParams) (int64, error)
+	GatewayQueueCredential(ctx context.Context, arg GatewayQueueCredentialParams) (CredentialOperation, error)
+	GatewayQueuedCredentialUsage(ctx context.Context, installationID uuid.UUID) (GatewayQueuedCredentialUsageRow, error)
 	GatewayReadyCodingWorktree(ctx context.Context, arg GatewayReadyCodingWorktreeParams) error
 	// A tentative inline claim wins over a continuation not sent yet, never over
 	// another tool call's claim. It returns the steps delivered some other way.
 	GatewayReceiveSteps(ctx context.Context, arg GatewayReceiveStepsParams) ([]string, error)
+	GatewayRecentChatInputs(ctx context.Context, arg GatewayRecentChatInputsParams) ([]GatewayRecentChatInputsRow, error)
+	GatewayRecordAuthorizedCredential(ctx context.Context, arg GatewayRecordAuthorizedCredentialParams) (int64, error)
 	GatewayRecordCodingMainCheckout(ctx context.Context, arg GatewayRecordCodingMainCheckoutParams) error
+	// Activation has already happened on the cluster. Record it directly, even
+	// when an ordinary save still awaits its decision. Frozen scopes retain the
+	// credential receipt and audit event but cannot accept configuration writes.
+	GatewayRecordGuardrailActivation(ctx context.Context, arg GatewayRecordGuardrailActivationParams) error
+	GatewayRecordIncompatibleCluster(ctx context.Context, arg GatewayRecordIncompatibleClusterParams) error
+	// Preserve a richer terminal observation from a live read. Never attach old history to a replacement.
+	GatewayRecordWorkflowResult(ctx context.Context, arg GatewayRecordWorkflowResultParams) error
+	GatewayRecordWorkflowResultReceipt(ctx context.Context, arg GatewayRecordWorkflowResultReceiptParams) error
+	// Runs recorded with their session or after they ended. A newer read can still add the session.
+	GatewayRecordedWorkflowRuns(ctx context.Context, arg GatewayRecordedWorkflowRunsParams) ([]string, error)
 	GatewayRecoverChatInputs(ctx context.Context, arg GatewayRecoverChatInputsParams) error
 	GatewayRefreshCodingConnection(ctx context.Context, arg GatewayRefreshCodingConnectionParams) error
 	GatewayRegisterCopilotStudioAgent(ctx context.Context, arg GatewayRegisterCopilotStudioAgentParams) (GatewayRegisterCopilotStudioAgentRow, error)
+	GatewayRejectAgentChanges(ctx context.Context, arg GatewayRejectAgentChangesParams) error
+	// A write that is still in flight can no longer activate a deleted schedule.
+	GatewayRejectScheduleChanges(ctx context.Context, arg GatewayRejectScheduleChangesParams) error
+	// Undoes a reservation whose agent was refused before it became active.
+	GatewayReleaseAgent(ctx context.Context, arg GatewayReleaseAgentParams) error
+	GatewayReleaseClusterConnection(ctx context.Context, arg GatewayReleaseClusterConnectionParams) error
+	// The resource stays, but no longer uses a credential.
+	GatewayReleaseCredential(ctx context.Context, resourceID uuid.UUID) error
 	GatewayRenameChatSession(ctx context.Context, arg GatewayRenameChatSessionParams) (int64, error)
 	GatewayRenameCodingProject(ctx context.Context, arg GatewayRenameCodingProjectParams) (int64, error)
+	GatewayRenewClusterConnections(ctx context.Context, arg GatewayRenewClusterConnectionsParams) ([]GatewayRenewClusterConnectionsRow, error)
+	GatewayReportCluster(ctx context.Context, arg GatewayReportClusterParams) (bool, error)
+	GatewayRequestWorkflowRunStop(ctx context.Context, arg GatewayRequestWorkflowRunStopParams) (int64, error)
+	GatewayReserveCredential(ctx context.Context, arg GatewayReserveCredentialParams) (CredentialOperation, error)
+	GatewayReserveDelegatedRequest(ctx context.Context, arg GatewayReserveDelegatedRequestParams) (int64, error)
 	GatewayResolveCodingSession(ctx context.Context, arg GatewayResolveCodingSessionParams) (GatewayResolveCodingSessionRow, error)
 	GatewayResolvePermissions(ctx context.Context, arg GatewayResolvePermissionsParams) ([]GatewayResolvePermissionsRow, error)
 	GatewayResolveWorkspaceSlug(ctx context.Context, arg GatewayResolveWorkspaceSlugParams) (GatewayResolveWorkspaceSlugRow, error)
 	GatewayResourceBusy(ctx context.Context, identity string) (bool, error)
+	GatewayRestrictWorkflowSchedule(ctx context.Context, arg GatewayRestrictWorkflowScheduleParams) (WorkflowSchedule, error)
+	// Deletes every schedule of a workflow, or of an agent when workflow_name is empty.
+	GatewayRestrictWorkflowSchedules(ctx context.Context, arg GatewayRestrictWorkflowSchedulesParams) ([]string, error)
+	GatewayRetireActiveRecipientKey(ctx context.Context, installationID uuid.UUID) ([]string, error)
+	GatewayRetireClusterEnrollment(ctx context.Context, arg GatewayRetireClusterEnrollmentParams) (uuid.UUID, error)
+	GatewayRetireLostRecipientKeys(ctx context.Context, arg GatewayRetireLostRecipientKeysParams) ([]string, error)
+	GatewayRetiredScope(ctx context.Context, arg GatewayRetiredScopeParams) (GatewayRetiredScopeRow, error)
 	GatewayRetryWorkspaceProvisioning(ctx context.Context, arg GatewayRetryWorkspaceProvisioningParams) (int64, error)
 	GatewayRevokeScopedAPIKey(ctx context.Context, arg GatewayRevokeScopedAPIKeyParams) (int64, error)
 	GatewayRevokeWorkspaceCopilotStudioIntegrations(ctx context.Context, arg GatewayRevokeWorkspaceCopilotStudioIntegrationsParams) error
+	// Rows are useless soon after they expire, so each new one clears the old.
+	GatewaySaveAuthorization(ctx context.Context, arg GatewaySaveAuthorizationParams) (ProviderAuthorization, error)
 	GatewaySaveCodingSnapshot(ctx context.Context, arg GatewaySaveCodingSnapshotParams) (int64, error)
 	GatewaySaveCopilotStudioIntegration(ctx context.Context, arg GatewaySaveCopilotStudioIntegrationParams) (CopilotStudioIntegration, error)
 	GatewaySaveDelegationMCPSession(ctx context.Context, arg GatewaySaveDelegationMCPSessionParams) (int64, error)
 	GatewaySearchGroupedChatSessions(ctx context.Context, arg GatewaySearchGroupedChatSessionsParams) ([]GatewaySearchGroupedChatSessionsRow, error)
 	GatewaySeedCodingSnapshots(ctx context.Context) error
 	GatewaySessionMetadata(ctx context.Context, arg GatewaySessionMetadataParams) ([]GatewaySessionMetadataRow, error)
-	GatewaySetAgentUID(ctx context.Context, arg GatewaySetAgentUIDParams) error
+	GatewaySetAuthorizationState(ctx context.Context, arg GatewaySetAuthorizationStateParams) (int64, error)
 	GatewaySetChatSessionState(ctx context.Context, arg GatewaySetChatSessionStateParams) (interface{}, error)
+	GatewaySetClusterPlacement(ctx context.Context, arg GatewaySetClusterPlacementParams) error
+	GatewaySetCredentialProblem(ctx context.Context, arg GatewaySetCredentialProblemParams) (int64, error)
+	GatewaySetInstallationRemovalProblem(ctx context.Context, arg GatewaySetInstallationRemovalProblemParams) error
+	GatewaySetOrganizationRemovalProblem(ctx context.Context, arg GatewaySetOrganizationRemovalProblemParams) error
 	GatewaySetPurgeLockTimeout(ctx context.Context) error
 	GatewaySettleChatTitle(ctx context.Context, arg GatewaySettleChatTitleParams) error
+	GatewaySettleClosedCredential(ctx context.Context, arg GatewaySettleClosedCredentialParams) (int64, error)
+	// Make both flags agree with the cluster's answer, unless a later change replaced it.
+	GatewaySettleInheritance(ctx context.Context, arg GatewaySettleInheritanceParams) (int64, error)
 	// Only the tool's recorded receipt confirms an inline delivery. Steps it does
 	// not list return to the continuation path.
 	GatewaySettleReceipt(ctx context.Context, arg GatewaySettleReceiptParams) error
+	// Blocks changes to the member, but not other readers holding this lock.
+	GatewayShareActiveOrganizationMember(ctx context.Context, arg GatewayShareActiveOrganizationMemberParams) (string, error)
+	// A row stays while the cluster may still use the resource. Counts the resources
+	// the new selection drops.
+	GatewayStageInheritance(ctx context.Context, arg GatewayStageInheritanceParams) (int64, error)
+	GatewayStageWorkflowRevision(ctx context.Context, arg GatewayStageWorkflowRevisionParams) error
 	GatewayStepDeliveries(ctx context.Context, runUid string) ([]GatewayStepDeliveriesRow, error)
 	GatewayStepDestination(ctx context.Context, arg GatewayStepDestinationParams) (string, error)
 	// An admitted input of a live root chat that Stop has not fenced. Its author
@@ -269,13 +470,16 @@ type Querier interface {
 	// Stop fences every admitted input for good, so a delayed tool call of the
 	// interrupted turn can never act, even after the barrier clears.
 	GatewayStopChatInputs(ctx context.Context, arg GatewayStopChatInputsParams) error
+	// An older read never replaces a newer one, and none is kept for an agent that
+	// was replaced while it was being read.
+	GatewayStoreAgentCompute(ctx context.Context, arg GatewayStoreAgentComputeParams) error
 	GatewaySuppressSteps(ctx context.Context, arg GatewaySuppressStepsParams) error
 	GatewaySyncAgentChatSessionStatuses(ctx context.Context, arg GatewaySyncAgentChatSessionStatusesParams) error
 	GatewayTeamExists(ctx context.Context, arg GatewayTeamExistsParams) (bool, error)
-	GatewayTouchAgent(ctx context.Context, arg GatewayTouchAgentParams) (Agent, error)
 	GatewayTouchChatSessionParticipant(ctx context.Context, arg GatewayTouchChatSessionParticipantParams) error
 	GatewayTouchCodingSnapshot(ctx context.Context, arg GatewayTouchCodingSnapshotParams) (CodingSnapshot, error)
 	GatewayTouchCopilotStudio(ctx context.Context, arg GatewayTouchCopilotStudioParams) error
+	GatewayTrackWorkflowChange(ctx context.Context, arg GatewayTrackWorkflowChangeParams) error
 	GatewayTransferAgentOwner(ctx context.Context, arg GatewayTransferAgentOwnerParams) (AgentOwner, error)
 	GatewayTransitionWorkspaceProvisioning(ctx context.Context, arg GatewayTransitionWorkspaceProvisioningParams) (int64, error)
 	GatewayTryLockResource(ctx context.Context, identity string) (bool, error)
@@ -295,7 +499,26 @@ type Querier interface {
 	GatewayUpdateCopilotStudioRuntime(ctx context.Context, arg GatewayUpdateCopilotStudioRuntimeParams) error
 	GatewayUpsertChatSession(ctx context.Context, arg GatewayUpsertChatSessionParams) error
 	GatewayUpsertWorkspaceChatPreference(ctx context.Context, arg GatewayUpsertWorkspaceChatPreferenceParams) (WorkspaceChatPreference, error)
+	// Connection identities come from If-Match. Agent secret IDs were selected
+	// from the agent's own list.
+	GatewayWithdrawCredentials(ctx context.Context, arg GatewayWithdrawCredentialsParams) ([]uuid.UUID, error)
+	// Delete a workspace, one of its agents or an installation's shared resources.
+	GatewayWithdrawOwnedCredentials(ctx context.Context, arg GatewayWithdrawOwnedCredentialsParams) ([]uuid.UUID, error)
 	GatewayWorkflowDestinations(ctx context.Context, arg GatewayWorkflowDestinationsParams) ([]GatewayWorkflowDestinationsRow, error)
+	// A run started locally may not have been reported yet.
+	GatewayWorkflowFileBlocked(ctx context.Context, arg GatewayWorkflowFileBlockedParams) (bool, error)
+	GatewayWorkflowScheduleChangePending(ctx context.Context, arg GatewayWorkflowScheduleChangePendingParams) (bool, error)
+	GatewayWorkspaceRemoval(ctx context.Context, arg GatewayWorkspaceRemovalParams) (WorkspaceRemoval, error)
+	ObserveConfigurations(ctx context.Context, arg ObserveConfigurationsParams) error
+	PendingConfigurationDeletion(ctx context.Context, arg PendingConfigurationDeletionParams) (ConfigurationChange, error)
+	// The credential is stored, but the change still has to take effect.
+	RecordConfigurationRevision(ctx context.Context, arg RecordConfigurationRevisionParams) (ConfigurationChange, error)
+	ReserveConfiguration(ctx context.Context, arg ReserveConfigurationParams) (ConfigurationChange, error)
+	// Writes the event trail with the decision it describes, so a restart cannot
+	// lose the event and a repeated completion cannot add a second one.
+	SettleConfiguration(ctx context.Context, arg SettleConfigurationParams) (int64, error)
+	// A replay must not cancel the edit that replaced it.
+	UnsubmittedProviderEdit(ctx context.Context, arg UnsubmittedProviderEditParams) (UnsubmittedProviderEditRow, error)
 }
 
 var _ Querier = (*Queries)(nil)

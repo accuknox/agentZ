@@ -2,7 +2,7 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "manager.clusterFullname" . }}-manager-role
+  name: {{ include "manager.clusterFullname" . }}
   labels:
     {{- include "manager.labels" . | nindent 4 }}
 rules:
@@ -12,9 +12,19 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps", "persistentvolumeclaims", "pods", "secrets", "serviceaccounts", "services"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+  # Tells an agent's original volume from a replacement with the same name.
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get"]
   - apiGroups: [""]
     resources: ["pods/status"]
     verbs: ["patch"]
+  {{- if .Values.config.worker }}
+  # Keeps sandboxes away from the Kubernetes API, wherever it is served.
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["create", "get", "list", "patch", "update", "watch"]
@@ -85,10 +95,12 @@ rules:
       - list-workflows
       - publish-dashboard-data
       - put-artifact
+      - query-dashboard
       - receive-steps
       - set-workflowrun-status
       - start-workflow-run
       - submit-steps
+      - update-dashboard
       - update-workflow-schedule
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["guardrailconnections", "inferencepools", "inferenceproviders", "mcpconnections", "sandboxes"]
@@ -109,6 +121,8 @@ rules:
       - secrets/finalizers
       - skills/finalizers
       - workflowruns/finalizers
+      - workflows/finalizers
+      - workflowschedules/finalizers
     verbs: ["update"]
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["guardrailconnections/finalizers"]
@@ -120,6 +134,7 @@ rules:
       - guardrailconnections/status
       - guardrailpolicies/status
       - inferenceproviders/status
+      - installations/status
       - mcpconnections/status
       - sandboxes/status
       - secrets/status
@@ -139,13 +154,16 @@ rules:
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["tenants"]
-    verbs: ["get", "list", "patch", "update", "use", "watch"]
+    verbs: ["create", "get", "list", "patch", "update", "use", "watch"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["installations", "workspaces"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["workflows"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["workflowschedules"]
     verbs: ["create", "delete", "get", "list", "update", "watch"]
-  - apiGroups: ["agentz.accuknox.com"]
-    resources: ["workspaces"]
-    verbs: ["get", "list", "watch"]
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["gateways", "httproutes", "referencegrants"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
@@ -159,13 +177,13 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "manager.clusterFullname" . }}-manager-rolebinding
+  name: {{ include "manager.clusterFullname" . }}
   labels:
     {{- include "manager.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "manager.clusterFullname" . }}-manager-role
+  name: {{ include "manager.clusterFullname" . }}
 subjects:
   - kind: ServiceAccount
     name: {{ include "manager.serviceAccountName" . }}

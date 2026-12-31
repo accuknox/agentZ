@@ -23,6 +23,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/sinjector"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -32,16 +33,18 @@ import (
 // Defaulter sets shared defaults for Secret resources.
 //
 // +kubebuilder:object:generate=false
-type Defaulter struct{}
+type Defaulter struct {
+	allowed networkpolicy.Destinations
+}
 
 var _ admission.Defaulter[*agentzv1alpha1.Secret] = &Defaulter{}
 
 // ApplyDefaults stabilizes Secret spec values shared by the gateway and webhook.
-func ApplyDefaults(spec *agentzv1alpha1.SecretSpec) {
+func ApplyDefaults(spec *agentzv1alpha1.SecretSpec, allowed networkpolicy.Destinations) {
 	spec.Key = strings.TrimSpace(spec.Key)
 	spec.AgentRef.Name = strings.TrimSpace(spec.AgentRef.Name)
 
-	hosts, err := sinjector.ParseSecretHosts(spec.Hosts)
+	hosts, err := sinjector.ParseSecretHosts(spec.Hosts, allowed)
 	if err == nil {
 		spec.Hosts = hosts
 	}
@@ -60,7 +63,7 @@ func ApplyDefaults(spec *agentzv1alpha1.SecretSpec) {
 
 // Default applies defaults to one Secret resource.
 func (d *Defaulter) Default(_ context.Context, secret *agentzv1alpha1.Secret) error {
-	ApplyDefaults(&secret.Spec)
+	ApplyDefaults(&secret.Spec, d.allowed)
 	return nil
 }
 

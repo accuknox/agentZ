@@ -23,6 +23,8 @@ import listWorkflowSchedules from "../tools/list_workflow_schedules"
 import listWorkflows from "../tools/list_workflows"
 import memory from "../tools/memory"
 import publishDashboardData from "../tools/publish_dashboard_data"
+import queryDashboard from "../tools/query_dashboard"
+import updateDashboard from "../tools/update_dashboard"
 import reportProgress from "../tools/report_progress"
 import runSteps from "../tools/run_steps"
 import setWorkflowRunStatus from "../tools/set_workflowrun_status"
@@ -75,7 +77,7 @@ export default {
       deleteWorkflows(ctx),
       listWorkflowRuns,
       getWorkflowRun,
-      startWorkflowRun(ctx),
+      startWorkflowRun(ctx, inputs),
       cancelWorkflowRun,
       setWorkflowRunStatus(ctx),
       runSteps(ctx, inputs),
@@ -90,6 +92,8 @@ export default {
       listWorkflowSchedules,
       createDashboard,
       getDashboard,
+      queryDashboard,
+      updateDashboard(ctx),
       listDashboards,
       deleteDashboard(ctx),
       publishDashboardData(ctx),

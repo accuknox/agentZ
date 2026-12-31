@@ -41,7 +41,7 @@ type requestTarget struct {
 }
 
 // ParseSecretHosts validates secret hosts and returns stable values.
-func ParseSecretHosts(hosts []string) ([]string, error) {
+func ParseSecretHosts(hosts []string, allowed networkpolicy.Destinations) ([]string, error) {
 	if len(hosts) == 0 {
 		return nil, errors.New("at least one host is required")
 	}
@@ -56,8 +56,13 @@ func ParseSecretHosts(hosts []string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, err := SandboxHost(parsed.raw); err != nil {
+		destination, err := SandboxHost(parsed.raw, allowed)
+		if err != nil {
 			return nil, fmt.Errorf("invalid host %q: %w", host, err)
+		}
+		if destination.Kind == sandboxutil.HostKindService {
+			// Agents reach Services directly, so nothing could add the secret.
+			return nil, fmt.Errorf("invalid host %q: secrets cannot be sent to a service in the cluster", host)
 		}
 		if parsed.kind == hostCIDR && len(networkpolicy.PublicCIDRRule(parsed.prefix).ExceptCIDRs) > 0 {
 			return nil, fmt.Errorf("invalid host %q: must not span private or reserved addresses", host)
@@ -75,11 +80,11 @@ func ParseSecretHosts(hosts []string) ([]string, error) {
 
 // SandboxHost returns the Sandbox allowed host that admits egress to a
 // canonical secret host. A secret host is valid only if a Sandbox may allow it.
-func SandboxHost(host string) (sandboxutil.Host, error) {
+func SandboxHost(host string, allowed networkpolicy.Destinations) (sandboxutil.Host, error) {
 	if addr, err := netip.ParseAddr(host); err == nil {
 		host = netip.PrefixFrom(addr, addr.BitLen()).String()
 	}
-	return sandboxutil.ParseHost(host)
+	return sandboxutil.ParseHost(host, allowed)
 }
 
 // SecretHostMatches reports whether a CONNECT destination matches any

@@ -1,0 +1,102 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "internal/runtime/runtimepb/contract.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+service Workspaces {
+  option (contract) = 2;
+
+  rpc Provision(ProvisionWorkspaceRequest) returns (WorkspaceObservation);
+  rpc PrepareRemoval(WorkspaceRemoval) returns (WorkspaceObservation);
+  rpc Delete(WorkspaceRef) returns (WorkspaceObservation);
+  // ListInherited returns the organization resources of one kind on this
+  // cluster, with their consumers when the request names a Workspace.
+  rpc ListInherited(ListInheritedRequest) returns (InheritedPage);
+  // SelectInherited replaces everything a Workspace inherits, or nothing.
+  rpc SelectInherited(SelectInheritedRequest) returns (SelectInheritedResponse);
+}
+
+message WorkspaceRef {
+  string organization_id = 1;
+  string workspace_id = 2;
+  // Empty until the control plane first observes the Workspace.
+  string uid = 3;
+  string installation_id = 4;
+}
+
+message ProvisionWorkspaceRequest {
+  WorkspaceRef workspace = 1;
+  int64 attempt = 2;
+}
+
+message WorkspaceObservation {
+  enum State {
+    PENDING = 0;
+    READY = 1;
+    FAILED = 2;
+    DELETED = 3;
+    SETTLED = 4;
+  }
+  string uid = 1;
+  State state = 2;
+  string message = 3;
+}
+
+message ListInheritedRequest {
+  WorkspaceRef workspace = 1;
+  // An OrganizationResourceKind, such as Sandbox.
+  string kind = 2;
+  string after = 3;
+}
+
+message InheritedPage {
+  repeated InheritedResource items = 1;
+  // Pass as after to continue. Empty on the last page.
+  string next = 2;
+}
+
+message InheritedResource {
+  string name = 1;
+  bytes status_json = 2;
+  repeated InheritedConsumer consumers = 3;
+  // Empty when people know the resource by its name.
+  string display_name = 4;
+}
+
+message InheritedConsumer {
+  string kind = 1;
+  string name = 2;
+}
+
+message SelectInheritedRequest {
+  WorkspaceRef workspace = 1;
+  // Increases with every change, so a delayed request cannot undo a later one.
+  int64 revision = 2;
+  repeated InheritedNames selections = 3;
+}
+
+message InheritedNames {
+  string kind = 1;
+  repeated string names = 2;
+}
+
+message SelectInheritedResponse {}
+
+message WorkspaceRemoval {
+  WorkspaceRef workspace = 1;
+  string actor_id = 2;
+  repeated OwnedResource resources = 3;
+  // The control plane has collected all agent deletion receipts.
+  bool agents_removed = 4;
+}
+
+message OwnedResource {
+  string kind = 1;
+  string name = 2;
+  string uid = 3;
+  // Identifies an inert creation whose UID was never received.
+  string resource_id = 4;
+}

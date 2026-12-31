@@ -180,6 +180,50 @@ func (e *Environments) Resolve(ctx context.Context, hash string) (Environment, e
 	return e.resolve(ctx, hash, nil)
 }
 
+// Probe builds a small environment for arch, tagged name. The image is empty
+// until the build completes. Sweeps ignore the tag, so callers Unprobe.
+func (e *Environments) Probe(ctx context.Context, name, arch string) (string, error) {
+	options, err := e.registryOptions(ctx)
+	if err != nil {
+		return "", err
+	}
+	descriptor, err := remote.Head(e.repo.Tag(name), options...)
+	if err == nil {
+		return e.repo.Digest(descriptor.Digest.String()).String(), nil
+	}
+	if !notFound(err) {
+		return "", fmt.Errorf("get %s: %w", name, err)
+	}
+	failure, err := e.ensureBuild(ctx, name, arch, func(name, arch string) *batchv1.Job {
+		job := e.buildJob(name, name, arch, []string{"hello"})
+		job.Spec.Suspend = nil
+		return job
+	})
+	if err != nil {
+		return "", err
+	}
+	if failure != "" {
+		return "", errors.New(failure)
+	}
+	return "", nil
+}
+
+// Unprobe deletes the image Probe tagged name.
+func (e *Environments) Unprobe(ctx context.Context, name string) error {
+	options, err := e.registryOptions(ctx)
+	if err != nil {
+		return err
+	}
+	descriptor, err := remote.Head(e.repo.Tag(name), options...)
+	if err == nil {
+		err = remote.Delete(e.repo.Digest(descriptor.Digest.String()), options...)
+	}
+	if err != nil && !notFound(err) {
+		return fmt.Errorf("delete %s: %w", name, err)
+	}
+	return nil
+}
+
 // resolve returns the environment for hash and starts each missing build
 // with build, when given.
 func (e *Environments) resolve(ctx context.Context, hash string, build func(name, arch string) *batchv1.Job) (Environment, error) {
@@ -464,8 +508,19 @@ func (e *Environments) buildJob(name, hash, arch string, packages []string) *bat
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: e.config.Namespace, Labels: labels},
 		Spec: batchv1.JobSpec{
-			Suspend:                 new(true),
-			BackoffLimit:            new(int32(0)),
+			Suspend:      new(true),
+			BackoffLimit: new(int32(0)),
+			// An eviction or a lost node says nothing about the packages, so the
+			// build starts again. Any other failure is final.
+			PodFailurePolicy: &batchv1.PodFailurePolicy{
+				Rules: []batchv1.PodFailurePolicyRule{{
+					Action: batchv1.PodFailurePolicyActionIgnore,
+					OnPodConditions: []batchv1.PodFailurePolicyOnPodConditionsPattern{{
+						Type:   corev1.DisruptionTarget,
+						Status: corev1.ConditionTrue,
+					}},
+				}},
+			},
 			ActiveDeadlineSeconds:   new(int64(30 * 60)),
 			TTLSecondsAfterFinished: new(int32(60 * 60)),
 			Template: corev1.PodTemplateSpec{

@@ -1,9 +1,10 @@
 "use client"
 
+import { UnsupportedReason, useUnsupported } from "@/components/cluster-features"
 import { LoadingButton } from "@/components/interior/loading-button"
 import * as React from "react"
 import { queryOptions, useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query"
-import { FilePlus2, FolderPlus, RefreshCw, Search, X, CircleAlert } from "lucide-react"
+import { FilePlus2, FolderPlus, RefreshCw, Search, X, CircleAlert, Info } from "lucide-react"
 import { useReducedMotion } from "@/hooks/use-media-query"
 import { FileTree } from "@/components/ai-elements/file-tree"
 import { type FileTab, useFileWorkspace } from "./file-workspace-store"
@@ -80,41 +81,52 @@ export function FilesWorkspace({
     })
   )
 
+  let content: React.ReactNode
+  if (rootQuery.isPending) {
+    content = (
+      <div
+        aria-live="polite"
+        className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground"
+        role="status"
+      >
+        <Spinner /> Loading workspace...
+      </div>
+    )
+  } else if (rootQuery.isError) {
+    content = (
+      <div className="flex h-full items-center justify-center">
+        <Alert className="px-6" variant="destructive">
+          <CircleAlert aria-hidden="true" />
+          <AlertTitle>Files unavailable</AlertTitle>
+          <AlertDescription className="mt-1">
+            <UnsupportedReason feature="Interactive">
+              The agent workspace could not be reached.
+            </UnsupportedReason>
+          </AlertDescription>
+          <Button className="mt-3" onClick={() => void rootQuery.refetch()} size="sm">
+            <RefreshCw /> Retry
+          </Button>
+        </Alert>
+      </div>
+    )
+  } else {
+    content = (
+      <WorkspaceBody
+        agentName={agentName}
+        editorOpen={editorOpen}
+        explorerWidth={explorerWidth}
+        onEditorOpenChange={onEditorOpenChange}
+        reducedMotion={reducedMotion}
+        root={rootQuery.data}
+        workspaceWidth={width}
+        workspaceId={workspaceId}
+      />
+    )
+  }
+
   return (
     <div ref={workspace} className="relative h-full min-h-0 w-full overflow-hidden bg-background">
-      {rootQuery.isPending ? (
-        <div
-          aria-live="polite"
-          className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground"
-          role="status"
-        >
-          <Spinner /> Loading workspace…
-        </div>
-      ) : rootQuery.isError ? (
-        <div className="flex h-full items-center justify-center">
-          <Alert className="px-6" variant="destructive">
-            <CircleAlert aria-hidden="true" />
-            <AlertTitle>Files unavailable</AlertTitle>
-            <AlertDescription className="mt-1">
-              The agent workspace could not be reached.
-            </AlertDescription>
-            <Button className="mt-3" onClick={() => void rootQuery.refetch()} size="sm">
-              <RefreshCw /> Retry
-            </Button>
-          </Alert>
-        </div>
-      ) : (
-        <WorkspaceBody
-          agentName={agentName}
-          editorOpen={editorOpen}
-          explorerWidth={explorerWidth}
-          onEditorOpenChange={onEditorOpenChange}
-          reducedMotion={reducedMotion}
-          root={rootQuery.data}
-          workspaceWidth={width}
-          workspaceId={workspaceId}
-        />
-      )}
+      {content}
     </div>
   )
 }
@@ -171,6 +183,9 @@ function WorkspaceBody({
       searchQueryKey,
     }
   )
+
+  const unsupported = useUnsupported("AgentFiles")
+  const locked = movePending || unsupported !== undefined
 
   const dirty = Object.values(drafts).some((draft) => draft.dirty)
   const selected = rootState?.selected ?? null
@@ -239,7 +254,7 @@ function WorkspaceBody({
   if (results.isFetching || search.trim() !== searchQuery)
     searchResults = (
       <div role="status" className="flex items-center gap-2 p-3 text-xs text-muted-foreground">
-        <Spinner /> Searching files…
+        <Spinner /> Searching files...
       </div>
     )
   else if (results.error)
@@ -304,7 +319,7 @@ function WorkspaceBody({
             <TooltipTrigger asChild>
               <Button
                 aria-label="New file"
-                disabled={movePending}
+                disabled={locked}
                 onClick={() => setAction({ kind: "file", parent: rootPath })}
                 size="icon-sm"
                 variant="ghost"
@@ -318,7 +333,7 @@ function WorkspaceBody({
             <TooltipTrigger asChild>
               <Button
                 aria-label="New folder"
-                disabled={movePending}
+                disabled={locked}
                 onClick={() => setAction({ kind: "directory", parent: rootPath })}
                 size="icon-sm"
                 variant="ghost"
@@ -343,6 +358,12 @@ function WorkspaceBody({
             <RefreshCw />
           </LoadingButton>
         </div>
+        {unsupported ? (
+          <Alert variant="info" className="shrink-0 rounded-none border-x-0 px-3 py-2">
+            <Info aria-hidden="true" />
+            <AlertDescription>{unsupported}</AlertDescription>
+          </Alert>
+        ) : null}
         {moveOperation ? (
           <div
             aria-live="polite"
@@ -363,7 +384,7 @@ function WorkspaceBody({
           <Search className="pointer-events-none absolute top-2.5 left-4.5 size-3.5 text-muted-foreground" />
           <Input
             aria-label="Find a file"
-            placeholder="Find a file…"
+            placeholder="Find a file..."
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             onKeyDown={(event) => {
@@ -398,13 +419,13 @@ function WorkspaceBody({
               aria-busy={movePending}
               className="rounded-none border-0 bg-transparent"
               onDragOver={(event) => {
-                if (movePending || !event.dataTransfer.types.includes(fileDragType)) return
+                if (locked || !event.dataTransfer.types.includes(fileDragType)) return
                 event.preventDefault()
                 event.dataTransfer.dropEffect = "move"
               }}
               onDrop={(event) => {
                 event.preventDefault()
-                if (movePending) return
+                if (locked) return
                 moveFile(event.dataTransfer.getData(fileDragType), rootPath)
               }}
               onSelect={(path) => openFile({ name: path.slice(path.lastIndexOf("/") + 1), path })}

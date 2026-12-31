@@ -38,38 +38,18 @@ var workflowRunScheduleCmd = &cli.Command{
 			Config:   cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
-			Name:     "agent-name",
-			Usage:    "Target agent name",
+			Name:     "schedule-uid",
+			Usage:    "UID of the owning WorkflowSchedule",
 			Required: true,
 			Config:   cli.StringConfig{TrimSpace: true},
-		},
-		&cli.StringFlag{
-			Name:     "workflow-name",
-			Usage:    "Target workflow name",
-			Required: true,
-			Config:   cli.StringConfig{TrimSpace: true},
-		},
-		&cli.StringFlag{
-			Name:   "inputs-json",
-			Usage:  "JSON value copied into the WorkflowRun spec",
-			Value:  "null",
-			Config: cli.StringConfig{TrimSpace: true},
-		},
-		&cli.Int32Flag{
-			Name:     "timeout-seconds",
-			Usage:    "WorkflowRun execution timeout in seconds",
-			Required: true,
 		},
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {
 		err := workflow.RunSchedule(ctx, workflow.Config{
-			Namespace:      c.String("namespace"),
-			JobName:        c.String("job-name"),
-			ScheduleName:   c.String("schedule-name"),
-			AgentName:      c.String("agent-name"),
-			WorkflowName:   c.String("workflow-name"),
-			InputsJSON:     c.String("inputs-json"),
-			TimeoutSeconds: c.Int32("timeout-seconds"),
+			Namespace:    c.String("namespace"),
+			JobName:      c.String("job-name"),
+			ScheduleName: c.String("schedule-name"),
+			ScheduleUID:  c.String("schedule-uid"),
 		})
 		if errors.Is(err, workflow.ErrRunUnsuccessful) {
 			return cli.Exit(err, workflow.RunUnsuccessfulExitCode)

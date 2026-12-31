@@ -90,8 +90,10 @@ var cmd = &cli.Command{
 		subcommands.MigrateCmd,
 		subcommands.GatewayCmd,
 		subcommands.ObserverCmd,
+		subcommands.PreflightCmd,
 		subcommands.SkillCmd,
 		subcommands.SinjectorCmd,
+		subcommands.WorkerCmd,
 		subcommands.WorkflowCmd,
 	},
 	Before: func(ctx context.Context, c *cli.Command) (context.Context, error) {

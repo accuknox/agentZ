@@ -3,13 +3,16 @@ package sinjector
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
+
+	"github.com/accuknox/agentz/internal/networkpolicy"
 )
 
 func TestDestinationsPermitOnlySandboxHosts(t *testing.T) {
 	t.Parallel()
 	hosts := []string{"api.example.com", "*.github.com", "**.example.org", "203.0.113.0/24"}
-	allowed, err := parseDestinations(hosts)
+	allowed, err := parseDestinations(hosts, networkpolicy.Destinations{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +33,7 @@ func TestDestinationsPermitOnlySandboxHosts(t *testing.T) {
 		"[::1]:443":                              false,
 	}
 	for authority, want := range permitted {
-		if got := allowed.network(authority) != ""; got != want {
+		if _, got := allowed.route(authority); got != want {
 			t.Errorf("target %q permitted = %v, want %v", authority, got, want)
 		}
 	}
@@ -42,7 +45,7 @@ func TestProxyRefusesPlatformDestinations(t *testing.T) {
 	t.Parallel()
 	upstream := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(upstream.Close)
-	allowed, err := parseDestinations([]string{"0.0.0.0/0", "::/0"})
+	allowed, err := parseDestinations([]string{"0.0.0.0/0", "::/0"}, networkpolicy.Destinations{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,12 +102,50 @@ func TestProxyPublicDomainNetworks(t *testing.T) {
 		{[]string{"::/0"}, "openbao.openbao.svc.cluster.local:8200", ""},
 	}
 	for _, tc := range cases {
-		allowed, err := parseDestinations(tc.hosts)
+		allowed, err := parseDestinations(tc.hosts, networkpolicy.Destinations{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := allowed.network(tc.target); got != tc.want {
-			t.Errorf("hosts %v CONNECT %s uses %q, want %q", tc.hosts, tc.target, got, tc.want)
+		if got, _ := allowed.route(tc.target); got.network != tc.want {
+			t.Errorf("hosts %v CONNECT %s uses %q, want %q", tc.hosts, tc.target, got.network, tc.want)
+		}
+	}
+}
+
+type destinationDial struct {
+	authority, resolved string
+	want                bool
+}
+
+// TestPrivateDestinationsNeedTheirOwnGrant keeps a public grant from reaching a
+// private address, whatever the destination resolves to.
+func TestPrivateDestinationsNeedTheirOwnGrant(t *testing.T) {
+	t.Parallel()
+	allowed, err := parseDestinations(
+		[]string{"llm.corp.internal", "10.20.0.0/16", "0.0.0.0/0", "8.0.0.0/5"},
+		networkpolicy.Destinations{
+			Private:        true,
+			ProtectedAddrs: []netip.Addr{netip.MustParseAddr("10.20.0.1")},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dials := []destinationDial{
+		{"llm.corp.internal:443", "10.9.0.4:443", true},
+		{"10.20.3.4:443", "10.20.3.4:443", true},
+		{"10.20.0.1:443", "10.20.0.1:443", false},
+		{"10.20.3.4:8200", "10.20.3.4:8200", false},
+		{"llm.corp.internal:80", "169.254.169.254:80", false},
+		{"10.30.0.4:443", "10.30.0.4:443", false},
+		{"news.example.com:443", "10.9.0.4:443", false},
+		{"news.example.com:443", "203.0.113.7:443", true},
+	}
+	for _, tt := range dials {
+		route, ok := allowed.route(tt.authority)
+		got := ok && route.allowed.CheckDial(stripPort(tt.authority), netip.MustParseAddrPort(tt.resolved)) == nil
+		if got != tt.want {
+			t.Errorf("CONNECT %s resolving to %s admitted = %v, want %v", tt.authority, tt.resolved, got, tt.want)
 		}
 	}
 }

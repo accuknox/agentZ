@@ -43,7 +43,10 @@ async function WorkspaceSkills({
           organizationName: scope.scope.organization.name,
           workspaceName: scope.workspace.name,
         }}
-        workspaceId={scope.workspace.id}
+        scope={{
+          organizationId: scope.scope.organization.id,
+          workspaceId: scope.workspace.id,
+        }}
       />
     </>
   )

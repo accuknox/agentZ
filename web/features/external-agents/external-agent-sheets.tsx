@@ -15,6 +15,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 import { AdministrationState } from "@/components/administration"
+import { useUnsupported } from "@/components/cluster-features"
 import { LensSourceIcon } from "@/components/lens-source-options"
 import { UserAvatar } from "@/components/ui/avatar"
 import { TruncatedText } from "@/components/ui/tooltip"
@@ -24,7 +25,7 @@ import { SetupCommand } from "@/components/interior/setup-command"
 import { RequestError } from "@/components/request-error"
 import { LoadingButton } from "@/components/interior/loading-button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
-import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import {
@@ -249,7 +250,7 @@ export function ExternalAgentDetails({
 
 export function ExternalAgentEditor({
   editor,
-  workspaceId,
+  workspace,
   canManageCopilotStudio,
   orgSlug,
   workspaceSlug,
@@ -257,7 +258,7 @@ export function ExternalAgentEditor({
   onSaved,
 }: {
   editor: ExternalAgentEditorState
-  workspaceId: string
+  workspace: Workspace
   canManageCopilotStudio: boolean
   orgSlug: string
   workspaceSlug: string
@@ -265,6 +266,9 @@ export function ExternalAgentEditor({
   onSaved: (clientId: string) => void
 }) {
   const agent = editor.kind === "agent" ? editor.agent : undefined
+  const kinds = workspace.installation_id
+    ? agentKindOptions.filter((kind) => kind !== "microsoft-copilot-studio")
+    : agentKindOptions
   const [createdConnection, setCreatedConnection] =
     useState<Pick<CopilotStudioIntegration, "id" | "name">>()
   const environment =
@@ -318,7 +322,7 @@ export function ExternalAgentEditor({
                       </SelectTrigger>
                       <SelectContent>
                         <SelectGroup>
-                          {agentKindOptions.map((value) => (
+                          {kinds.map((value) => (
                             <SelectItem
                               key={value}
                               value={value}
@@ -343,7 +347,7 @@ export function ExternalAgentEditor({
             <div className="shrink-0 px-4 pb-4">
               {canManageCopilotStudio ? (
                 <CopilotStudio
-                  workspaceId={workspaceId}
+                  workspaceId={workspace.id}
                   orgSlug={orgSlug}
                   workspaceSlug={workspaceSlug}
                   integrationId={environment?.id}
@@ -427,6 +431,7 @@ export function ExternalAgentEditor({
 }
 
 function AgentSetup({ agent }: { agent: ExternalAgent }) {
+  const unsupported = useUnsupported("Delegations")
   const [os, setOS] = useState("linux")
   if (agent.kind === "microsoft-copilot-studio")
     return (
@@ -505,6 +510,13 @@ function AgentSetup({ agent }: { agent: ExternalAgent }) {
       "Sign in and choose models for desktop conversations. MCP access is separate."
   return (
     <FieldGroup className="p-4 pt-0">
+      {unsupported ? (
+        <Alert variant="info">
+          <Info aria-hidden="true" />
+          <AlertTitle>Models and MCP servers are unavailable to this agent</AlertTitle>
+          <AlertDescription>{unsupported}</AlertDescription>
+        </Alert>
+      ) : null}
       {!agent.own ? (
         <Alert variant="info">
           <Info aria-hidden="true" />

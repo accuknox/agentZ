@@ -1,103 +1,116 @@
 "use server"
 
 import "server-only"
-import { startOAuth } from "@/data/oauth"
-import type { PendingOAuthOperation } from "@/lib/mcp-oauth"
+import { startedAuthorization, type OAuthStart } from "@/data/oauth"
 import { invalidForm, gatewayAction, serverCall } from "@/data/gateway"
 
 import { updateTag } from "next/cache"
+import * as z from "zod"
 import {
+  cancelMcpConnectionCredential,
+  cancelMcpConnectionReplacement,
   createMcpConnection,
   getMcpConnection,
   reauthenticateMcpConnection,
+  startMcpConnectionAuthorization,
+  startMcpConnectionReauthorization,
   deleteMcpConnection,
+  prepareMcpConnectionCredential,
+  prepareMcpConnectionReplacement,
+  submitMcpConnectionCredential,
+  submitMcpConnectionReplacement,
+  type Credential,
+  type PreparedCredential,
   type Error as GatewayError,
-  type McpConnectionAuthLocation,
 } from "@/lib/gateway/client"
-import { zMcpConnectionName } from "@/lib/gateway/client/zod.gen"
-import { defaultMcpAuthLocation, mcpFormSchema, type McpFormInput } from "@/lib/validation/mcp"
+import {
+  zCredentialPurpose,
+  zMcpConnectionName,
+  zPrepareMcpConnectionCredentialRequest,
+  zPrepareMcpConnectionReplacementRequest,
+  zStartMcpConnectionAuthorizationRequestWritable,
+  zStartMcpConnectionReauthorizationRequestWritable,
+  zSubmitCredentialRequest,
+} from "@/lib/gateway/client/zod.gen"
+import { mcpFormSchema, type McpFormInput } from "@/lib/validation/mcp"
 import { mcpsTag } from "@/data/cache"
 import type { FormState } from "@/data/types"
-import { activateOrganization } from "@/data/organizations"
+import type { ManualClient } from "@/features/credentials/use-provider-sign-in"
+import { mcpOAuthCallbackURL } from "@/lib/mcp-oauth-callback-url"
 import type { GatewayScope } from "@/lib/gateway/call"
+import {
+  serverSettings,
+  type McpReplacement,
+  type McpServerSettings,
+  type McpSignInSettings,
+} from "./sealing"
 
 export type McpResult =
   | { error: GatewayError }
   | { success: true }
   | { status: "oauth_pending"; oauth: { flowId: string; url: string } }
 
-async function startConnectionOAuth(
-  organizationId: string,
-  operation: PendingOAuthOperation
-): Promise<McpResult> {
-  // The OAuth callback verifies the active organization against the initiating session.
-  if (!(await activateOrganization(organizationId))) {
-    return { error: { code: "FORBIDDEN", message: "Organization access is unavailable." } }
-  }
-  return startOAuth(operation)
+/** Starts a provider sign-in where the connection will run. */
+export async function startMcpSignInAction(
+  scope: GatewayScope,
+  { auth, endpoint, name }: McpSignInSettings,
+  id: string,
+  client?: Partial<ManualClient>
+): Promise<OAuthStart> {
+  const { data, error } = await gatewayAction(
+    scope,
+    zStartMcpConnectionAuthorizationRequestWritable,
+    { auth, client, endpoint, id, name, redirect_url: mcpOAuthCallbackURL() },
+    "MCP configuration is invalid",
+    [],
+    (call, body) => startMcpConnectionAuthorization({ ...call, body })
+  )
+  return error ? { error } : startedAuthorization(scope, data)
 }
 
-function authLocationFromInputs(
-  name?: string,
-  prefix?: string
-): McpConnectionAuthLocation | undefined {
-  if (!name) return undefined
-  return { header: { name, ...(prefix !== undefined && { prefix }) } }
+export async function restartMcpSignInAction(
+  scope: GatewayScope,
+  name: string,
+  revision: string,
+  id: string,
+  client?: Partial<ManualClient>
+): Promise<OAuthStart> {
+  const { data, error } = await gatewayAction(
+    scope,
+    zStartMcpConnectionReauthorizationRequestWritable.extend({ name: zMcpConnectionName }),
+    { client, id, name, redirect_url: mcpOAuthCallbackURL(), revision },
+    "This request is invalid",
+    [],
+    (call, { name, ...body }) =>
+      startMcpConnectionReauthorization({ ...call, path: { name }, body })
+  )
+  return error ? { error } : startedAuthorization(scope, data)
 }
 
 export async function submitScopedMcpFormAction(
   scope: GatewayScope,
+  operation: string,
   action: McpFormInput
 ): Promise<McpResult> {
   const parsed = mcpFormSchema.safeParse(action)
   if (!parsed.success)
     return { error: invalidForm("MCP configuration is invalid", parsed.error.issues) }
   const values = parsed.data
-  const endpoint = {
-    url: values.endpoint_url,
-    timeout: values.endpoint_timeout,
-    insecure_skip_verify: false,
-    headers: Object.fromEntries(values.extra_headers.map(({ key, value }) => [key, value])),
-  }
   if (values.auth_mode === "oauth") {
-    return startConnectionOAuth(scope.organizationId, {
-      kind: "create",
-      workspaceId: scope.workspaceId,
-      form: {
-        name: values.name,
-        endpoint,
-        authMode: "oauth",
-        oauth: {
-          issuer: values.oauth_issuer,
-          authorizationEndpoint: values.oauth_authorization_endpoint,
-          tokenEndpoint: values.oauth_token_endpoint,
-          registrationEndpoint: values.oauth_registration_endpoint,
-          resource: values.oauth_resource,
-          scopes: values.oauth_scopes.length > 0 ? values.oauth_scopes : undefined,
-          location: authLocationFromInputs(
-            values.oauth_location_header_name,
-            values.oauth_location_header_prefix
-          ),
-          clientId: values.oauth_client_id,
-          clientSecret: values.oauth_client_secret,
-        },
-      },
-    })
+    return { error: { code: "oauth_required", message: "Sign in to the provider first." } }
   }
   const token = values.auth_mode === "bearer" ? values.bearer_token : undefined
-  const location =
-    authLocationFromInputs(
-      values.bearer_location_header_name,
-      values.bearer_location_header_prefix
-    ) ?? defaultMcpAuthLocation
+  const { name, endpoint, location } = serverSettings(values)
+  const call = serverCall(scope)
   const result = await createMcpConnection({
+    ...call,
+    headers: { ...call.headers, "Idempotency-Key": operation },
     body: {
-      name: values.name,
+      name,
       endpoint,
       auth: token ? { bearer: { location } } : {},
       credentials: token ? { bearer: { token } } : {},
     },
-    ...serverCall(scope.workspaceId, scope.organizationId),
   })
   if (result.error) return { error: result.error }
 
@@ -109,67 +122,143 @@ export async function deleteScopedMcpFormAction(
   scope: GatewayScope,
   name: string,
   _: FormState,
-  _formData: FormData
+  formData: FormData
 ): Promise<FormState> {
   const { error } = await gatewayAction(
     scope,
-    zMcpConnectionName,
-    name,
-    "Invalid MCP name",
+    z.object({ name: zMcpConnectionName, operation: z.uuid(), revision: z.string().min(1) }),
+    { name, operation: formData.get("operation"), revision: formData.get("revision") },
+    "Reload this page before deleting the connection",
     [mcpsTag],
-    (call, name) => deleteMcpConnection({ ...call, path: { name } })
+    (call, { name, operation, revision }) =>
+      deleteMcpConnection({
+        ...call,
+        headers: { ...call.headers, "Idempotency-Key": operation, "If-Match": revision },
+        path: { name },
+      })
   )
   return error ? { error } : { success: true }
 }
-export async function reauthenticateMcpAction(
-  { organizationId, workspaceId }: GatewayScope,
+
+/** Authorizes a new connection for the browser to encrypt. It never receives the token. */
+export async function prepareMcpAction(
+  scope: GatewayScope,
+  id: string,
+  { name, endpoint, location }: McpServerSettings
+): Promise<{ prepared: PreparedCredential } | { error: GatewayError }> {
+  const { data, error } = await gatewayAction(
+    scope,
+    zPrepareMcpConnectionCredentialRequest,
+    { id, name, endpoint, auth: { location } },
+    "MCP configuration is invalid",
+    [],
+    (call, body) => prepareMcpConnectionCredential({ ...call, body })
+  )
+  return error ? { error } : { prepared: data }
+}
+
+const submissionSchema = zSubmitCredentialRequest.extend({ id: z.uuid() })
+
+/** Relays an encrypted token. */
+export async function submitMcpAction(
+  scope: GatewayScope,
+  id: string,
+  envelope: string
+): Promise<{ credential: Credential } | { error: GatewayError }> {
+  const { data, error } = await gatewayAction(
+    scope,
+    submissionSchema,
+    { id, envelope },
+    "The encrypted token is invalid",
+    [mcpsTag],
+    (call, { id, envelope }) =>
+      submitMcpConnectionCredential({ ...call, path: { credentialId: id }, body: { envelope } })
+  )
+  return error ? { error } : { credential: data }
+}
+
+export async function prepareMcpReplacementAction(
+  scope: GatewayScope,
+  id: string,
+  { expectedRevision, name }: McpReplacement
+): Promise<{ prepared: PreparedCredential } | { error: GatewayError }> {
+  const { data, error } = await gatewayAction(
+    scope,
+    zPrepareMcpConnectionReplacementRequest.extend({ name: zMcpConnectionName }),
+    { expected_revision: expectedRevision, id, name },
+    "This request is invalid",
+    [],
+    (call, { name, ...body }) => prepareMcpConnectionReplacement({ ...call, path: { name }, body })
+  )
+  return error ? { error } : { prepared: data }
+}
+
+export async function submitMcpReplacementAction(
+  scope: GatewayScope,
   name: string,
-  resourceVersion: string,
-  token: string,
-  clientId?: string,
-  clientSecret?: string
+  id: string,
+  envelope: string
+): Promise<{ credential: Credential } | { error: GatewayError }> {
+  const { data, error } = await gatewayAction(
+    scope,
+    submissionSchema.extend({ name: zMcpConnectionName }),
+    { id, envelope, name },
+    "The encrypted token is invalid",
+    [mcpsTag],
+    (call, { id, envelope, name }) =>
+      submitMcpConnectionReplacement({
+        ...call,
+        path: { name, credentialId: id },
+        body: { envelope },
+      })
+  )
+  return error ? { error } : { credential: data }
+}
+
+export async function cancelMcpCredentialAction(
+  scope: GatewayScope,
+  _: FormState,
+  formData: FormData
+): Promise<FormState> {
+  const { error } = await gatewayAction(
+    scope,
+    z.object({ id: z.uuid(), name: zMcpConnectionName, purpose: zCredentialPurpose }),
+    formData,
+    "This request is invalid",
+    [mcpsTag],
+    (call, { id, name, purpose }) =>
+      purpose === "create"
+        ? cancelMcpConnectionCredential({ ...call, path: { credentialId: id } })
+        : cancelMcpConnectionReplacement({ ...call, path: { name, credentialId: id } })
+  )
+  return error ? { error } : { success: true }
+}
+
+export async function reauthenticateMcpAction(
+  scope: GatewayScope,
+  name: string,
+  operation: string,
+  revision: string,
+  token: string
 ): Promise<McpResult> {
-  const call = serverCall(workspaceId, organizationId)
+  const call = serverCall(scope)
   const loaded = await getMcpConnection({
     path: { name },
-    query: { scope: workspaceId ? "Workspace" : "Organisation" },
+    query: { scope: scope.workspaceId ? "Workspace" : "Organisation" },
     ...call,
   })
   if (loaded.error) return { error: loaded.error }
   const connection = loaded.data
   if (!connection.can_reauthenticate)
     return { error: { code: "forbidden", message: "You cannot re-authenticate this connection." } }
-  if (connection.resource_version !== resourceVersion) {
+  if (connection.revision !== revision) {
     return { error: { code: "conflict", message: "Connection changed. Reload before retrying." } }
   }
-  if (connection.auth.oauth) {
-    const oauth = connection.auth.oauth
-    return startConnectionOAuth(organizationId, {
-      kind: "reauthenticate",
-      resourceVersion,
-      workspaceId,
-      form: {
-        name,
-        endpoint: connection.endpoint,
-        authMode: "oauth",
-        oauth: {
-          issuer: oauth.issuer,
-          authorizationEndpoint: oauth.authorization_endpoint,
-          tokenEndpoint: oauth.token_endpoint,
-          registrationEndpoint: oauth.registration_endpoint,
-          resource: oauth.resource,
-          scopes: oauth.scopes,
-          location: oauth.location,
-          clientId,
-          clientSecret,
-        },
-      },
-    })
-  }
   const saved = await reauthenticateMcpConnection({
-    path: { name },
-    body: { resource_version: resourceVersion, credentials: { bearer: { token } } },
     ...call,
+    headers: { ...call.headers, "Idempotency-Key": operation, "If-Match": revision },
+    path: { name },
+    body: { credentials: { bearer: { token } } },
   })
   if (saved.error) return { error: saved.error }
   updateTag(mcpsTag)

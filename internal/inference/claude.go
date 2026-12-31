@@ -18,6 +18,7 @@ import (
 	"golang.org/x/oauth2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/accuknox/agentz/internal/oauth"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -53,7 +54,7 @@ func refreshClaudeSubscription(ctx context.Context, client *http.Client, record 
 		"client_id":     claudeClientID,
 		"grant_type":    "refresh_token",
 		"refresh_token": record.Token.RefreshToken,
-		"scope":         "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload",
+		"scope":         claudeScopes,
 	})
 	if err != nil {
 		return SubscriptionRecord{}, err
@@ -63,8 +64,8 @@ func refreshClaudeSubscription(ctx context.Context, client *http.Client, record 
 		return SubscriptionRecord{}, fmt.Errorf("refresh Claude token: %w", err)
 	}
 	var token claudeTokens
-	if err := json.Unmarshal(payload, &token); err != nil {
-		return SubscriptionRecord{}, fmt.Errorf("decode Claude refresh response: %w", err)
+	if json.Unmarshal(payload, &token) != nil {
+		return SubscriptionRecord{}, fmt.Errorf("%w: claude token response is not valid JSON", oauth.ErrOutcomeUnknown)
 	}
 	if token.AccessToken == "" || token.ExpiresIn <= 0 || token.ExpiresIn > 31536000 {
 		return SubscriptionRecord{}, errors.New("invalid Claude refresh response")
@@ -100,26 +101,28 @@ func claudeOAuthRequest(ctx context.Context, client *http.Client, method, endpoi
 		req.Header.Set("Authorization", "Bearer "+accessToken)
 		req.Header.Set("Cache-Control", "no-cache")
 	}
-	oauthClient := *client
-	oauthClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := oauthClient.Do(req)
+	answer, err := oauth.Do(client, req)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("claude OAuth upstream returned %s", resp.Status)
+	payload, err := decodeClaudeBody(answer)
+	if !answer.OK() {
+		answer.Body = payload
+		return nil, answer.Failure()
 	}
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, claudeResponseLimit+1))
 	if err != nil {
-		return nil, err
+		// The provider acted on the request, but its answer is unusable.
+		return nil, fmt.Errorf("%w: %w", oauth.ErrOutcomeUnknown, err)
 	}
-	if len(payload) > claudeResponseLimit {
-		return nil, errors.New("claude OAuth response exceeds 1 MiB")
-	}
-	encodings := strings.Split(strings.Join(resp.Header.Values("Content-Encoding"), ","), ",")
+	return payload, nil
+}
+
+func decodeClaudeBody(answer oauth.Response) ([]byte, error) {
+	payload := answer.Body
+	encodings := strings.Split(strings.Join(answer.Header.Values("Content-Encoding"), ","), ",")
 	for i := len(encodings) - 1; i >= 0; i-- {
 		var reader io.ReadCloser
+		var err error
 		switch strings.TrimSpace(strings.ToLower(encodings[i])) {
 		case "", "identity":
 			continue
@@ -154,6 +157,9 @@ func claudeOAuthRequest(ctx context.Context, client *http.Client, method, endpoi
 	return payload, nil
 }
 
+// ErrClaudeSubscriptionDisabled indicates that the owning tenant has not opted in.
+var ErrClaudeSubscriptionDisabled = errors.New("claude subscriptions are disabled for this tenant")
+
 // AuthorizeClaudeSubscription checks the owning tenant on every use so disabling
 // the flag revokes existing grants without copying policy into credentials.
 func AuthorizeClaudeSubscription(ctx context.Context, reader client.Reader, namespace string) error {
@@ -165,8 +171,8 @@ func AuthorizeClaudeSubscription(ctx context.Context, reader client.Reader, name
 	if err := reader.Get(ctx, client.ObjectKey{Name: organization}, &tenant); err != nil {
 		return fmt.Errorf("get Claude subscription policy: %w", err)
 	}
-	if !tenant.Spec.AllowClaudeSubscription {
-		return errors.New("claude subscriptions are disabled for this tenant")
+	if !tenant.Spec.AllowClaudeSubscription || !tenant.DeletionTimestamp.IsZero() {
+		return ErrClaudeSubscriptionDisabled
 	}
 	return nil
 }

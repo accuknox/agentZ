@@ -3,13 +3,7 @@ import * as z from "zod"
 export const oauthWindowMessageSource = "agentz:mcp-oauth"
 export const oauthBroadcastChannelName = "agentz:mcp-oauth"
 
-export const oauthPendingCookieBudget = 3000
-
 export const mcpOAuthCallbackPath = "/mcps/oauth/callback"
-
-export const oauthErrorFieldNames = ["oauth_client_id", "oauth_client_secret"] as const
-
-export type OAuthErrorFieldName = (typeof oauthErrorFieldNames)[number]
 
 const oauthPopupMessageSchema = z.discriminatedUnion("kind", [
   z.object({
@@ -26,6 +20,15 @@ const oauthPopupMessageSchema = z.discriminatedUnion("kind", [
     flowId: z.string().min(1),
   }),
 ])
+
+/** How a sign-in ended after the browser asked to cancel it. */
+export const oauthCancelResultSchema = z.object({
+  state: z.enum(["completed", "failed"]),
+  message: z.string(),
+  warning: z.string().optional(),
+})
+
+export type OAuthCancelResult = z.infer<typeof oauthCancelResultSchema>
 
 export type OAuthPopupMessage = z.infer<typeof oauthPopupMessageSchema>
 

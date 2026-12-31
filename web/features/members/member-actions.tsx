@@ -1,5 +1,6 @@
 "use client"
 
+import { useOnHide } from "@/hooks/use-on-hide"
 import { LoadingButton } from "@/components/interior/loading-button"
 import Link from "next/link"
 import type { Route } from "next"
@@ -65,23 +66,17 @@ export function CreateInvitationDialog({
   teams: AssignmentOption[]
 }) {
   const [open, setOpen] = useState(false)
-  const [flow, setFlow] = useState(0)
+  useOnHide(() => setOpen(false))
 
   return (
-    <Dialog
-      onOpenChange={(next) => {
-        if (next) setFlow((current) => current + 1)
-        setOpen(next)
-      }}
-      open={open}
-    >
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button>
           <Send />
           Create invitation
         </Button>
       </DialogTrigger>
-      <CreateInvitationForm key={flow} orgSlug={orgSlug} roles={roles} teams={teams} />
+      {open ? <CreateInvitationForm orgSlug={orgSlug} roles={roles} teams={teams} /> : null}
     </Dialog>
   )
 }
@@ -336,7 +331,7 @@ function CreateInvitationForm({
                   value: role.id,
                 }))}
                 placeholder="Select direct roles"
-                searchPlaceholder="Search roles…"
+                searchPlaceholder="Search roles..."
                 value={roleIds}
               />
             </Field>
@@ -352,7 +347,7 @@ function CreateInvitationForm({
                   value: team.id,
                 }))}
                 placeholder="Select teams"
-                searchPlaceholder="Search teams…"
+                searchPlaceholder="Search teams..."
                 value={teamIds}
               />
             </Field>
@@ -367,7 +362,7 @@ function CreateInvitationForm({
         <div className="flex justify-end">
           <LoadingButton
             pending={pending}
-            pendingLabel="Saving…"
+            pendingLabel="Saving..."
             disabled={!ready || pending}
             type="submit"
           >

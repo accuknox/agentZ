@@ -46,6 +46,7 @@ export async function readGuardrailEventContext(eventId: string, workspaceId?: s
     data: {
       source,
       requestBody: result.data.request_body,
+      gap: result.data.request_gap ?? span?.data?.gap,
       workspaceSlug: workspace.data.slug,
       workspaceName: workspace.data.name,
       span: span?.data,

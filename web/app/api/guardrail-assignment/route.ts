@@ -15,7 +15,7 @@ export async function GET(request: Request) {
 
 async function guardrailAccess(query: URLSearchParams, clientId: string) {
   const org = query.get("organizationId")
-  if (org) return getApplicationGuardrails(org, clientId)
+  if (org) return getApplicationGuardrails(org, clientId, query.get("installationId") ?? undefined)
   const slug = query.get("orgSlug")
   const workspace = query.get("workspaceSlug")
   if (!slug || !workspace) return undefined

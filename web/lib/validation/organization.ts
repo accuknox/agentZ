@@ -85,6 +85,11 @@ export const socialAdmissionFormSchema = z
     }
   })
 
+export const clusterFormSchema = z.object({
+  id: z.uuidv4().toLowerCase(),
+  name: z.string().trim().min(1, "Enter a cluster name.").max(100, "Use 100 characters or fewer."),
+})
+
 export const workspaceNameSchema = z
   .string()
   .trim()

@@ -2,7 +2,7 @@
 
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog"
 import Link from "next/link"
-import type { Route } from "next"
+import { targetHref } from "@/lib/resource-target"
 import * as React from "react"
 import type { ColumnDef } from "@tanstack/react-table"
 import type { AdminTableFeatures } from "@/components/admin-data-grid"
@@ -30,7 +30,8 @@ type DeleteSandboxAction = (
 export function createSandboxColumns(
   basePath: string,
   deleteSandboxAction: DeleteSandboxAction,
-  showOrganization: boolean
+  showOrganization: boolean,
+  target?: string
 ): ColumnDef<AdminTableFeatures, Sandbox>[] {
   return [
     {
@@ -52,14 +53,15 @@ export function createSandboxColumns(
     },
     {
       id: "environment",
-      header: "Environment",
-      accessorFn: (sandbox) => sandbox.environment.state,
-      cell: ({ row }) => (
-        <Status
-          {...statuses.sandboxEnvironment[row.original.environment.state]}
-          message={row.original.environment.message}
-        />
-      ),
+      header: "Status",
+      accessorFn: (sandbox) => sandbox.state,
+      cell: ({ row }) => {
+        const { state, environment } = row.original
+        if (state === "saved") return <Status status="pending" label="Saved" />
+        if (state === "applying")
+          return <Status status="running" label="Applying" message={environment.message} />
+        return <Status {...statuses.sandboxEnvironment[state]} message={environment.message} />
+      },
     },
     {
       accessorFn: (sandbox) => sandbox.metadata.package_count,
@@ -114,6 +116,7 @@ export function createSandboxColumns(
         return (
           <SandboxActions
             basePath={basePath}
+            target={target}
             sandbox={sandbox}
             deleteSandboxAction={deleteSandboxAction}
           />
@@ -126,13 +129,16 @@ export function createSandboxColumns(
 function SandboxActions({
   sandbox,
   basePath,
+  target,
   deleteSandboxAction,
 }: {
   sandbox: Sandbox
   basePath: string
+  target?: string
   deleteSandboxAction: DeleteSandboxAction
 }) {
   const [open, setOpen] = React.useState(false)
+  const [attempt, setAttempt] = React.useState({ revision: sandbox.revision, operation: "" })
   const referenced = sandbox.metadata.referenced_by_agent
 
   return (
@@ -152,7 +158,7 @@ function SandboxActions({
           <DropdownMenuContent align="end">
             {sandbox.can_modify ? (
               <DropdownMenuItem asChild>
-                <Link href={`${basePath}/update/${sandbox.name}` as Route}>
+                <Link href={targetHref(`${basePath}/update/${sandbox.name}`, target)}>
                   <Pencil />
                   Edit
                 </Link>
@@ -162,7 +168,10 @@ function SandboxActions({
               <DropdownMenuItem
                 variant="destructive"
                 disabled={referenced}
-                onSelect={() => setOpen(true)}
+                onSelect={() => {
+                  setAttempt({ revision: sandbox.revision, operation: crypto.randomUUID() })
+                  setOpen(true)
+                }}
               >
                 <Trash2 />
                 Delete
@@ -177,7 +186,8 @@ function SandboxActions({
         title={`Delete ${sandbox.name}?`}
         description="Deleting this Sandbox removes it permanently. You cannot undo this action."
         action={deleteSandboxAction.bind(null, sandbox.name)}
-        success="Sandbox deleted"
+        fields={attempt}
+        success="Sandbox deletion requested"
         disabled={referenced}
       />
     </div>

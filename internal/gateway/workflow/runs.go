@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -131,15 +130,19 @@ func PatchRunStatus(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNam
 
 // CancelRun fails one active workflow run as canceled, by userID when a person
 // canceled it. Repeating it on a canceled run succeeds, so lost responses can
-// be retried.
-func CancelRun(ctx context.Context, k8sClient ctrlclient.Client, ns, runName, userID, msg string) error {
+// be retried. A later run with the same name is not found.
+func CancelRun(ctx context.Context, k8sClient ctrlclient.Client, run *agentzv1alpha1.WorkflowRun, userID, msg string) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &agentzv1alpha1.WorkflowRun{}
-		err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: runName}, current)
+		err := k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(run), current)
 		if err != nil {
 			return err
 		}
+		if current.UID != run.UID {
+			return apierrors.NewNotFound(agentzv1alpha1.Resource("workflowruns"), run.Name)
+		}
 		if current.Status.Phase == agentzv1alpha1.WorkflowRunPhaseCanceled {
+			*run = *current
 			return nil
 		}
 		if current.Status.Phase.Terminal() {
@@ -148,19 +151,12 @@ func CancelRun(ctx context.Context, k8sClient ctrlclient.Client, ns, runName, us
 		patch := ctrlclient.MergeFromWithOptions(current.DeepCopy(), ctrlclient.MergeFromWithOptimisticLock{})
 		current.Status.Fail(current.Generation, agentzv1alpha1.WorkflowRunReasonCanceled, msg, metav1.Now())
 		current.Status.CanceledBy = userID
-		return k8sClient.Status().Patch(ctx, current, patch)
+		if err := k8sClient.Status().Patch(ctx, current, patch); err != nil {
+			return err
+		}
+		*run = *current
+		return nil
 	})
-}
-
-// RunDefinition returns the frozen workflow a run executes, identified by its run.
-func RunDefinition(run *agentzv1alpha1.WorkflowRun) (gatewayapi.Workflow, error) {
-	var definition gatewayapi.Workflow
-	if err := json.Unmarshal(run.Spec.Definition.Raw, &definition); err != nil {
-		return gatewayapi.Workflow{}, fmt.Errorf("decode frozen workflow: %w", err)
-	}
-	definition.AgentName = run.Spec.AgentName
-	definition.WorkflowName = run.Spec.WorkflowName
-	return definition, nil
 }
 
 // PatchRunNodeStatus updates one workflow run node phase.
@@ -191,14 +187,7 @@ func PatchRunNodeStatus(ctx context.Context, k8sClient ctrlclient.Client, ns, ag
 			return node.Name == nodeName
 		})
 		if target < 0 {
-			definition, err := RunDefinition(current)
-			if err != nil {
-				return err
-			}
-			defined := slices.ContainsFunc(definition.Nodes, func(node gatewayapi.WorkflowNode) bool {
-				return node.Name == nodeName
-			})
-			if !defined {
+			if !slices.Contains(current.Spec.NodeNames, nodeName) {
 				return ErrWorkflowRunNodeNotFound
 			}
 			target = len(current.Status.Nodes)
@@ -255,14 +244,33 @@ func applyNodeStatusPatch(nodes []agentzv1alpha1.WorkflowRunNodeStatus, target i
 	return true, nil
 }
 
-// CreateScheduledRun creates one run from one workflow schedule.
-func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName, schName string) (gatewayapi.WorkflowRunSummary, error) {
+// CreateScheduledRun creates one run from one workflow schedule. Repeating a
+// non-empty key returns the run the first attempt created.
+func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName, schName, key string) (gatewayapi.WorkflowRunSummary, error) {
 	schedule, err := getSchedule(ctx, k8sClient, ns, agtName, wfName, schName)
 	if err != nil {
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
 
-	return createRun(ctx, k8sClient, inputworkflow.ScheduledRun(schedule, runName(schedule.Name, rand.Text())))
+	run := RequestedRun(schedule, key)
+	existing := &agentzv1alpha1.WorkflowRun{}
+	runKey := ctrlclient.ObjectKeyFromObject(run)
+	// Look first: admission can refuse a repeated run once its workflow changed.
+	err = k8sClient.Get(ctx, runKey, existing)
+	if apierrors.IsNotFound(err) {
+		summary, createErr := createRun(ctx, k8sClient, run)
+		if !apierrors.IsAlreadyExists(createErr) {
+			return summary, createErr
+		}
+		err = k8sClient.Get(ctx, runKey, existing)
+	}
+	if err != nil {
+		return gatewayapi.WorkflowRunSummary{}, err
+	}
+	if !metav1.IsControlledBy(existing, schedule) {
+		return gatewayapi.WorkflowRunSummary{}, apierrors.NewAlreadyExists(agentzv1alpha1.Resource("workflowrun"), run.Name)
+	}
+	return RunSummary(existing), nil
 }
 
 // CreateDirectRun creates one workflow run outside any schedule. apiKeyID
@@ -270,44 +278,12 @@ func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns, ag
 // A non-empty key names the run, so retrying with the same key, inputs and
 // timeout returns the run the first attempt created.
 func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID, key string, delivery *agentzv1alpha1.WorkflowDelivery) (gatewayapi.WorkflowRunSummary, error) {
-	agent := &agentzv1alpha1.Agent{}
-	agentKey := ctrlclient.ObjectKey{Name: agtName, Namespace: ns}
-	if err := k8sClient.Get(ctx, agentKey, agent); err != nil {
-		return gatewayapi.WorkflowRunSummary{}, fmt.Errorf("get agent %q: %w", agtName, err)
+	current, err := inputworkflow.ActiveDefinition(ctx, k8sClient, ns, agtName, wfName)
+	if err != nil {
+		return gatewayapi.WorkflowRunSummary{}, err
 	}
-
-	name := runName(wfName, rand.Text())
-	if key != "" {
-		name = keyedRunName(agtName, wfName, inputs, timeoutSeconds, key)
-	}
-
-	run := &agentzv1alpha1.WorkflowRun{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: agentzv1alpha1.SchemeGroupVersion.String(),
-			Kind:       "WorkflowRun",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: ns,
-			OwnerReferences: []metav1.OwnerReference{
-				*metav1.NewControllerRef(agent, agentzv1alpha1.SchemeGroupVersion.WithKind("Agent")),
-			},
-		},
-		Spec: agentzv1alpha1.WorkflowRunSpec{
-			Delivery:       delivery,
-			AgentName:      agtName,
-			WorkflowName:   wfName,
-			Inputs:         apiextensionsv1.JSON{Raw: inputs},
-			TimeoutSeconds: timeoutSeconds,
-		},
-	}
-
-	if apiKeyID != "" {
-		run.Annotations = map[string]string{
-			agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID: apiKeyID,
-		}
-	}
-
+	owner := metav1.NewControllerRef(current, agentzv1alpha1.SchemeGroupVersion.WithKind("Workflow"))
+	run := DirectRun(ns, agtName, wfName, *owner, inputs, timeoutSeconds, apiKeyID, key, delivery)
 	summary, err := createRun(ctx, k8sClient, run)
 	if key == "" || !apierrors.IsAlreadyExists(err) {
 		return summary, err
@@ -317,6 +293,48 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNa
 		return gatewayapi.WorkflowRunSummary{}, cmp.Or(lookupErr, err)
 	}
 	return *existing, nil
+}
+
+// DirectRun builds a run outside any schedule, as CreateDirectRun creates it.
+func DirectRun(ns, agtName, wfName string, owner metav1.OwnerReference, inputs []byte, timeoutSeconds int32, apiKeyID, key string, delivery *agentzv1alpha1.WorkflowDelivery) *agentzv1alpha1.WorkflowRun {
+	name := runName(wfName, rand.Text())
+	if key != "" {
+		name = keyedRunName(agtName, wfName, inputs, timeoutSeconds, key)
+	}
+	run := &agentzv1alpha1.WorkflowRun{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: agentzv1alpha1.SchemeGroupVersion.String(),
+			Kind:       "WorkflowRun",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            name,
+			Namespace:       ns,
+			OwnerReferences: []metav1.OwnerReference{owner},
+		},
+		Spec: agentzv1alpha1.WorkflowRunSpec{
+			Delivery:       delivery,
+			AgentName:      agtName,
+			WorkflowName:   wfName,
+			Inputs:         apiextensionsv1.JSON{Raw: inputs},
+			TimeoutSeconds: timeoutSeconds,
+		},
+	}
+	if apiKeyID != "" {
+		run.Annotations = map[string]string{
+			agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID: apiKeyID,
+		}
+	}
+	return run
+}
+
+// RequestedRun builds a manual schedule run, scoped to this schedule incarnation.
+func RequestedRun(schedule *agentzv1alpha1.WorkflowSchedule, key string) *agentzv1alpha1.WorkflowRun {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%s", schedule.UID, cmp.Or(key, rand.Text())))
+	run := inputworkflow.ScheduledRun(schedule, runName(schedule.Name, base32.StdEncoding.EncodeToString(sum[:])))
+	if key != "" {
+		run.Annotations[agentzv1alpha1.WorkflowRunAnnotationKeyed] = "true"
+	}
+	return run
 }
 
 // KeyedRun returns the run an earlier start with the same key, inputs and
@@ -396,8 +414,9 @@ func ListWebhookTriggers(ctx context.Context, k8sClient ctrlclient.Client, ns, a
 	return page, next, nil
 }
 
-// ListRuns lists one page of a workflow's runs, newest first.
-func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, params gatewayapi.ListWorkflowRunsParams, limit, offset int, destinations map[string]int64) ([]*agentzv1alpha1.WorkflowRun, int, error) {
+// ListRuns lists one page of a workflow's runs, newest first, without those
+// whose delivery the caller may not see.
+func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, params gatewayapi.ListWorkflowRunsParams, limit, offset int, visible func(*agentzv1alpha1.WorkflowDelivery) bool) ([]*agentzv1alpha1.WorkflowRun, int, error) {
 	list := &agentzv1alpha1.WorkflowRunList{}
 	if err := k8sClient.List(ctx, list, ctrlclient.InNamespace(ns)); err != nil {
 		return nil, 0, err
@@ -406,7 +425,8 @@ func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfN
 	runs := make([]*agentzv1alpha1.WorkflowRun, 0, len(list.Items))
 	for i := range list.Items {
 		run := &list.Items[i]
-		if run.Spec.AgentName != agtName || run.Spec.WorkflowName != wfName || !delivered(run.Spec.Delivery, destinations) {
+		sameWorkflow := run.Spec.AgentName == agtName && run.Spec.WorkflowName == wfName
+		if !sameWorkflow || !visible(run.Spec.Delivery) {
 			continue
 		}
 		if params.Status != nil && string(*params.Status) != string(run.Status.Phase) {
@@ -458,7 +478,7 @@ func LatestRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, des
 	for i := range list.Items {
 		run := &list.Items[i]
 		sessions, ok := destinations[run.Spec.AgentName]
-		if !ok || !delivered(run.Spec.Delivery, sessions) {
+		if !ok || !Delivered(run.Spec.Delivery, sessions) {
 			continue
 		}
 		key := Key{AgentName: run.Spec.AgentName, WorkflowName: run.Spec.WorkflowName}
@@ -473,8 +493,8 @@ func LatestRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, des
 	return runs, nil
 }
 
-// delivered hides runs and schedules whose delivery chat session is gone or was replaced.
-func delivered(delivery *agentzv1alpha1.WorkflowDelivery, destinations map[string]int64) bool {
+// Delivered hides runs and schedules whose delivery chat session is gone or was replaced.
+func Delivered(delivery *agentzv1alpha1.WorkflowDelivery, destinations map[string]int64) bool {
 	if delivery == nil {
 		return true
 	}
@@ -535,8 +555,15 @@ func RunSummary(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunSummary {
 		Message:        workflowRunMessage(run),
 		CreatedAt:      run.CreationTimestamp.Time,
 	}
+	if run.Spec.Revision != "" {
+		summary.Revision = &run.Spec.Revision
+	}
 	if run.Spec.ScheduleRef != nil {
 		summary.ScheduleName = &run.Spec.ScheduleRef.Name
+	}
+	at, err := time.Parse(time.RFC3339, run.Annotations[agentzv1alpha1.WorkflowRunAnnotationScheduledFor])
+	if err == nil {
+		summary.ScheduledFor = &at
 	}
 	if run.Status.Quiet {
 		summary.Quiet = new(true)
@@ -579,7 +606,9 @@ func RunDetail(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunDetail {
 		Reason:          summary.Reason,
 		Message:         summary.Message,
 		Quiet:           summary.Quiet,
+		Revision:        summary.Revision,
 		ScheduleName:    summary.ScheduleName,
+		ScheduledFor:    summary.ScheduledFor,
 		WebhookApiKeyId: summary.WebhookApiKeyId,
 		CreatedAt:       summary.CreatedAt,
 		StartedAt:       summary.StartedAt,
@@ -708,17 +737,10 @@ func workflowRunTriggerType(run *agentzv1alpha1.WorkflowRun) gatewayapi.Workflow
 	return gatewayapi.WorkflowRunTriggerTypeManual
 }
 
-// frozenStages decodes only the stages of a run's frozen workflow.
-type frozenStages struct {
-	Nodes []struct{} `json:"nodes"`
-}
-
 // stageCounts counts the run's progress through the stages of its frozen
 // workflow.
 func stageCounts(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunStageCounts {
-	var frozen frozenStages
-	_ = json.Unmarshal(run.Spec.Definition.Raw, &frozen)
-	counts := gatewayapi.WorkflowRunStageCounts{Total: int32(len(frozen.Nodes))}
+	counts := gatewayapi.WorkflowRunStageCounts{Total: int32(len(run.Spec.NodeNames))}
 	for _, node := range run.Status.Nodes {
 		switch node.Phase {
 		case agentzv1alpha1.WorkflowRunNodePhaseRunning:

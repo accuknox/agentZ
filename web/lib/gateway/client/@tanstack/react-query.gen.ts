@@ -219,6 +219,9 @@ export const readAgentFileRawQueryKey = (options: Options<ReadAgentFileRawData>)
 
 /**
  * Stream an agent workspace file without text decoding.
+ *
+ * To resume, send Range with If-Match set to the ETag of the first response. A file that changed since answers 412.
+ *
  */
 export const readAgentFileRawOptions = (options: Options<ReadAgentFileRawData>) =>
   queryOptions<

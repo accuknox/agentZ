@@ -2,10 +2,12 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -13,30 +15,134 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	tracev1 "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"google.golang.org/protobuf/proto"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	observerdb "github.com/accuknox/agentz/internal/observer/db"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
+	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+func copilotClient(kind gatewaydb.ExternalAgentKind) bool {
+	return kind == gatewaydb.ExternalAgentKindGithubCopilotCli || kind == gatewaydb.ExternalAgentKindGithubCopilotDesktop
+}
+
+// Direct exports share the inference token. Only renewal of an existing export
+// grant can use CP decisions. Consent and inference still need the live worker.
+func (s *Service) copilotRefreshCatalog(ctx context.Context, claims *gatewayClaims, clientID, grantID string) (gatewayapi.DelegationCatalog, *apiutil.APIError) {
+	var selection gatewayapi.DelegationCatalog
+	denied := apiutil.Forbidden("This grant is no longer available for delegation.", nil)
+	row, err := s.db.queries.GatewayGetDelegationGrant(ctx, gatewaydb.GatewayGetDelegationGrantParams{
+		ID:       grantID,
+		ClientID: clientID,
+		UserID:   claims.UserID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return selection, denied
+	}
+	if err != nil {
+		return selection, apiutil.RequestFailed(err)
+	}
+	grant := row.DelegationGrant
+	forbidden := !copilotClient(row.Kind.ExternalAgentKind) || row.WorkspaceID.String != claims.WorkspaceID ||
+		row.AgentOrganizationID.String != claims.OrganizationID || !slices.Contains(grant.Scopes, "inference:use") ||
+		!slices.Contains(grant.Resources, strings.TrimRight(s.cfg.ExternalJWTIssuer, "/")+"/api/inference/v1")
+	if forbidden {
+		return selection, denied
+	}
+	if err := json.Unmarshal(grant.Selection, &selection); err != nil {
+		return selection, apiutil.RequestFailed(err)
+	}
+	access, err := delegationAccess(row, selection)
+	placed := err == nil && len(access.Workspaces) == 1 && access.Workspaces[0].InstallationId != ""
+	if !placed || len(selection.Mcp) != 0 {
+		return selection, denied
+	}
+	ref := access.Workspaces[0]
+	inherited, err := s.workspaceResourceSelection(ctx, ref.WorkspaceId, ref.OrganizationId)
+	if err != nil {
+		return selection, apiutil.RequestFailed(err)
+	}
+	unverified := apiutil.NewError(
+		http.StatusServiceUnavailable,
+		"temporarily_unavailable",
+		"A selected provider could not be verified. Try again.",
+		nil,
+	)
+	providers := make(map[gatewayapi.ResourceScope]map[string]gatewayapi.DelegationOwner)
+	for _, model := range selection.Models {
+		if copilotProvider(ref, inherited, model) == nil {
+			return selection, denied
+		}
+		if providers[model.Scope] == nil {
+			providers[model.Scope] = make(map[string]gatewayapi.DelegationOwner)
+		}
+		if previous, ok := providers[model.Scope][model.Provider]; ok && previous != *model.Owner {
+			return selection, denied
+		}
+		providers[model.Scope][model.Provider] = *model.Owner
+	}
+	for scope, owners := range providers {
+		params := gatewaydb.GatewayDelegationProvidersParams{
+			OrganizationID: ref.OrganizationId,
+			InstallationID: ref.InstallationId,
+			WorkspaceID:    ref.WorkspaceId,
+			OwnerUid:       ref.Uid,
+			Names:          slices.Collect(maps.Keys(owners)),
+		}
+		if scope == gatewayapi.ResourceScopeOrganisation {
+			params.WorkspaceID, params.OwnerUid = "", ref.InstallationId
+		}
+		rows, err := s.db.queries.GatewayDelegationProviders(ctx, params)
+		if err != nil {
+			return selection, apiutil.RequestFailed(err)
+		}
+		if len(rows) != len(owners) {
+			return selection, unverified
+		}
+		for _, row := range rows {
+			if row.Outcome == "pending" {
+				return selection, unverified
+			}
+			owner := owners[row.Name]
+			// The saved revision carries the applied generation. An edit's
+			// precondition records the previous generation.
+			tag, ok := configuration.ParseRevision(row.Revision)
+			current := ok && tag.UID == owner.Uid && tag.Generation == owner.Generation
+			if row.Outcome != "saved" || !current {
+				return selection, denied
+			}
+		}
+	}
+	return selection, nil
+}
+
 // ingestCopilot accepts the documented OTLP protocol. Caller-controlled resource
 // labels never establish authority. The live registration and grant own scope.
-func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant gatewaydb.DelegationGrant, models []gatewayapi.DelegationModel, providers map[string]*api.InferenceProvider) {
+func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, authority gatewaydb.GatewayGetDelegationGrantRow, models []gatewayapi.DelegationModel, providers map[string]*api.InferenceProvider) {
 	if r.Header.Get("Origin") != "" {
 		s.delegationError(w, r, http.StatusForbidden, "access_denied", "Native telemetry requires a local client.")
 		return
 	}
-	agent, err := s.db.queries.GatewayGetExternalAgent(r.Context(), grant.ClientID)
-	copilot := agent.Kind == gatewaydb.ExternalAgentKindGithubCopilotCli ||
-		agent.Kind == gatewaydb.ExternalAgentKindGithubCopilotDesktop
-	if err != nil || !copilot || agent.UserID != grant.UserID {
+	grant := authority.DelegationGrant
+	agent := gatewaydb.ExternalAgent{
+		ClientID:       grant.ClientID,
+		UserID:         authority.AgentUserID.String,
+		Kind:           authority.Kind.ExternalAgentKind,
+		OrganizationID: authority.AgentOrganizationID.String,
+		WorkspaceID:    authority.WorkspaceID.String,
+	}
+	if !copilotClient(agent.Kind) || agent.UserID != grant.UserID {
 		s.delegationError(w, r, http.StatusForbidden, "access_denied", "A registered Copilot client is required.")
 		return
 	}
@@ -67,6 +173,40 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 		s.delegationError(w, r, http.StatusBadRequest, "invalid_request", "Invalid OTLP trace batch.")
 		return
 	}
+	ctx := r.Context()
+	var workspace gatewaydb.Workspace
+	var inherited api.SelectedOrganizationResources
+	if providers == nil || len(models) == 0 {
+		workspace, err = s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
+			ID:             agent.WorkspaceID,
+			OrganizationID: agent.OrganizationID,
+		})
+		if err != nil {
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+			return
+		}
+		consistent := workspace.InstallationID.Valid == (workspace.WorkerUid.String != "")
+		ready := !workspace.DeletedAt.Valid && workspace.State == gatewaydb.WorkspaceStateReady
+		if !ready || !consistent {
+			s.delegationError(w, r, http.StatusForbidden, "access_denied", "Workspace unavailable.")
+			return
+		}
+	}
+	ref := workerWorkspaceRef(workspace)
+	if workspace.InstallationID.Valid {
+		inherited, err = s.workspaceResourceSelection(ctx, workspace.ID, workspace.OrganizationID)
+		if err != nil {
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+			return
+		}
+		providers = make(map[string]*api.InferenceProvider, len(models))
+		for _, model := range models {
+			provider := copilotProvider(ref, inherited, model)
+			if provider != nil {
+				providers[model.Id] = provider
+			}
+		}
+	}
 	// Model and orchestration exports do not need another resource's grants.
 	// Resolve MCP authority once, only if this batch actually executes MCP.
 	mcpTools := sync.OnceValues(func() (map[string]copilotMCPTool, error) {
@@ -75,24 +215,42 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 			UserID:         agent.UserID,
 			OrganizationID: pgtype.Text{String: agent.OrganizationID, Valid: true},
 		}
-		selections, err := s.db.queries.GatewayListExternalAgentMCP(r.Context(), params)
+		grants, err := s.db.queries.GatewayListExternalAgentMCP(ctx, params)
 		if err != nil {
 			return nil, err
 		}
 		tools := make(map[string]copilotMCPTool)
-		for _, selection := range selections {
+		for _, mcpGrant := range grants {
 			var approved gatewayapi.DelegationCatalog
-			if err := json.Unmarshal(selection, &approved); err != nil {
+			if err := json.Unmarshal(mcpGrant.Selection, &approved); err != nil {
 				return nil, err
 			}
 			approved.Models = nil
-			resources, err := s.resolveDelegation(r.Context(), grant, approved)
+			authority.DelegationGrant = mcpGrant
+			access, err := delegationAccess(authority, approved)
 			if err != nil {
 				continue
 			}
+			var resources *delegationResources
+			if !workspace.InstallationID.Valid {
+				resources, err = s.grantedResources(ctx, access, approved)
+				if err != nil {
+					continue
+				}
+			}
 			for _, selected := range approved.Mcp {
+				var connection *api.MCPConnection
+				switch {
+				case resources != nil:
+					connection = resources.mcp[selected.Id]
+				default:
+					connection = copilotConnection(ref, inherited, selected)
+				}
+				if connection == nil {
+					continue
+				}
 				for _, tool := range selected.Tools {
-					tools[selected.Id+"_"+tool] = copilotMCPTool{id: selected.Id, connection: resources.mcp[selected.Id]}
+					tools[selected.Id+"_"+tool] = copilotMCPTool{id: selected.Id, connection: connection}
 				}
 			}
 		}
@@ -170,6 +328,51 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 	}
 	w.Header().Set("Content-Type", "application/x-protobuf")
 	w.Write(data)
+}
+
+func copilotProvider(ref *pb.WorkspaceRef, inherited api.SelectedOrganizationResources, model gatewayapi.DelegationModel) *api.InferenceProvider {
+	meta := copilotOwner(ref, inherited, model.Scope, api.OrganizationResourceKindInferenceProvider, model.Provider, model.Owner)
+	provider := &api.InferenceProvider{ObjectMeta: meta}
+	id := delegationModelID(ref.WorkspaceId, delegationOwner(ref, provider), model.Model)
+	if meta.UID == "" || model.WorkspaceId != ref.WorkspaceId || model.Id != id {
+		return nil
+	}
+	return provider
+}
+
+func copilotConnection(ref *pb.WorkspaceRef, inherited api.SelectedOrganizationResources, selected gatewayapi.DelegationMCP) *api.MCPConnection {
+	meta := copilotOwner(ref, inherited, selected.Scope, api.OrganizationResourceKindMCPConnection, selected.Connection, selected.Owner)
+	connection := &api.MCPConnection{ObjectMeta: meta}
+	id := delegationMCPID(ref.WorkspaceId, delegationOwner(ref, connection))
+	if meta.UID == "" || selected.WorkspaceId != ref.WorkspaceId || selected.Id != id {
+		return nil
+	}
+	return connection
+}
+
+// A delayed export belongs to the approved resource incarnation, even if
+// another resource now has its name.
+func copilotOwner(ref *pb.WorkspaceRef, inherited api.SelectedOrganizationResources, scope gatewayapi.ResourceScope, kind api.OrganizationResourceKind, name string, owner *gatewayapi.DelegationOwner) metav1.ObjectMeta {
+	if owner == nil || owner.Uid == "" || owner.Generation < 1 {
+		return metav1.ObjectMeta{}
+	}
+	id := ref.WorkspaceId
+	switch scope {
+	case gatewayapi.ResourceScopeWorkspace:
+	case gatewayapi.ResourceScopeOrganisation:
+		if !slices.Contains(inherited.Names(kind), name) {
+			return metav1.ObjectMeta{}
+		}
+		id = ref.OrganizationId
+	default:
+		return metav1.ObjectMeta{}
+	}
+	return metav1.ObjectMeta{
+		Namespace:  api.ScopeNamespace(api.ResourceScope(scope), id),
+		Name:       name,
+		UID:        types.UID(owner.Uid),
+		Generation: owner.Generation,
+	}
 }
 
 type copilotMCPTool struct {
@@ -251,6 +454,9 @@ func copilotOperation(span *tracepb.Span, agent gatewaydb.ExternalAgent, grantID
 		}
 		model := models[index]
 		provider := providers[model.Id]
+		if provider == nil {
+			return nil, nil
+		}
 		row.ResourceNamespace, row.ResourceName = provider.Namespace, provider.Name
 		row.ResourceUid, row.TargetID = string(provider.UID), model.Id
 		row.Model = model.Model

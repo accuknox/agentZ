@@ -17,7 +17,7 @@ export function GitHubConnectionButton({
   return (
     <LoadingButton
       pending={pending}
-      pendingLabel={connected ? "Disconnecting…" : "Connecting…"}
+      pendingLabel={connected ? "Disconnecting..." : "Connecting..."}
       disabled={disabled}
       variant="outline"
       type="submit"

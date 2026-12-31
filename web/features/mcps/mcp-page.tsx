@@ -7,10 +7,21 @@ import {
   type AdministrationPageScope,
 } from "@/components/administration"
 import { Plus } from "lucide-react"
+import { ConfirmedSummaries } from "@/components/cluster-features"
 import { Button } from "@/components/ui/button"
-import { deleteScopedMcpFormAction, submitScopedMcpFormAction } from "@/features/mcps/actions"
-import { listMcpConnectionsCachedQuery } from "@/data/mcp.queries"
-import type { ListMcpConnectionsData } from "@/lib/gateway/client"
+import {
+  cancelMcpCredentialAction,
+  deleteScopedMcpFormAction,
+  prepareMcpAction,
+  prepareMcpReplacementAction,
+  submitMcpAction,
+  submitMcpReplacementAction,
+  submitScopedMcpFormAction,
+} from "@/features/mcps/actions"
+import { serverCall } from "@/data/gateway"
+import { Status, statuses } from "@/components/status"
+import { listMcpConnections, type ListMcpConnectionsData } from "@/lib/gateway/client"
+import type { McpSealing } from "./sealing"
 import { searchParamStringSchema, type SearchParamStringInput } from "@/lib/search-params"
 import { McpTable, McpTableSkeleton } from "./mcp-table"
 import { mcpOAuthCallbackURL } from "@/lib/mcp-oauth-callback-url"
@@ -18,6 +29,10 @@ import { NewMcpButton } from "./new-mcp-button"
 import { resourceLabels } from "@/lib/resource-labels"
 import { ScopedResourcePage, type ScopeParams } from "@/components/scoped-resource-page"
 import { RememberRoute } from "@/data/route-memory"
+import { ClusterSelect } from "@/components/cluster-select"
+import type { ResourceCluster } from "@/data/resource-target"
+import type { GatewayScope } from "@/lib/gateway/call"
+import { TokenTablePagination } from "@/components/table-pagination"
 
 const searchSchema = z.object({
   page_token: searchParamStringSchema,
@@ -59,6 +74,7 @@ export function McpRoute({
         </div>
       }
       resource="mcp_connections"
+      searchParams={searchParams}
       title={resourceLabels.mcp.collection}
     >
       {(scope) => (
@@ -66,6 +82,9 @@ export function McpRoute({
           <RememberRoute />
           <McpPage
             canCreate={scope.capabilities.create}
+            cluster={scope.cluster}
+            clusters={scope.clusters}
+            installationId={scope.installationId}
             organizationId={scope.organizationId}
             pageScope={scope.pageScope}
             searchParams={searchParams}
@@ -79,20 +98,37 @@ export function McpRoute({
 
 async function McpPage({
   canCreate,
+  cluster,
+  clusters,
+  installationId,
   organizationId,
   pageScope,
   searchParams,
   workspaceId,
 }: {
   canCreate: boolean
+  cluster?: ResourceCluster
+  clusters: ResourceCluster[]
+  installationId?: string
   organizationId: string
   pageScope: AdministrationPageScope
   searchParams: Promise<SearchParams>
   workspaceId?: string
 }) {
-  const scope = { organizationId, workspaceId }
+  const scope: GatewayScope = { installationId, organizationId, workspaceId }
+  const sealing: McpSealing | undefined = cluster && {
+    cancelAction: cancelMcpCredentialAction.bind(null, scope),
+    clusterName: cluster.name,
+    installationId: cluster.id,
+    prepareAction: prepareMcpAction.bind(null, scope),
+    prepareReplacementAction: prepareMcpReplacementAction.bind(null, scope),
+    submitAction: submitMcpAction.bind(null, scope),
+    submitReplacementAction: submitMcpReplacementAction.bind(null, scope),
+  }
   const createAction = canCreate ? (
     <NewMcpButton
+      scope={scope}
+      sealing={sealing}
       oauthCallbackURL={mcpOAuthCallbackURL()}
       submitMcpAction={submitScopedMcpFormAction.bind(null, scope)}
     />
@@ -100,16 +136,22 @@ async function McpPage({
   const table = {
     canCreate,
     deleteMcpAction: deleteScopedMcpFormAction.bind(null, scope),
+    sealing,
     ...scope,
   }
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader
-        actions={createAction}
+        actions={
+          <>
+            {clusters.length ? <ClusterSelect clusters={clusters} value={installationId} /> : null}
+            {createAction}
+          </>
+        }
         scope={pageScope}
         title={resourceLabels.mcp.collection}
       />
-      <Suspense fallback={<McpTable {...table} />}>
+      <Suspense key={installationId} fallback={<McpTable {...table} />}>
         <Connections searchParams={searchParams} table={table} />
       </Suspense>
     </div>
@@ -148,8 +190,31 @@ async function ConnectionRows({
   query: ListMcpConnectionsData["query"]
   table: Omit<ComponentProps<typeof McpTable>, "page">
 }) {
-  const result = await listMcpConnectionsCachedQuery(query, table.workspaceId, table.organizationId)
-  if (result.error)
-    return <RequestError title="Could not load MCP connections" error={result.error} />
-  return <McpTable {...table} page={result} />
+  const { data, error } = await listMcpConnections({
+    ...serverCall(table),
+    query: { ...query, allow_summary: true },
+  })
+  if (error) return <RequestError title="Could not load MCP connections" error={error} />
+  const page = { mcpConnections: data.mcp_connections, nextPageToken: data.next_page_token }
+  const { summaries } = data
+  // The table keeps its place, so an open connection survives a disconnect.
+  return (
+    <>
+      {summaries ? (
+        <ConfirmedSummaries
+          feature="MCPConnections"
+          note="Showing the last confirmed status of each connection."
+          reason={<>{table.sealing?.clusterName} is disconnected.</>}
+          summaries={summaries.map((item) => ({
+            ...item,
+            state: <Status {...statuses.mcp[item.state]} />,
+          }))}
+        />
+      ) : null}
+      {!summaries || page.mcpConnections.length > 0 ? (
+        <McpTable {...table} live={!summaries} page={page} />
+      ) : null}
+      {summaries ? <TokenTablePagination nextPageToken={page.nextPageToken} /> : null}
+    </>
+  )
 }

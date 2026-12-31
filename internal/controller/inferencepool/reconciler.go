@@ -11,7 +11,6 @@ import (
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	externalsecretsv1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -26,6 +25,7 @@ import (
 
 	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -33,10 +33,12 @@ import (
 // Reconciler reconciles InferencePool runtime and derived status.
 type Reconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	Scheme          *runtime.Scheme
+	StoreName       string
+	RefreshInterval time.Duration
 }
 
-// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=inferencepools,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=inferencepools,verbs=get;list;watch;patch;delete
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=inferencepools/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=inferencepools/finalizers,verbs=update
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=inferenceproviders;sandboxes;workspaces,verbs=get;list;watch
@@ -49,6 +51,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	pool := &agentzv1alpha1.InferencePool{}
 	if err := r.Get(ctx, req.NamespacedName, pool); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if configuration.Staged(pool) {
+		return ctrlutil.CollectStage(ctx, r.Client, pool)
 	}
 	if !pool.DeletionTimestamp.IsZero() {
 		return r.reconcileDelete(ctx, pool)
@@ -79,7 +84,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, cleanupErr
 		}
 		if metav1.IsControlledBy(backend, pool) {
-			cleanupErr = r.Delete(ctx, backend)
+			cleanupErr = r.Delete(ctx, backend, client.Preconditions{UID: &backend.UID})
 			if cleanupErr != nil && !apierrors.IsNotFound(cleanupErr) {
 				return ctrl.Result{}, cleanupErr
 			}
@@ -143,11 +148,11 @@ func (r *Reconciler) reconcileCredentialProjections(ctx context.Context, pool *a
 		if member.Ref.Scope != agentzv1alpha1.ResourceScopeOrganisation {
 			continue
 		}
-		target, err := inference.RenderProviderTarget(member.Provider, "")
+		resources, err := inference.RenderRuntime(member.Provider, r.StoreName, r.RefreshInterval)
 		if err != nil {
 			return err
 		}
-		if target.Policies.Auth == nil {
+		if resources.ExternalSecret == nil {
 			continue
 		}
 		source := &externalsecretsv1.ExternalSecret{}
@@ -156,6 +161,10 @@ func (r *Reconciler) reconcileCredentialProjections(ctx context.Context, pool *a
 			return fmt.Errorf("get inherited provider credentials %q: %w", member.Provider.Name, err)
 		}
 
+		owned := metav1.IsControlledBy(source, member.Provider) && source.UID != ""
+		if !owned || !source.DeletionTimestamp.IsZero() {
+			return errors.New("inherited credential source does not belong to the selected provider")
+		}
 		name := inference.PoolProviderSecretName(pool.Name, member.Provider.Name)
 		desired[name] = struct{}{}
 		projection := &externalsecretsv1.ExternalSecret{
@@ -166,7 +175,7 @@ func (r *Reconciler) reconcileCredentialProjections(ctx context.Context, pool *a
 				return errors.New("inherited provider credential projection name is already in use")
 			}
 			projection.Labels = map[string]string{inference.PoolLabel: pool.Name}
-			projection.Spec = *source.Spec.DeepCopy()
+			projection.Spec = resources.ExternalSecret.Spec
 			projection.Spec.Target.Name = name
 			return controllerutil.SetControllerReference(pool, projection, r.Scheme)
 		})
@@ -187,7 +196,8 @@ func (r *Reconciler) reconcileCredentialProjections(ctx context.Context, pool *a
 		if _, ok := desired[projection.Name]; ok {
 			continue
 		}
-		if err := r.Delete(ctx, projection); err != nil && !apierrors.IsNotFound(err) {
+		err := r.Delete(ctx, projection, client.Preconditions{UID: &projection.UID})
+		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("delete stale inherited provider credentials %q: %w", projection.Name, err)
 		}
 	}
@@ -242,7 +252,8 @@ func (r *Reconciler) reconcileAuthPolicies(ctx context.Context, pool *agentzv1al
 		if _, ok := desired[policy.Name]; ok {
 			continue
 		}
-		if err := r.Delete(ctx, policy); err != nil && !apierrors.IsNotFound(err) {
+		err := r.Delete(ctx, policy, client.Preconditions{UID: &policy.UID})
+		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("delete stale pool auth policy %q: %w", policy.Name, err)
 		}
 	}
@@ -315,7 +326,8 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, pool *agentzv1alpha1.I
 	case !metav1.IsControlledBy(backend, pool):
 		return ctrl.Result{}, errors.New("pool backend name is owned by another resource")
 	}
-	if err := r.Delete(ctx, backend); err != nil && !apierrors.IsNotFound(err) {
+	err = r.Delete(ctx, backend, client.Preconditions{UID: &backend.UID})
+	if err != nil && !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, fmt.Errorf("delete pool backend: %w", err)
 	}
 	return ctrl.Result{RequeueAfter: 500 * time.Millisecond}, nil
@@ -355,11 +367,11 @@ func (r *Reconciler) updateStatus(ctx context.Context, pool *agentzv1alpha1.Infe
 				}
 			}
 			if ready && member.Provider.Namespace != pool.Namespace {
-				target, err := inference.RenderProviderTarget(member.Provider, "")
+				resources, err := inference.RenderRuntime(member.Provider, r.StoreName, r.RefreshInterval)
 				if err != nil {
 					return err
 				}
-				if target.Policies.Auth != nil {
+				if resources.ExternalSecret != nil {
 					name := inference.PoolProviderSecretName(pool.Name, member.Provider.Name)
 					key := client.ObjectKey{Name: name, Namespace: pool.Namespace}
 					projection := &externalsecretsv1.ExternalSecret{}
@@ -367,12 +379,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, pool *agentzv1alpha1.Infe
 					if err != nil && !apierrors.IsNotFound(err) {
 						return err
 					}
-					ready = false
-					for _, condition := range projection.Status.Conditions {
-						if condition.Type == externalsecretsv1.ExternalSecretReady {
-							ready = condition.Status == corev1.ConditionTrue
-						}
-					}
+					ready = metav1.IsControlledBy(projection, pool) && inference.ExternalSecretReady(projection)
 					if !ready {
 						reason = "CredentialsNotReady"
 						message = "inherited provider credentials are not ready"

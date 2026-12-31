@@ -88,6 +88,7 @@ export function DashboardView({
     workspaceId,
     dashboard.agent_name,
     dashboard.name,
+    dashboard.revision,
     from,
     to,
     maxPoints,
@@ -110,6 +111,7 @@ export function DashboardView({
         const { data, error } = await queryDashboard({
           ...browserCall(workspaceId, signal),
           path: { agentName: dashboard.agent_name, dashboardName: dashboard.name },
+          query: { revision: dashboard.revision },
           body: { from, to, max_points: maxPoints },
         })
         if (error) throw error
@@ -216,25 +218,26 @@ export function DashboardView({
           title="Could not load dashboard data"
           error={widgetsQuery.error ?? initialError}
           onRetry={async () => {
-            await widgetsQuery.refetch()
+            router.refresh()
           }}
         />
-      ) : null}
-      <div className={dashboardGridClass}>
-        {dashboard.widgets.map((widget) => (
-          <DashboardWidgetCard
-            key={widget.name}
-            dashboard={dashboard}
-            from={from}
-            pending={widgetsQuery.isPending}
-            result={results.get(widget.name)}
-            to={to}
-            widget={widget}
-            workspaceId={workspaceId}
-            workspacePath={workspacePath}
-          />
-        ))}
-      </div>
+      ) : (
+        <div className={dashboardGridClass}>
+          {dashboard.widgets.map((widget) => (
+            <DashboardWidgetCard
+              key={widget.name}
+              dashboard={dashboard}
+              from={from}
+              pending={widgetsQuery.isPending}
+              result={results.get(widget.name)}
+              to={to}
+              widget={widget}
+              workspaceId={workspaceId}
+              workspacePath={workspacePath}
+            />
+          ))}
+        </div>
+      )}
     </div>
   )
 }
@@ -262,7 +265,7 @@ export const DashboardWidgetCard = React.memo(function DashboardWidgetCard({
   if (widget.kind === "table") {
     body = (
       <DashboardTable
-        key={widget.data_revision}
+        key={dashboard.revision}
         dashboard={dashboard}
         from={from}
         to={to}
@@ -361,6 +364,7 @@ function DashboardTable({
         workspaceId,
         dashboard.agent_name,
         dashboard.name,
+        dashboard.revision,
         from,
         to,
         "table",
@@ -378,6 +382,7 @@ function DashboardTable({
             widgetName: widget.name,
           },
           query: {
+            revision: dashboard.revision,
             event_time_after: from,
             event_time_before: to,
             page_token: pageToken,
@@ -433,7 +438,8 @@ function DashboardTable({
       ),
     [widget.columns]
   )
-  const rows = React.useMemo(() => query.data?.rows ?? [], [query.data?.rows])
+  const data = query.error ? undefined : query.data
+  const rows = React.useMemo(() => data?.rows ?? [], [data?.rows])
   const table = useTable({
     columns,
     data: rows,
@@ -447,7 +453,6 @@ function DashboardTable({
     },
     state: { sorting },
   })
-  const data = query.data
 
   if (query.isPending) {
     return (

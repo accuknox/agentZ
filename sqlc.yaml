@@ -52,6 +52,11 @@ sql:
         go_type:
           slice: true
           type: byte
+      - column: workflow_publications.lock_state
+        go_type:
+          import: github.com/accuknox/agentz/internal/gateway/openapi
+          package: gatewayapi
+          type: WorkflowLock
       - column: copilot_studio_integrations.policies
         go_type:
           import: github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1
@@ -94,7 +99,7 @@ sql:
         go_type:
           slice: true
           type: byte
-      - column: workflows.lock_state
+      - column: workflow_publications.lock_state
         go_type:
           import: github.com/accuknox/agentz/internal/gateway/openapi
           package: gatewayapi
@@ -127,3 +132,11 @@ sql:
         go_type:
           slice: true
           type: byte
+- engine: sqlite
+  queries: internal/observer/archivedb/query.sql
+  schema: internal/observer/archivedb/migrations
+  gen:
+    go:
+      package: archivedb
+      out: internal/observer/archivedb
+      omit_unused_structs: true

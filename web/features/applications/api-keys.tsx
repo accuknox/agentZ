@@ -1,5 +1,6 @@
 "use client"
 
+import { useOnHide } from "@/hooks/use-on-hide"
 import { useMemo, useState, useTransition } from "react"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
 import { KeyRound, MoreHorizontal, RefreshCw, Trash2 } from "lucide-react"
@@ -53,7 +54,7 @@ const layout = {
 const confirmations = {
   rotate: {
     label: "Rotate",
-    pendingLabel: "Rotating…",
+    pendingLabel: "Rotating...",
     description:
       "A new key replaces this one with the same models and lifetime. The current key stops working immediately.",
     icon: RefreshCw,
@@ -61,7 +62,7 @@ const confirmations = {
   },
   revoke: {
     label: "Revoke",
-    pendingLabel: "Revoking…",
+    pendingLabel: "Revoking...",
     description: "The key stops working immediately. Work already dispatched may finish.",
     icon: Trash2,
     variant: "destructive",
@@ -82,8 +83,15 @@ export function APIKeys({
 
   const [details, setDetails] = useState<APIKey>()
   const [confirming, setConfirming] = useState<{ key: APIKey; action: "rotate" | "revoke" }>()
-  const [created, setCreated] = useState<{ key: string; models: APIKeyModel[] }>()
+  const [created, setCreated] = useState<CreatedAPIKey>()
   const [pending, startTransition] = useTransition()
+
+  useOnHide(() => {
+    setCreated(undefined)
+    setConfirming(undefined)
+    setDetails(undefined)
+  })
+
   const columns = useMemo<ColumnDef<AdminTableFeatures, APIKey>[]>(
     () => [
       {
@@ -116,7 +124,7 @@ export function APIKeys({
       {
         id: "key",
         header: "Key",
-        cell: ({ row }) => <code title={row.original.id}>{row.original.start}…</code>,
+        cell: ({ row }) => <code title={row.original.id}>{row.original.start}...</code>,
       },
       {
         id: "models",
@@ -242,7 +250,7 @@ export function APIKeys({
         <ApplicationAccessSheet
           application={{
             clientId: details.clientId,
-            name: `${details.application} · ${details.start}…`,
+            name: `${details.application} · ${details.start}...`,
             owner: details.organization,
             scopes: details.scopes,
             createdAt: details.createdAt.toISOString(),
@@ -275,7 +283,7 @@ export function APIKeys({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {confirmation?.label} API key {confirming?.key.start}…?
+              {confirmation?.label} API key {confirming?.key.start}...?
             </DialogTitle>
             <DialogDescription>{confirmation?.description}</DialogDescription>
           </DialogHeader>
@@ -323,12 +331,14 @@ export function APIKeys({
   )
 }
 
+export type CreatedAPIKey = { key: string; models: APIKeyModel[] }
+
 /** APIKeyCreated shows a new key once, with the base URL and model IDs a tool needs. */
 export function APIKeyCreated({
   created,
   onClose,
 }: {
-  created?: { key: string; models: APIKeyModel[] }
+  created?: CreatedAPIKey
   onClose: () => void
 }) {
   // created is set only in the browser, after a key is issued.

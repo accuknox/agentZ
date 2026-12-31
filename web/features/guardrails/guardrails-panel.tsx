@@ -1,18 +1,21 @@
 "use client"
 
 import { useState, useTransition } from "react"
-import { queryOptions, useQuery } from "@tanstack/react-query"
+import { queryOptions, skipToken, useQuery } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { Save, CircleAlert } from "lucide-react"
 import { authClient } from "@/lib/auth-client"
 import {
+  listClusters,
   listGuardrailPolicies,
   getGuardrailSettings,
   type GuardrailAssignment,
   type GuardrailPolicy,
   type GuardrailSettings,
 } from "@/lib/gateway/client"
-import { browserCall } from "@/lib/gateway/call"
+import { ClusterSelect } from "@/components/cluster-select"
+import { hostedTarget, isClusterTarget } from "@/lib/resource-target"
+import { browserCall, unwrap } from "@/lib/gateway/call"
 
 import {
   saveApplicationGuardrailsAction,
@@ -32,7 +35,7 @@ type GuardrailSubject =
       workspaceSlug: string
       clientId: string
     }
-  | { kind: "application"; organizationId: string; clientId: string }
+  | { kind: "application"; organizationId: string; clientId: string; installationId?: string }
 
 type GuardrailData = {
   assignment: GuardrailAssignment
@@ -44,7 +47,49 @@ type GuardrailData = {
 type GuardrailsPanelProps = { subject: GuardrailSubject }
 
 /** GuardrailsPanel edits the policies an external agent or application adds to the baseline. */
-export function GuardrailsPanel(props: GuardrailsPanelProps) {
+export function GuardrailsPanel({ subject }: GuardrailsPanelProps) {
+  const { data: actor } = authClient.useSession()
+  const [target, setTarget] = useState(hostedTarget)
+  const organizationId = subject.kind === "application" ? subject.organizationId : undefined
+  const { data, error } = useQuery(
+    queryOptions({
+      queryKey: ["guardrail-clusters", actor?.user.id, organizationId],
+      queryFn:
+        actor && organizationId
+          ? ({ signal }) => unwrap(listClusters(browserCall({ organizationId }, signal)))
+          : skipToken,
+    })
+  )
+  if (subject.kind !== "application") return <GuardrailEditor subject={subject} />
+  const clusters = data?.clusters.filter(isClusterTarget) ?? []
+  const missing = target !== hostedTarget && !clusters.some(({ id }) => id === target)
+  return (
+    <>
+      {error && (
+        <p role="alert" className="p-4">
+          Could not load clusters. Showing Hosted only.
+        </p>
+      )}
+      {clusters.length || missing ? (
+        <div className="px-4 pt-4">
+          <ClusterSelect clusters={clusters} value={target} onValueChange={setTarget} />
+        </div>
+      ) : null}
+      {missing ? (
+        <p role="alert" className="p-4">
+          This cluster is no longer available. Choose another target.
+        </p>
+      ) : (
+        <GuardrailEditor
+          key={target}
+          subject={target === hostedTarget ? subject : { ...subject, installationId: target }}
+        />
+      )}
+    </>
+  )
+}
+
+function GuardrailEditor(props: GuardrailsPanelProps) {
   const { subject } = props
 
   const { data: actor } = authClient.useSession()
@@ -54,11 +99,13 @@ export function GuardrailsPanel(props: GuardrailsPanelProps) {
       enabled: actor?.user.id !== undefined,
       queryFn: async ({ signal }): Promise<GuardrailData> => {
         const application = subject.kind === "application"
-        const call = browserCall(application ? undefined : subject.workspaceId, signal)
+        const call = browserCall(application ? subject : subject.workspaceId, signal)
         const [response, policies, settings] = await Promise.all([
           fetch(`/api/guardrail-assignment?${new URLSearchParams(subject)}`, { signal }),
           listGuardrailPolicies(call),
-          getGuardrailSettings(call),
+          application && subject.installationId
+            ? { data: { mandatoryPolicies: [] }, error: undefined }
+            : getGuardrailSettings(call),
         ])
         if (!response.ok) throw new Error("Guardrails are unavailable for this client.")
         if (policies.error || settings.error)
@@ -143,7 +190,8 @@ function GuardrailsForm(props: GuardrailsFormProps) {
               ? await saveApplicationGuardrailsAction(
                   subject.organizationId,
                   subject.clientId,
-                  assignment
+                  assignment,
+                  subject.installationId
                 )
               : await saveExternalAgentGuardrailsAction(
                   subject.orgSlug,
@@ -178,7 +226,7 @@ function GuardrailsForm(props: GuardrailsFormProps) {
         <LoadingButton
           disabled={missingPolicy || missingRequiredPolicy}
           pending={pending}
-          pendingLabel="Saving…"
+          pendingLabel="Saving..."
           type="submit"
         >
           <Save data-icon="inline-start" />

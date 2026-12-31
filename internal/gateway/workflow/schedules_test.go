@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	inputworkflow "github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -95,12 +96,15 @@ func TestUpdateScheduleKeepsOmittedFields(t *testing.T) {
 // TestScheduleSwitchesBetweenCronAndOnce makes a recurring schedule one-off
 // and back, keeping exactly one of the two timings.
 func TestScheduleSwitchesBetweenCronAndOnce(t *testing.T) {
-	spec := agentzv1alpha1.WorkflowScheduleSpec{
-		Schedule: "0 9 * * *",
-		TimeZone: "Europe/Berlin",
+	schedule := &agentzv1alpha1.WorkflowSchedule{
+		Spec: agentzv1alpha1.WorkflowScheduleSpec{
+			Schedule: "0 9 * * *",
+			TimeZone: "Europe/Berlin",
+		},
 	}
+	spec := &schedule.Spec
 	at := time.Now().Add(time.Hour).Truncate(time.Second)
-	err := applyScheduleSpec(&spec, gatewayapi.UpdateWorkflowScheduleRequest{RunAt: &at})
+	err := inputworkflow.EditSchedule(schedule, gatewayapi.UpdateWorkflowScheduleRequest{RunAt: &at}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +112,7 @@ func TestScheduleSwitchesBetweenCronAndOnce(t *testing.T) {
 		t.Fatalf("spec = %+v, want a one-off at %s", spec, at)
 	}
 
-	err = applyScheduleSpec(&spec, gatewayapi.UpdateWorkflowScheduleRequest{Schedule: new("0 9 * * *")})
+	err = inputworkflow.EditSchedule(schedule, gatewayapi.UpdateWorkflowScheduleRequest{Schedule: new("0 9 * * *")}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +136,7 @@ func TestResumingPassedOneOffAsksForANewTime(t *testing.T) {
 	k8s := fake.NewClientBuilder().WithScheme(scheduleScheme(t)).WithObjects(saved).Build()
 	resume := gatewayapi.UpdateWorkflowScheduleRequest{Suspend: new(false)}
 	_, err := UpdateSchedule(t.Context(), k8s, "tenant", "a", "call", "call", resume, nil)
-	if !errors.Is(err, ErrRunAtPassed) {
+	if !errors.Is(err, inputworkflow.ErrRunAtPassed) {
 		t.Fatalf("err = %v, want ErrRunAtPassed", err)
 	}
 	resume.RunAt = new(time.Now().Add(time.Hour))
@@ -180,16 +184,31 @@ func TestScheduleTimingValidation(t *testing.T) {
 func TestQuietRunsAreOnlySucceededScheduledRuns(t *testing.T) {
 	succeeded, failed := gatewayapi.WorkflowRunTerminalPhaseSucceeded, gatewayapi.WorkflowRunTerminalPhaseFailed
 	tests := []quietCase{
-		{name: "scheduled success", scheduled: true, baseline: "newest issue #77001", phase: succeeded, quiet: true},
+		{
+			name:      "scheduled success",
+			scheduled: true,
+			baseline:  "newest issue #77001",
+			phase:     succeeded,
+			quiet:     true,
+		},
 		{name: "first scheduled run", scheduled: true, phase: succeeded},
-		{name: "scheduled failure", scheduled: true, baseline: "newest issue #77001", phase: failed},
+		{
+			name:      "scheduled failure",
+			scheduled: true,
+			baseline:  "newest issue #77001",
+			phase:     failed,
+		},
 		{name: "manual success", phase: succeeded},
 	}
 	for _, tt := range tests {
 		run := &agentzv1alpha1.WorkflowRun{
 			ObjectMeta: metav1.ObjectMeta{Name: "digest-1", Namespace: "tenant"},
-			Spec:       agentzv1alpha1.WorkflowRunSpec{AgentName: "a", WorkflowName: "digest", Baseline: tt.baseline},
-			Status:     agentzv1alpha1.WorkflowRunStatus{Phase: agentzv1alpha1.WorkflowRunPhaseRunning},
+			Spec: agentzv1alpha1.WorkflowRunSpec{
+				AgentName:    "a",
+				WorkflowName: "digest",
+				Baseline:     tt.baseline,
+			},
+			Status: agentzv1alpha1.WorkflowRunStatus{Phase: agentzv1alpha1.WorkflowRunPhaseRunning},
 		}
 		if tt.scheduled {
 			run.Spec.ScheduleRef = &corev1.LocalObjectReference{Name: "digest"}

@@ -1,0 +1,136 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "internal/runtime/runtimepb/agents.proto";
+import "internal/runtime/runtimepb/contract.proto";
+import "internal/runtime/runtimepb/files.proto";
+import "internal/runtime/runtimepb/workspaces.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+// The native contract includes the reviewed OpenCode 2.4.3 operation registry.
+service Interactive {
+  option (contract) = 20403;
+  rpc Connect(stream InteractiveInput) returns (stream InteractiveOutput);
+  rpc Transfer(stream InteractiveInput) returns (stream InteractiveOutput) {
+    option (bulk) = true;
+  }
+}
+
+// Only the first message has an open. Subsequent messages carry request
+// content, or WebSocket frames after a successful upgrade.
+message InteractiveInput {
+  InteractiveOpen open = 1;
+  bytes data = 2;
+}
+
+message InteractiveOpen {
+  AgentRef agent = 1;
+  oneof service {
+    NativeCall native = 2;
+    BrowserCall browser = 3;
+    DelegatedCall delegated = 5;
+  }
+  WebSocketHandshake upgrade = 4;
+}
+
+message WebSocketHandshake {
+  string key = 1;
+  string version = 2;
+}
+
+message NativeCall {
+  // ID, path parameters, query fields and content type are checked against
+  // the generated registry. No caller supplies a URL or an HTTP method.
+  string operation = 1;
+  map<string, string> parameters = 2;
+  repeated QueryArgument query = 3;
+  bool ticket_preflight = 4;
+  BrowserTunnel tunnel = 5;
+  bool external_client = 6;
+  string origin = 7;
+  bool has_body = 8;
+  ReadConditions conditions = 9;
+  string if_modified_since = 10;
+}
+
+message QueryArgument {
+  string name = 1;
+  string value = 2;
+}
+
+message BrowserTunnel {
+  string session = 1;
+  string connection = 2;
+  string ticket = 3;
+  string protocol = 4;
+}
+
+message BrowserCall {
+  enum Action {
+    UNSPECIFIED = 0;
+    RUN = 1;
+    VIEW = 2;
+    UPLOAD = 3;
+  }
+  Action action = 1;
+  string session = 2;
+  bytes viewer_hash = 3;
+  string tab_id = 4;
+  string artifact = 5;
+  string name = 6;
+  string locator = 7;
+  string multipart_boundary = 8;
+  bool status_only = 9;
+}
+
+message InteractiveOutput {
+  InteractiveResult result = 1;
+  bytes data = 2;
+}
+
+message InteractiveResult {
+  int32 status = 1;
+  string content_type = 2;
+  string disposition = 3;
+  int64 length = 4;
+  string next_cursor = 5;
+  string socket_accept = 6;
+  string cache_control = 7;
+  string content_range = 8;
+  map<string, string> delegated_headers = 9;
+  string etag = 10;
+  string last_modified = 11;
+  bool accepts_ranges = 12;
+  string content_security_policy = 13;
+  bool nosniff = 14;
+}
+
+// Only Delegations.Invoke accepts this operation. The owner resolves the
+// private origin and provider path from the selected local resource.
+message DelegatedCall {
+  DelegationAccess access = 1;
+  string operation = 2;
+  string model = 3;
+  string publisher = 4;
+  bool sse = 5;
+  uint32 index = 6;
+  map<string, string> headers = 7;
+  int64 length = 8;
+}
+
+message DelegationAccess {
+  string grant_id = 1;
+  string user_id = 2;
+  string client_id = 3;
+  string agent_kind = 4;
+  repeated WorkspaceRef workspaces = 5;
+  // SHA-256 of the original approved selection. Invoke carries only the
+  // resources it needs, without the full model metadata or MCP catalog.
+  bytes revision = 6;
+  bytes targets_json = 7;
+  bytes policies_json = 8;
+  bool application = 9;
+  int64 created_at = 10;
+}

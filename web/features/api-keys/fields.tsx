@@ -152,7 +152,7 @@ export function CreateKeyFields({
                 }
                 options={options}
                 placeholder={`Select ${target}s`}
-                searchPlaceholder={`Search ${target}s…`}
+                searchPlaceholder={`Search ${target}s...`}
                 value={webhook ? workflows.map(targetKey) : agentNames}
               />
               <FieldError errors={[fieldState.error]} />

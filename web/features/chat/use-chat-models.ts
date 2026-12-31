@@ -302,7 +302,7 @@ export function useChatModels(
   const loading = modelCatalog.isPending || Boolean(sessionId && !session && !selectedModel)
   if (live && !selectedModel && !loading) {
     modelNotice = modelCatalog.isFetching
-      ? { message: "Checking models…" }
+      ? { message: "Checking models..." }
       : {
           message: modelCatalog.isError
             ? "Couldn’t load models"

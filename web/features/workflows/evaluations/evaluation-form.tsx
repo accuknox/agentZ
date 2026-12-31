@@ -309,7 +309,7 @@ export function EvaluationForm({
               value={instructions}
               onChange={(event) => setInstructions(event.target.value)}
               rows={4}
-              placeholder="Add judging instructions or describe the expected output…"
+              placeholder="Add judging instructions or describe the expected output..."
             />
           </Field>
           {failure ? (

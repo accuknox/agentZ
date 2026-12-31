@@ -8,6 +8,7 @@ import {
   zUpdateWorkflowScheduleRequest,
   zWorkflowScheduleName,
 } from "../lib/gateway"
+import { operationID } from "../lib/operation"
 import { describeSchedule, replacePrompt, runAtInstant } from "../lib/schedule"
 import { listSchedules, runInputArgs, runInputs } from "../lib/workflow"
 
@@ -52,7 +53,7 @@ const input = z.object({
 export default {
   name: "update_workflow_schedule",
   description:
-    "Change, pause or resume a schedule. Give only what changes. Everything left out, including where results go, stays as it is.",
+    "Change, pause or resume a schedule. Give only what changes. Everything left out, including where results go, stays as it is. Requires an AgentZ connection.",
   input,
   options: { codemode: false },
   async execute(
@@ -65,11 +66,15 @@ export default {
       throw new Error(`Schedule ${name} does not exist.`)
     }
     if (prompt) {
-      await replacePrompt(current.workflow_name, prompt, context.signal)
+      await replacePrompt(current.workflow_name, prompt, context)
     }
     const hasInputs = args.inputs !== undefined || args.arbitrary_json !== undefined
     const zone = time_zone ?? current.time_zone ?? "UTC"
     const result = await updateWorkflowSchedule({
+      headers: {
+        "Idempotency-Key": operationID(context, "update_workflow_schedule"),
+        "If-Match": current.revision,
+      },
       path: { agentName: agentName(), workflowName: current.workflow_name, scheduleName: name },
       body: {
         schedule: schedule?.trim(),
@@ -81,6 +86,11 @@ export default {
       },
       signal: context.signal,
     })
+    if (result.response?.status === 409 && current.revision) {
+      throw new Error(
+        `Schedule ${name} changed or has a pending edit. Keep your input and list the schedules again before retrying.`
+      )
+    }
     if (!result.data) {
       throw gatewayError(`Updating schedule ${name}`, result.error)
     }

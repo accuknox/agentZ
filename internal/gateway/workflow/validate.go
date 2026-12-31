@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -353,9 +352,6 @@ func MapMutationError(err error) *apiutil.APIError {
 			return apiutil.NotFound("agent not found", err)
 		case "23505":
 			field := gatewayapi.FieldError{Field: "workflow_name", Message: "already in-use"}
-			if strings.Contains(pgErr.ConstraintName, "workflow_nodes_pkey") {
-				field.Field = "nodes"
-			}
 			return apiutil.Conflict("request conflicts with existing data", err, field)
 		}
 	}

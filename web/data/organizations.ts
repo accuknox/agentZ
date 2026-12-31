@@ -86,6 +86,12 @@ export async function lockOrganizationForSuperadmin(
     .from(schema.organizations)
     .where(eq(schema.organizations.id, organizationId))
     .for("update")
+  // Read after the lock, so a change cannot follow a deletion it waited for.
+  const [removal] = await db
+    .select({ id: schema.organizationRemovals.organizationId })
+    .from(schema.organizationRemovals)
+    .where(eq(schema.organizationRemovals.organizationId, organizationId))
+  if (removal) return false
   return isActiveSuperadmin(db, organizationId, userId)
 }
 

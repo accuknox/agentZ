@@ -41,6 +41,7 @@ DELEGATION_NAMESPACE ?= agentz-delegations
 DELEGATION_GATEWAY_URL ?= http://localhost:8080
 INFERENCE_TARGET_OVERRIDE ?= localhost:8081
 DELEGATION_GATEWAY_IMAGE_TAG ?=
+GATEWAY_BIN ?= $(HOME)/.local/bin/agentz-gateway
 GATEWAY_FLAGS ?=
 
 KUBECTL ?= kubectl
@@ -51,6 +52,7 @@ CONTROLLER_GEN := $(NIX) run .\#controller-gen --
 OAPI_CODEGEN := $(NIX) run .\#oapi-codegen --
 SQLC := $(NIX) run .\#sqlc --
 YAMLFMT := $(NIX) run .\#yamlfmt --
+PROTOC := $(NIX) shell .\#protobuf .\#protoc-gen-go .\#protoc-gen-go-grpc --command protoc
 
 # Codex 0.177.4 protocol schemas, including experimental gateway OAuth.
 CODEX_SOURCE_URL := https://raw.githubusercontent.com/openai/codex/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs
@@ -66,6 +68,10 @@ generate:
 	python3 hack/browser/seccomp.py
 	cd web && bun run gen:db-schema
 	$(SQLC) generate
+	$(PROTOC) -I . \
+		--go_out=. --go_opt=module=github.com/accuknox/agentz \
+		--go-grpc_out=. --go-grpc_opt=module=github.com/accuknox/agentz \
+		internal/link/linkpb/*.proto internal/runtime/runtimepb/*.proto
 	go run ./hack/inference/generate_providers.go
 	go run ./hack/openapi/generate_opencode_gateway.go
 	$(YAMLFMT) openapi/gateway.yaml
@@ -118,7 +124,7 @@ fmt-markdown lint-markdown:
 
 .PHONY: test
 test:
-	CGO_ENABLED=1 go test -race -shuffle=on $(GO_PKGS) -coverprofile cover.out
+	CGO_ENABLED=1 go test -race -shuffle=on $(GO_PKGS)
 	cd web && bun run test
 	cd opencode/config && bun run test
 	cd opencode/browser && bun run test
@@ -145,10 +151,12 @@ build:
 .PHONY: run-gateway
 run-gateway:
 	umask 077; \
+		mkdir -p "$$(dirname "$(GATEWAY_BIN)")"; \
+		go build -o "$(GATEWAY_BIN)" ./cmd/agentz; \
 		$(KUBECTL) -n $(K8S_NAMESPACE) create token default --duration=24h > "$(OPENBAO_TOKEN_PATH)"
 	@AGENTZ_SKILLS_S3_ACCESS_KEY_ID=$(SKILLS_S3_ACCESS_KEY_ID) \
 	AGENTZ_SKILLS_S3_SECRET_ACCESS_KEY=$(SKILLS_S3_SECRET_ACCESS_KEY) \
-		go run ./cmd/agentz gateway serve \
+		"$(GATEWAY_BIN)" gateway serve \
 		--gateway-service-account-name=default \
 		--gateway-service-account-namespace=$(K8S_NAMESPACE) \
 		--coding-github-client-id=$(CODING_GITHUB_CLIENT_ID) \
@@ -253,8 +261,8 @@ install-delegations-gateway:
 		--set-string delegationOnly.imageTag="$(DELEGATION_GATEWAY_IMAGE_TAG)" \
 		--set-string delegationOnly.xdsServiceIP="$$xds_service_ip" \
 		--show-only templates/delegation.yaml | $(KUBECTL) apply -f -
-	$(KUBECTL) -n "$(DELEGATION_NAMESPACE)" wait gateway/delegations --for=condition=Programmed --timeout=120s
-	$(KUBECTL) -n "$(DELEGATION_NAMESPACE)" rollout status deployment/delegations --timeout=120s
+	$(KUBECTL) -n "$(DELEGATION_NAMESPACE)" wait gateway/proxy --for=condition=Programmed --timeout=120s
+	$(KUBECTL) -n "$(DELEGATION_NAMESPACE)" rollout status deployment/proxy --timeout=120s
 
 # Run once per development cluster before enabling browser use, unless Helm installed it.
 .PHONY: install-browser-seccomp

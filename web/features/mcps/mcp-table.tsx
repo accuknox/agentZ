@@ -7,6 +7,7 @@ import * as React from "react"
 import { Cable } from "lucide-react"
 import { type SortingState, useTable } from "@tanstack/react-table"
 import {
+  listMcpConnections,
   watchMcpConnections,
   type McpConnectionSummary,
   type ResourceSortByQuery,
@@ -15,11 +16,13 @@ import {
 } from "@/lib/gateway/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { browserCall } from "@/lib/gateway/call"
+import { useRefreshWhenSettled } from "@/hooks/use-refresh-when-settled"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { AdminDataGrid, adminTableFeatures } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import type { FormState } from "@/data/types"
 import { createMcpColumns, mcpColumnLayout } from "./mcp-columns"
+import type { McpSealing } from "./sealing"
 import { useServerSorting } from "@/lib/use-token-pagination"
 import { useStreamedRows } from "@/lib/use-streamed-rows"
 const McpViewSheet = dynamic(() => import("./mcp-view-sheet").then((m) => m.McpViewSheet))
@@ -40,13 +43,22 @@ export function McpTableSkeleton({ workspace }: { workspace: boolean }) {
 export function McpTable({
   canCreate,
   deleteMcpAction,
+  live = true,
+  installationId,
   organizationId,
   page,
+  sealing,
   sort,
   workspaceId,
 }: {
   canCreate?: boolean
+  /** Unset while the cluster that reports status is disconnected. */
+  live?: boolean
+  /** Set for the organization's own cluster. */
+  sealing?: McpSealing
   deleteMcpAction: (name: string, state: FormState, formData: FormData) => Promise<FormState>
+  /** The cluster that holds organization connections. Unset for Hosted and workspaces. */
+  installationId?: string
   organizationId: string
   page?: { mcpConnections: McpConnectionSummary[]; nextPageToken: string }
   sort?: { by: ResourceSortByQuery; order: SortOrderQuery }
@@ -67,10 +79,10 @@ export function McpTable({
   const [viewConnection, setViewConnection] = React.useState<McpConnectionSummary>()
   const mcpConnections = page?.mcpConnections ?? []
   const scope = workspaceId ? "Workspace" : "Organisation"
-  const watched = (connection: McpConnectionSummary) => connection.scope === scope
+  const watched = (connection: McpConnectionSummary) => live && connection.scope === scope
   const connections = mcpConnections.filter(watched).map(({ name, scope }) => ({ name, scope }))
   const rows = useStreamedRows({
-    queryKey: ["watchMcpConnections", organizationId, workspaceId, connections],
+    queryKey: ["watchMcpConnections", organizationId, workspaceId ?? installationId, connections],
     rows: mcpConnections,
     events: "changes",
     watched,
@@ -80,18 +92,34 @@ export function McpTable({
       watchMcpConnections({
         baseUrl: await getGatewayBaseURL(options.signal),
         body: { connections },
-        ...browserCall({ organizationId, workspaceId }),
+        ...browserCall({ installationId, organizationId, workspaceId }),
         ...options,
       }),
+  })
+  // Only a connected cluster can finish pending credentials or stream their progress.
+  useRefreshWhenSettled({
+    interval: 5000,
+    pending: !live,
+    queryKey: ["mcpClusterReconnected", organizationId, workspaceId ?? installationId],
+    settled: async (signal) => {
+      const { data, error } = await listMcpConnections({
+        ...browserCall({ installationId, organizationId, workspaceId }, signal),
+        baseUrl: await getGatewayBaseURL(signal),
+        query: { allow_summary: true, limit: 1 },
+      })
+      if (error) throw new Error(error.message)
+      return !data.summaries
+    },
   })
   const columns = React.useMemo(
     () =>
       createMcpColumns({
         deleteMcpAction,
+        sealing,
         showOrganization: workspaceId !== undefined,
         onViewAction: setViewConnection,
       }),
-    [deleteMcpAction, workspaceId]
+    [deleteMcpAction, sealing, workspaceId]
   )
 
   const table = useTable({
@@ -118,8 +146,10 @@ export function McpTable({
         }
         layout={mcpColumnLayout}
         loading={!page}
-        onRowActivate={setViewConnection}
-        pagination={page ? <TokenTablePagination nextPageToken={page.nextPageToken} /> : undefined}
+        onRowActivate={(connection) => connection.revision && setViewConnection(connection)}
+        pagination={
+          page && live ? <TokenTablePagination nextPageToken={page.nextPageToken} /> : undefined
+        }
         rowAriaLabel={(connection) => `View ${connection.name}`}
         rows={rows}
         table={table}
@@ -132,6 +162,8 @@ export function McpTable({
         >
           <McpViewSheet
             name={viewConnection.name}
+            installationId={installationId}
+            sealing={sealing}
             organizationId={organizationId}
             scope={viewConnection.scope}
             workspaceId={workspaceId}

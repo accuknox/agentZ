@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "internal/runtime/runtimepb/workspaces.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+message ConfigurationScope {
+  string installation_id = 1;
+  WorkspaceRef workspace = 2;
+  string actor_id = 3;
+}
+
+// Each change compares both the spec generation and the previous decision.
+// A status-only update changes neither of them.
+message ConfigurationChange {
+  ConfigurationScope scope = 1;
+  string name = 2;
+  string resource_id = 3;
+  string operation_id = 4;
+  string uid = 5;
+  int64 generation = 6;
+  string predecessor = 7;
+  string digest = 8;
+}

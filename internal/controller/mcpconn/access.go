@@ -115,7 +115,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthRole(ctx context.Context, sco
 			},
 			{
 				APIGroups: []string{agentzv1alpha1.SchemeGroupVersion.Group},
-				Resources: []string{"mcpconnections/status"},
+				Resources: []string{"mcpconnections/status", "inferenceproviders/status"},
 				Verbs:     []string{"get", "update", "patch"},
 			},
 		}

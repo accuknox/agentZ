@@ -64,7 +64,7 @@ const (
 	WorkspaceSkillsPolicyName = "workspace-skills-jobs"
 	// WorkspaceRegistryPullSecretName is the Workspace's copy of the
 	// environment registry pull Secret.
-	WorkspaceRegistryPullSecretName = "agentz-registry-pull"
+	WorkspaceRegistryPullSecretName = "registry-pull"
 )
 
 // WorkspaceState summarizes the Workspace infrastructure lifecycle.

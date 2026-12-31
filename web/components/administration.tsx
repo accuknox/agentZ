@@ -186,7 +186,7 @@ export function AdministrationPageHeaderSkeleton({
   actions?: ReactNode
   breadcrumb?: boolean
   description?: boolean
-  meta?: boolean
+  meta?: ReactNode
   scope?: boolean
   tabs?: ReactNode
   title?: string
@@ -212,8 +212,8 @@ export function AdministrationPageHeaderSkeleton({
             </div>
           ) : null}
           {meta ? (
-            <div className="mt-2 flex h-4 items-center">
-              <Skeleton className="h-3 w-40 max-w-full" />
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+              {meta === true ? <Skeleton className="my-0.5 h-3 w-40 max-w-full" /> : meta}
             </div>
           ) : null}
           {scope ? <Skeleton className="mt-1.5 h-5 w-40 max-w-full rounded-4xl" /> : null}

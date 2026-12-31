@@ -3,6 +3,7 @@
 import { queryOptions, useQuery } from "@tanstack/react-query"
 import { getWorkflow, type WorkflowSchedule } from "@/lib/gateway/client"
 import { browserCall } from "@/lib/gateway/call"
+import { unconfirmedSaveCodes, useAttempt } from "@/hooks/use-attempt"
 
 import { LoadingButton } from "@/components/interior/loading-button"
 import * as React from "react"
@@ -110,6 +111,9 @@ export function ScheduleSheet({
   const { orgSlug, workspaceSlug } = useParams<{ orgSlug: string; workspaceSlug: string }>()
   const isUpdate = scheduleItem !== undefined
   const [timeZoneOpen, setTimeZoneOpen] = React.useState(false)
+  // The table refreshes behind the sheet. Save against what was opened.
+  const [revision] = React.useState(scheduleItem?.revision)
+  const attempt = useAttempt()
   const initialValues = React.useMemo<WorkflowScheduleFormValues>(
     () => ({
       name: scheduleItem?.name ?? "",
@@ -152,10 +156,23 @@ export function ScheduleSheet({
   const { errors } = form.formState
   const [, action, isPending] = React.useActionState<FormState, CreateWorkflowScheduleFormValues>(
     async (_, values) => {
-      const result = await saveWorkflowScheduleAction(agentName, {
-        ...values,
-        run_at: scheduleItem?.run_at,
-      })
+      let result: FormState
+      try {
+        result = await saveWorkflowScheduleAction(
+          agentName,
+          { ...values, run_at: scheduleItem?.run_at },
+          attempt(values),
+          revision
+        )
+      } catch {
+        result = {
+          error: {
+            code: "network_error",
+            message: "Save unconfirmed. Try again to check whether it was saved.",
+          },
+        }
+      }
+      if (result.error && !unconfirmedSaveCodes.has(result.error.code)) attempt.reset()
       if (result.success) {
         toast.success(isUpdate ? "Schedule updated" : "Schedule created")
         onOpenChangeAction(false)
@@ -340,7 +357,7 @@ export function ScheduleSheet({
                         className="w-(--radix-popover-trigger-width) p-0"
                       >
                         <Command>
-                          <CommandInput placeholder="Search time zones…" />
+                          <CommandInput placeholder="Search time zones..." />
                           <CommandList>
                             <CommandEmpty>No time zone found.</CommandEmpty>
                             <CommandGroup>
@@ -428,7 +445,7 @@ export function ScheduleSheet({
           <SheetFooter>
             <LoadingButton
               pending={isPending}
-              pendingLabel={isUpdate ? "Saving…" : "Creating…"}
+              pendingLabel={isUpdate ? "Saving..." : "Creating..."}
               type="submit"
               disabled={contract === undefined}
             >

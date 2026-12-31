@@ -1,0 +1,121 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "google/protobuf/timestamp.proto";
+import "internal/runtime/runtimepb/configuration.proto";
+import "internal/runtime/runtimepb/contract.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+// AgentLifecycle manages agents and their homes on the cluster that runs them.
+service AgentLifecycle {
+  option (contract) = 1;
+
+  rpc List(ListAgentsRequest) returns (AgentPage);
+  // Read returns one agent with its uploaded tools, which can exceed a message.
+  // The chunks form one AgentRecord.
+  rpc Read(ReadAgentRequest) returns (stream AgentRecordChunk);
+  // Stage takes a slot for an agent that owns no storage and runs nothing.
+  // A full cluster answers RESOURCE_EXHAUSTED with an AgentSlotsExhausted detail.
+  rpc Stage(AgentWrite) returns (AgentRecord);
+  rpc Save(AgentWrite) returns (AgentRecord);
+  rpc Resolve(ConfigurationChange) returns (AgentRecord);
+  // Delete is complete once the agent, its home and its work are gone.
+  rpc Delete(AgentRef) returns (AgentDeletion);
+  // Wake needs no slot. Repeating it has no further effect.
+  rpc Wake(WakeAgentRequest) returns (WakeAgentResponse);
+  // Models lists what the agent's sandbox lets it use, without credentials.
+  rpc Models(AgentRef) returns (AgentModels);
+}
+
+// AgentRef names one incarnation of an agent. A replacement with the same name
+// never matches it.
+message AgentRef {
+  ConfigurationScope scope = 1;
+  string name = 2;
+  // uid is empty only when deleting an agent whose creation was interrupted.
+  string uid = 3;
+  string resource_id = 4;
+}
+
+message ListAgentsRequest {
+  ConfigurationScope scope = 1;
+  string name = 2;
+  string page_token = 3;
+}
+
+message ReadAgentRequest {
+  ConfigurationScope scope = 1;
+  string name = 2;
+}
+
+message AgentRecordChunk {
+  bytes data = 1;
+}
+
+message AgentPage {
+  repeated AgentRecord items = 1;
+  string next_page_token = 2;
+}
+
+message AgentWrite {
+  ConfigurationChange change = 1;
+  // The public API's UpdateAgentRequest. Absent fields stay unchanged.
+  bytes settings_json = 2;
+  // tool replaces settings_json in an edit of one uploaded tool.
+  AgentToolChange tool = 3;
+}
+
+message AgentToolChange {
+  string name = 1;
+  // agentz/v1alpha1.AgentTool. Without it, the tool is removed.
+  bytes tool_json = 2;
+  // create requires a name that is not in use. Any other change requires one
+  // that is.
+  bool create = 3;
+}
+
+message AgentRecord {
+  string name = 1;
+  string resource_id = 2;
+  string uid = 3;
+  int64 generation = 4;
+  string decision = 5;
+  google.protobuf.Timestamp created_at = 6;
+  // agentz/v1alpha1.AgentSpec and AgentStatus.
+  bytes spec_json = 7;
+  bytes status_json = 8;
+  bool staged = 9;
+  // tools_json is an array of agentz/v1alpha1.AgentTool. Only Read sets it.
+  bytes tools_json = 10;
+}
+
+message AgentDeletion {
+  bool complete = 1;
+}
+
+message WakeAgentRequest {
+  AgentRef agent = 1;
+  // retry_failed acknowledges a failed wake and tries again.
+  bool retry_failed = 2;
+}
+
+message WakeAgentResponse {
+  // stopping reports an agent that is still scaling down. Try again shortly.
+  bool stopping = 1;
+}
+
+message AgentModels {
+  repeated AgentModel models = 1;
+}
+
+message AgentModel {
+  string provider_id = 1;
+  string model_id = 2;
+  // providers are the brands that can serve the model.
+  repeated string providers = 3;
+}
+
+// AgentSlotsExhausted tells a full cluster apart from an overloaded connection.
+message AgentSlotsExhausted {}

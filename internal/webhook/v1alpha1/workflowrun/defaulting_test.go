@@ -8,8 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sync/atomic"
 	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -19,105 +25,67 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-type freezeCase struct {
-	name      string
-	existing  []byte
-	want      []string
-	wantCalls int32
-}
-
-func TestDefaultFreezesSavedWorkflowOnCreate(t *testing.T) {
+// TestDefaultPinsPublishedRevision permits only evaluations to select a prior revision.
+func TestDefaultPinsPublishedRevision(t *testing.T) {
 	t.Parallel()
-
-	saved := gatewayapi.Workflow{
-		WorkflowName: "triage",
-		Nodes:        []gatewayapi.WorkflowNode{{Name: "collect"}, {Name: "report"}},
-		Edges:        []gatewayapi.WorkflowEdge{},
-	}
-	var calls atomic.Int32
 	defaulter := testDefaulter(t, func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		tenant := r.Header.Get("X-AgentZ-Tenant-Namespace")
-		if r.URL.Path != "/api/workflow/agent/triage" || tenant != "tenant" {
-			http.Error(w, r.URL.Path+" "+tenant, http.StatusTeapot)
-			return
+		if r.URL.Path != "/api/workflow/agent/triage" || r.Header.Get("X-AgentZ-Tenant-Namespace") != "tenant" {
+			t.Error("wrong workflow scope")
 		}
+		id := r.Header.Get(workflow.RevisionHeader)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(saved)
+		_ = json.NewEncoder(w).Encode(gatewayapi.Workflow{Nodes: []gatewayapi.WorkflowNode{{Name: id}}})
 	})
-	frozen := []byte(`{"workflow_name":"triage","nodes":[{"name":"evaluated"}],"edges":[]}`)
-
-	tests := []freezeCase{
-		{
-			name:      "create freezes saved graph",
-			want:      []string{"collect", "report"},
-			wantCalls: 1,
-		},
-		{
-			name:     "create keeps evaluation snapshot",
-			existing: frozen,
-			want:     []string{"evaluated"},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			calls.Store(0)
-			run := &agentzv1alpha1.WorkflowRun{}
-			run.Namespace = "tenant"
-			run.Name = "run"
-			run.Spec.AgentName = "agent"
-			run.Spec.WorkflowName = "triage"
-			run.Spec.Definition.Raw = tt.existing
-
-			if err := defaulter.Default(requestContext(t, admissionv1.Create), run); err != nil {
-				t.Fatalf("Default() error = %v", err)
-			}
-
-			if calls.Load() != tt.wantCalls {
-				t.Fatalf("gateway calls = %d, want %d", calls.Load(), tt.wantCalls)
-			}
-			var got gatewayapi.Workflow
-			if err := json.Unmarshal(run.Spec.Definition.Raw, &got); err != nil {
-				t.Fatal(err)
-			}
-			names := make([]string, len(got.Nodes))
-			for i, node := range got.Nodes {
-				names[i] = node.Name
-			}
-			if !slices.Equal(names, tt.want) {
-				t.Fatalf("frozen nodes = %v, want %v", names, tt.want)
-			}
-		})
+	for _, evaluation := range []bool{false, true} {
+		run := &agentzv1alpha1.WorkflowRun{}
+		run.Namespace = "tenant"
+		run.Spec.AgentName = "agent"
+		run.Spec.WorkflowName = "triage"
+		run.Spec.Revision = "earlier"
+		want := "current"
+		if evaluation {
+			run.Labels = map[string]string{agentzv1alpha1.WorkflowRunLabelEvaluation: "eval"}
+			want = "earlier"
+		}
+		if err := defaulter.Default(requestContext(t, admissionv1.Create), run); err != nil {
+			t.Fatal(err)
+		}
+		if run.Spec.Revision != want || run.Spec.WorkflowUID != "workflow" || !slices.Equal(run.Spec.NodeNames, []string{want}) {
+			t.Fatalf("wrong snapshot: %+v", run.Spec)
+		}
 	}
 }
 
-func TestDefaultRejectsRunWhenWorkflowCannotBeFrozen(t *testing.T) {
+// TestDefaultRejectsUnavailableRevision covers both storage outages and stale owners.
+func TestDefaultRejectsUnavailableRevision(t *testing.T) {
 	t.Parallel()
-
 	defaulter := testDefaulter(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"not_found","message":"workflow not found"}`))
+		w.WriteHeader(http.StatusServiceUnavailable)
 	})
 	run := &agentzv1alpha1.WorkflowRun{}
 	run.Namespace = "tenant"
 	run.Spec.AgentName = "agent"
-	run.Spec.WorkflowName = "missing"
-
-	if err := defaulter.Default(requestContext(t, admissionv1.Create), run); err == nil {
-		t.Fatal("Default() succeeded for a missing workflow")
+	run.Spec.WorkflowName = "triage"
+	ctx := requestContext(t, admissionv1.Create)
+	if err := defaulter.Default(ctx, run); !apierrors.IsInternalError(err) {
+		t.Fatalf("unavailable revision: %v", err)
 	}
-	if len(run.Spec.Definition.Raw) != 0 {
-		t.Fatalf("Definition = %s, want none", run.Spec.Definition.Raw)
+	run.Spec.WorkflowUID = "previous"
+	if err := defaulter.Default(ctx, run); !apierrors.IsInvalid(err) {
+		t.Fatalf("stale workflow UID: %v", err)
+	}
+	if run.Spec.Revision != "" {
+		t.Fatal("pinned an unavailable revision")
 	}
 }
 
-func TestValidateCreateRequiresFrozenWorkflow(t *testing.T) {
+// TestValidateCreateRequiresPinnedWorkflow rejects a run that bypassed defaulting.
+func TestValidateCreateRequiresPinnedWorkflow(t *testing.T) {
 	t.Parallel()
 
 	run := &agentzv1alpha1.WorkflowRun{}
 	if _, err := (&Validator{}).ValidateCreate(t.Context(), run); err == nil {
-		t.Fatal("ValidateCreate() accepted a run without a frozen workflow")
+		t.Fatal("ValidateCreate() accepted a run without a pinned workflow")
 	}
 }
 
@@ -133,7 +101,22 @@ func testDefaulter(t *testing.T, handler http.HandlerFunc) *Defaulter {
 	if err := os.WriteFile(tokenPath, []byte("token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return NewDefaulter(client, tokenPath)
+	scheme := runtime.NewScheme()
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	current := &agentzv1alpha1.Workflow{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "agent.triage", UID: "workflow"},
+		Spec: agentzv1alpha1.WorkflowSpec{
+			AgentName:    "agent",
+			WorkflowName: "triage",
+			Revision:     "current",
+		},
+	}
+	return NewDefaulter(workflow.Definitions{
+		Reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(current).Build(),
+		Read:   workflow.GatewayReader(client, tokenPath),
+	})
 }
 
 func requestContext(t *testing.T, operation admissionv1.Operation) context.Context {
@@ -153,8 +136,10 @@ type baselineCase struct {
 func TestDefaultDropsBaselineOfOtherWork(t *testing.T) {
 	t.Parallel()
 
-	defaulter := testDefaulter(t, func(http.ResponseWriter, *http.Request) {})
-	old := []byte(`{"nodes":[{"name":"run","instructions":"List issues"}],"edges":[]}`)
+	old := &gatewayapi.Workflow{
+		Nodes: []gatewayapi.WorkflowNode{{Name: "run", Instructions: "List issues"}},
+		Edges: []gatewayapi.WorkflowEdge{},
+	}
 	tests := []baselineCase{
 		{
 			name:       "same work",
@@ -172,7 +157,14 @@ func TestDefaultDropsBaselineOfOtherWork(t *testing.T) {
 			run.Annotations = map[string]string{
 				agentzv1alpha1.WorkflowRunAnnotationBaselineKey: workflow.WorkKey(old, nil),
 			}
-			run.Spec.Definition.Raw = []byte(tc.definition)
+			run.Namespace = "tenant"
+			run.Spec.AgentName = "agent"
+			run.Spec.WorkflowName = "triage"
+			run.Spec.ScheduleRef = &corev1.LocalObjectReference{Name: "daily"}
+			defaulter := testDefaulter(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.definition))
+			})
 			run.Spec.Baseline = "issue #84268"
 			if err := defaulter.Default(requestContext(t, admissionv1.Create), run); err != nil {
 				t.Fatal(err)

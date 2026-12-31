@@ -44,16 +44,17 @@ export function ChatQueue({ items, submissions, error, ...props }: ChatQueueProp
   if (!count && !error) return null
   const collapsed = count > 3 && !expanded
   const entries = [...items, ...pending]
-  const visible = collapsed ? entries.slice(0, 2) : entries
   return (
     <section aria-label="Message queue" className="relative min-w-0 pb-4" data-thread-queue>
       <span className="sr-only" role="status">
         {count} queued
       </span>
       <ol id={listID} className="flex flex-col items-end gap-3">
-        {visible.map((entry, index) => (
-          <QueueRow key={entry.id} entry={entry} index={index} count={count} {...props} />
-        ))}
+        {entries.map((entry, index) => {
+          const delayed = "state" in entry && entry.state === "sending" && entry.error
+          if (collapsed && index >= 2 && !delayed) return null
+          return <QueueRow key={entry.id} entry={entry} index={index} count={count} {...props} />
+        })}
       </ol>
       {count > 3 ? (
         <div className="mt-2 flex justify-end">
@@ -112,7 +113,7 @@ function QueueRow({
   let status: string | undefined
   if (item?.state === "recovered") status = "Unsent draft"
   if (item?.state === "failed") status = "Needs attention"
-  if (item && locked) status = "Sending"
+  if (item?.state === "sending") status = item.error ? "Checking delivery" : "Sending"
   if (item?.state === "queued" && asleep) status = `Sends when ${agentName} is awake`
   const change = async (action: ChatInputUpdate["action"]) => {
     if (!item || inFlight.current) return
@@ -130,7 +131,7 @@ function QueueRow({
   }
   return (
     <li
-      aria-label={`Queued message ${index + 1} of ${count}, not sent`}
+      aria-label={`Queued message ${index + 1} of ${count}`}
       aria-posinset={index + 1}
       aria-setsize={count}
       aria-current={editing ? "true" : undefined}
@@ -208,7 +209,7 @@ function QueueRow({
                 type="button"
                 size="sm"
                 variant="ghost"
-                disabled={pending}
+                disabled={pending || editDisabled}
                 onClick={() => void change("retry")}
               >
                 <ArrowUpIcon />
@@ -231,7 +232,11 @@ function QueueRow({
         ) : null}
       </div>
       {error || item?.error ? (
-        <Alert variant="destructive" className="mt-1" role="status">
+        <Alert
+          variant={item?.state === "sending" && !error ? "warning" : "destructive"}
+          className="mt-1"
+          role="status"
+        >
           <CircleAlert />
           <AlertDescription>{error || item?.error}</AlertDescription>
         </Alert>

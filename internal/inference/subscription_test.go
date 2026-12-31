@@ -61,10 +61,12 @@ func TestCodexRefreshOutlivesTheRequestThatStartedIt(t *testing.T) {
 				payload = map[string]any{"data": map[string]any{"version": version}}
 				break
 			}
-			payload = map[string]any{"data": map[string]any{
-				"data":     stored,
-				"metadata": map[string]any{"version": version},
-			}}
+			payload = map[string]any{
+				"data": map[string]any{
+					"data":     stored,
+					"metadata": map[string]any{"version": version},
+				},
+			}
 		case "auth.openai.com":
 			// AgentGateway abandons the authorization call mid-exchange,
 			// after OpenAI has already rotated the refresh token.
@@ -104,8 +106,8 @@ func TestCodexRefreshOutlivesTheRequestThatStartedIt(t *testing.T) {
 	}
 
 	kv := bao.KVv2("secrets")
-	_, _, _ = ResolveSubscription(ctx, client, kv, provider)
-	if _, _, err := ResolveSubscription(t.Context(), client, kv, provider); err != nil {
+	_, _, _ = resolveSubscription(ctx, client, kv, provider)
+	if _, _, err := resolveSubscription(t.Context(), client, kv, provider); err != nil {
 		t.Fatal(err)
 	}
 
@@ -120,19 +122,21 @@ func TestCodexRefreshOutlivesTheRequestThatStartedIt(t *testing.T) {
 
 func TestSubscriptionCacheIsolatedByRevisionAndProvider(t *testing.T) {
 	var calls atomic.Int32
-	client := &http.Client{Transport: roundTripper(func(req *http.Request) (*http.Response, error) {
-		if req.Method != http.MethodGet {
-			return nil, fmt.Errorf("unexpected method %s", req.Method)
-		}
-		body := fmt.Sprintf(
-			`{"data":{"data":{"kind":%q,"token":{"access_token":"token-%d","expiry":"2100-01-01T00:00:00Z"}},"metadata":{"version":1}}}`,
-			agentzv1alpha1.InferenceProviderKindOpenAICodex, calls.Add(1),
-		)
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(bytes.NewBufferString(body)),
-		}, nil
-	})}
+	client := &http.Client{
+		Transport: roundTripper(func(req *http.Request) (*http.Response, error) {
+			if req.Method != http.MethodGet {
+				return nil, fmt.Errorf("unexpected method %s", req.Method)
+			}
+			body := fmt.Sprintf(
+				`{"data":{"data":{"kind":%q,"token":{"access_token":"token-%d","expiry":"2100-01-01T00:00:00Z"}},"metadata":{"version":1}}}`,
+				agentzv1alpha1.InferenceProviderKindOpenAICodex, calls.Add(1),
+			)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewBufferString(body)),
+			}, nil
+		}),
+	}
 	bao, err := baoapi.NewClient(&baoapi.Config{Address: "http://bao.invalid", HttpClient: client})
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +151,7 @@ func TestSubscriptionCacheIsolatedByRevisionAndProvider(t *testing.T) {
 	}
 	check := func(want string) {
 		t.Helper()
-		record, refreshed, err := ResolveSubscription(t.Context(), client, kv, provider)
+		record, refreshed, err := resolveSubscription(t.Context(), client, kv, provider)
 		if err != nil || refreshed || record.Token == nil || record.Token.AccessToken != want {
 			t.Fatalf("expected %q, err=%v", want, err)
 		}
@@ -162,7 +166,7 @@ func TestSubscriptionCacheIsolatedByRevisionAndProvider(t *testing.T) {
 	provider.Namespace = "b"
 	check("token-4")
 	provider.Spec.Kind = agentzv1alpha1.InferenceProviderKindClaudeSubscription
-	if _, _, err := ResolveSubscription(t.Context(), client, kv, provider); err == nil {
+	if _, _, err := resolveSubscription(t.Context(), client, kv, provider); err == nil {
 		t.Fatal("kind mismatch must not reuse cached credentials")
 	}
 }

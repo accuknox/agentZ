@@ -4,11 +4,13 @@ import (
 	"io"
 	"log"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
+	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -24,12 +26,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// TestBuilderEgress lets builds of an ECR repository reach the region's STS
-// and ECR API, so workload identity can mint registry tokens, and nothing
-// beyond the registry and the Nix cache otherwise.
 func TestBuilderEgress(t *testing.T) {
 	t.Parallel()
 	cases := map[string][]string{
@@ -45,7 +45,8 @@ func TestBuilderEgress(t *testing.T) {
 			"cache.nixos.org",
 			"sts.cn-north-1.amazonaws.com.cn",
 		},
-		"registry.example.com/agentz/environments": {"cache.nixos.org", "registry.example.com"},
+		"registry.example.com/agentz/environments":      {"cache.nixos.org", "registry.example.com"},
+		"registry.digitalocean.com/agentz/environments": {"cache.nixos.org", "registry.digitalocean.com"},
 	}
 	for repository, want := range cases {
 		t.Run(repository, func(t *testing.T) {
@@ -70,6 +71,7 @@ func TestBuilderEgress(t *testing.T) {
 			if err := c.Get(t.Context(), key, policy); err != nil {
 				t.Fatal(err)
 			}
+			assertBuilderRedirects(t, policy.Spec)
 			var hosts []string
 			for _, rule := range policy.Spec.Egress {
 				for _, fqdn := range rule.ToFQDNs {
@@ -80,6 +82,38 @@ func TestBuilderEgress(t *testing.T) {
 				t.Fatalf("builder egress hosts = %v, want %v", hosts, want)
 			}
 		})
+	}
+}
+
+func assertBuilderRedirects(t *testing.T, spec *ciliumapi.Rule) {
+	t.Helper()
+	dns := networkpolicy.DNSEgress()
+	dns.ToPorts[0].Rules = &ciliumapi.L7Rules{DNS: ciliumapi.PortRulesDNS{{MatchPattern: "*"}}}
+	if !slices.ContainsFunc(spec.Egress, func(r ciliumapi.EgressRule) bool { return r.DeepEqual(&dns) }) {
+		t.Error("builder cannot resolve registry redirects through cluster DNS")
+	}
+
+	var cidrs ciliumapi.CIDRRuleSlice
+	for _, rule := range spec.Egress {
+		if len(rule.ToCIDRSet) == 0 {
+			continue
+		}
+		cidrs = append(cidrs, rule.ToCIDRSet...)
+		https := []ciliumapi.PortProtocol{{Port: "443", Protocol: ciliumapi.ProtoTCP}}
+		if len(rule.ToPorts) != 1 || !slices.Equal(rule.ToPorts[0].Ports, https) {
+			t.Errorf("public egress ports = %v, want only TCP 443", rule.ToPorts)
+		}
+	}
+	v4 := networkpolicy.PublicCIDRRule(netip.MustParsePrefix("0.0.0.0/0"))
+	v6 := networkpolicy.PublicCIDRRule(netip.MustParsePrefix("::/0"))
+	if len(cidrs) != 2 || !cidrs[0].DeepEqual(&v4) || !cidrs[1].DeepEqual(&v6) {
+		t.Errorf("builder CIDRs = %v, want only public IPv4 and IPv6", cidrs)
+	}
+	deny := spec.EgressDeny
+	metadata := networkpolicy.MetadataEgressDeny()
+	nodes := ciliumapi.EntitySlice{ciliumapi.EntityKubeAPIServer, ciliumapi.EntityHost, ciliumapi.EntityRemoteNode}
+	if len(deny) != 2 || !deny[0].DeepEqual(&metadata[0]) || !slices.Equal(deny[1].ToEntities, nodes) {
+		t.Errorf("builder egress denies = %v, want metadata, API server and nodes denied", deny)
 	}
 }
 

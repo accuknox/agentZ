@@ -46,6 +46,7 @@ export function ServerURLField({
   discoveryURLOverride,
   onDiscoveryURLOverrideChangeAction,
   onRefreshDiscoveryAction,
+  onProviderSelectAction,
 }: {
   control: Control<McpFormInput, undefined, McpFormValues>
   authMode: McpFormInput["auth_mode"]
@@ -55,6 +56,7 @@ export function ServerURLField({
   discoveryURLOverride?: string
   onDiscoveryURLOverrideChangeAction: (value: string | undefined) => void
   onRefreshDiscoveryAction: () => void
+  onProviderSelectAction?: (providerName: string) => void
 }) {
   const { field } = useController({
     control,
@@ -95,6 +97,8 @@ export function ServerURLField({
 
   function selectServer(result: McpServer) {
     field.onChange(result.mcpUrl)
+    const known = findMcpServerByURL(result.mcpUrl)
+    if (known) onProviderSelectAction?.(known.name)
     setServerPickerOpen(false)
     serverInputRef.current?.focus()
   }
@@ -133,9 +137,12 @@ export function ServerURLField({
               }}
               onChange={(event) => {
                 field.onChange(event)
-                if (discoveryURLOverride && discoveryURLOverride !== event.target.value.trim()) {
+                const nextURL = event.target.value.trim()
+                if (discoveryURLOverride && discoveryURLOverride !== nextURL) {
                   onDiscoveryURLOverrideChangeAction(undefined)
                 }
+                const known = findMcpServerByURL(nextURL)
+                if (known) onProviderSelectAction?.(known.name)
                 setHighlightedURL(undefined)
                 setServerPickerOpen(true)
               }}

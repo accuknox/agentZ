@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -357,16 +358,32 @@ func (e *Environments) ensureBuild(ctx context.Context, jobName, arch string, bu
 	return "", nil
 }
 
-// ensureBuilderAccess limits builder egress to the registry, the Nix cache
-// and, for ECR workload identity, the region's STS and ECR API, and tells the
-// builder whether the registry speaks plain HTTP.
+// Registry blob requests can redirect to storage hosts unknown at build time.
+// Keep exact grants for configured services, private endpoints and custom ports.
+func (e *Environments) builderEgress() []ciliumapi.EgressRule {
+	dns := networkpolicy.DNSEgress()
+	dns.ToPorts[0].Rules = &ciliumapi.L7Rules{DNS: ciliumapi.PortRulesDNS{{MatchPattern: "*"}}}
+	https := ciliumapi.EgressRule{
+		EgressCommonRule: ciliumapi.EgressCommonRule{
+			ToCIDRSet: ciliumapi.CIDRRuleSlice{
+				networkpolicy.PublicCIDRRule(netip.MustParsePrefix("0.0.0.0/0")),
+				networkpolicy.PublicCIDRRule(netip.MustParsePrefix("::/0")),
+			},
+		},
+		ToPorts: ciliumapi.PortRules{{
+			Ports: []ciliumapi.PortProtocol{{Port: "443", Protocol: ciliumapi.ProtoTCP}},
+		}},
+	}
+	return append(networkpolicy.ExternalEgress(slices.Clone(e.targets)), dns, https)
+}
+
 func (e *Environments) ensureBuilderAccess(ctx context.Context) error {
 	policy := &ciliumv2.CiliumNetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: builderAccessName, Namespace: e.config.Namespace},
 	}
 	_, err := ctrlutil.CreateOrPatch(ctx, e.client, policy, func() error {
 		policy.Spec = (&ciliumapi.Rule{
-			Description: "Restrict environment builds to the environment registry and the Nix cache.",
+			Description: "Allow environment builds to reach the registry, Nix cache and public HTTPS endpoints.",
 			EndpointSelector: ciliumapi.NewESFromK8sLabelSelector(
 				ciliumlabels.LabelSourceK8sKeyPrefix,
 				&slimv1.LabelSelector{
@@ -376,7 +393,12 @@ func (e *Environments) ensureBuilderAccess(ctx context.Context) error {
 					}},
 				},
 			),
-			Egress: networkpolicy.ExternalEgress(slices.Clone(e.targets)),
+			Egress: e.builderEgress(),
+			EgressDeny: append(networkpolicy.MetadataEgressDeny(), ciliumapi.EgressDenyRule{
+				EgressCommonRule: ciliumapi.EgressCommonRule{ToEntities: ciliumapi.EntitySlice{
+					ciliumapi.EntityKubeAPIServer, ciliumapi.EntityHost, ciliumapi.EntityRemoteNode,
+				}},
+			}),
 		}).WithEnableDefaultDeny(true, true)
 		return nil
 	})

@@ -134,15 +134,9 @@ function LiveBrowser({ activity, children }: { activity: BrowserActivity; childr
             {formatByteSize(downloadingBytes)}
           </span>
         ) : (
-          <>
-            {isRecording ? "Recording" : "Browser"}
-            {status.detail ? (
-              <>
-                <span aria-hidden>·</span>
-                <span className="truncate">{status.detail}</span>
-              </>
-            ) : null}
-          </>
+          <span className="truncate">
+            {isRecording ? `Recording ${status.detail}` : status.detail || "Browser"}
+          </span>
         )}
       </>
     )

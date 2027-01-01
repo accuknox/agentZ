@@ -9,7 +9,7 @@ const dashboardWidgetWidthClasses = {
 } satisfies Record<DashboardWidgetWidth, string>
 
 export const dashboardGridClass =
-  "metrics-palette @container mx-3.5 grid grid-cols-12 gap-px overflow-clip tabular-nums sm:mx-6"
+  "metrics-palette @container grid grid-cols-12 gap-px overflow-clip tabular-nums"
 
 export function DashboardSkeleton({ dashboard }: { dashboard?: Dashboard }) {
   return (
@@ -46,12 +46,11 @@ export function DashboardWidgetFrame({
       aria-busy={pending}
       aria-label={widget?.title}
       className={cn(
-        "flex h-75 min-w-0 flex-col overflow-hidden shadow-[-1px_-1px_var(--border)] @xl:px-5.5 @xl:py-1.25",
-        widget?.kind !== "scatter" && "[content-visibility:auto]",
+        "relative flex h-80 min-w-0 flex-col shadow-[-1px_0_var(--border)] before:absolute before:-top-px before:h-px before:w-[100cqw] before:bg-border",
         dashboardWidgetWidthClasses[widget?.width ?? "full"]
       )}
     >
-      <header className="flex h-12 shrink-0 items-center">
+      <header className="flex h-12 shrink-0 items-center px-4">
         <h2 className="truncate text-sm font-semibold" title={widget?.title}>
           {widget?.title ?? <Skeleton className="h-4 w-32" />}
         </h2>
@@ -59,7 +58,8 @@ export function DashboardWidgetFrame({
       <div
         className={cn(
           "min-h-0 min-w-0 flex-1 overflow-auto",
-          widget?.kind !== "table" && "pt-1 pb-4"
+          widget?.kind !== "scatter" && "[content-visibility:auto]",
+          widget?.kind !== "table" && "px-4 pt-1 pb-4"
         )}
       >
         {children ??
@@ -110,7 +110,7 @@ export function DashboardWidgetBodySkeleton() {
 export function DashboardTableSkeleton({ columnCount }: { columnCount: number }) {
   return (
     <div aria-hidden="true" className="flex h-full min-w-0 flex-col overflow-hidden">
-      <div className="flex h-9 shrink-0 border-b">
+      <div className="flex h-8 shrink-0 border-b">
         {Array.from({ length: columnCount }, (_, column) => (
           <div className="flex min-w-32 flex-1 items-center px-4" key={column}>
             <Skeleton className="h-3 w-20" />
@@ -119,18 +119,14 @@ export function DashboardTableSkeleton({ columnCount }: { columnCount: number })
       </div>
       <div className="min-h-0 flex-1 overflow-hidden">
         {Array.from({ length: 5 }, (_, row) => (
-          <div className="flex h-9 border-b" key={row}>
+          <div className="flex h-12 border-b last:border-0" key={row}>
             {Array.from({ length: columnCount }, (_, column) => (
               <div className="flex min-w-32 flex-1 items-center px-4" key={column}>
-                <Skeleton className={column % 2 === 0 ? "h-3 w-24" : "h-3 w-16"} />
+                <Skeleton className="h-4 w-3/4" />
               </div>
             ))}
           </div>
         ))}
-      </div>
-      <div className="flex h-11 shrink-0 items-center justify-end gap-2 px-2">
-        <Skeleton className="h-7 w-20" />
-        <Skeleton className="h-7 w-16" />
       </div>
     </div>
   )

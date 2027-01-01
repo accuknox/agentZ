@@ -149,6 +149,11 @@ func (r *resolver) secretRuntimeStatus(ctx context.Context, secret *agentzv1alph
 		return readySecretStatus(nil, nil)
 	case agentzv1alpha1.SecretTypeOAuth:
 		return r.oauthRuntimeStatus(ctx, secret, rawSecret)
+	case agentzv1alpha1.SecretTypeLogin:
+		if _, err := decodeLogin(rawSecret.Data); err != nil {
+			return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error())
+		}
+		return readySecretStatus(nil, nil)
 	default:
 		return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, fmt.Sprintf("unsupported secret type %q", secret.Spec.Type))
 	}
@@ -188,7 +193,8 @@ func (r *resolver) recordStatus(ctx context.Context, secret *agentzv1alpha1.Secr
 	}
 }
 
-// secretForKey returns the cached object, which callers must not change.
+// secretForKey returns the cached object, which callers must not change. A
+// website login has no placeholder, so it is never found.
 func (r *resolver) secretForKey(ctx context.Context, key string) (*agentzv1alpha1.Secret, error) {
 	list := &agentzv1alpha1.SecretList{}
 	err := r.secrets.List(ctx, list, ctrlclient.InNamespace(r.namespace), ctrlclient.UnsafeDisableDeepCopy)
@@ -196,7 +202,8 @@ func (r *resolver) secretForKey(ctx context.Context, key string) (*agentzv1alpha
 		return nil, err
 	}
 	for i := range list.Items {
-		if list.Items[i].Spec.AgentRef.Name == r.agentName && list.Items[i].Spec.Key == key {
+		spec := &list.Items[i].Spec
+		if spec.AgentRef.Name == r.agentName && spec.Key == key && spec.Type != agentzv1alpha1.SecretTypeLogin {
 			return &list.Items[i], nil
 		}
 	}

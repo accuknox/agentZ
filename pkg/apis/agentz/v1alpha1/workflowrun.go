@@ -126,6 +126,10 @@ const WorkflowRunAnnotationScheduleGeneration = "agentz.accuknox.com/schedule-ge
 // WorkflowRunAnnotationKeyed identifies a run whose name doubles as a retry receipt.
 const WorkflowRunAnnotationKeyed = "agentz.accuknox.com/keyed-run"
 
+// WorkflowRunAnnotationContinues names the failed run this run continues. It is
+// checked and its inputs are copied when the run is started.
+const WorkflowRunAnnotationContinues = "agentz.accuknox.com/continues-run"
+
 // WorkflowRunAnnotationScheduledFor is the occurrence, in RFC 3339, a scheduled
 // run or its skip record belongs to. Runs started by hand have none.
 const WorkflowRunAnnotationScheduledFor = "agentz.accuknox.com/scheduled-for"

@@ -27,10 +27,12 @@
 !opencode/
 !opencode/browser/
 !opencode/browser/*.ts
+!opencode/browser/agent-browser.patch
 !opencode/browser/package.json
 !opencode/browser/bun.lock
 !opencode/config/
 !opencode/config/lib/
+!opencode/config/lib/working-set.ts
 !opencode/config/lib/gateway/
 !opencode/config/lib/gateway/client/
 !opencode/config/lib/gateway/client/*.ts

@@ -15,11 +15,13 @@ export function useBrowserStream({
   visible,
   tabId,
   endpoint,
+  fps,
 }: Pick<BrowserProps, "workspaceId" | "visible" | "agentName"> & {
   key: ReturnType<typeof browserQueryOptions>["queryKey"]
   viewer: string
   tabId?: string
   endpoint: string
+  fps?: number
 }) {
   const queryClient = useQueryClient()
 
@@ -81,11 +83,35 @@ export function useBrowserStream({
     if (!message.canOperate) canvas.current?.removeAttribute("data-page-pointer")
     queryClient.setQueryData<BrowserResult>(
       key,
-      (previous) => previous && { ...previous, tabs: message.tabs, downloads: message.downloads }
+      (previous) =>
+        previous && {
+          ...previous,
+          private: message.state.private,
+          tabs: message.tabs,
+          downloads: message.downloads,
+        }
     )
     setReady(message.canOperate)
     return message.state
   })
+
+  const suspended = useEffectEvent(() => document.hidden || fps === 0)
+  const acknowledge = useEffectEvent((connection: WebSocket) => {
+    const input: BrowserInput = { type: "ack", fps: suspended() ? 0 : fps }
+    connection.send(JSON.stringify(input))
+  })
+
+  const paused = fps === 0
+  useEffect(() => {
+    if (!visible) return
+    const update = () => {
+      const connection = socket.current
+      if (connection?.readyState === WebSocket.OPEN) acknowledge(connection)
+    }
+    update()
+    document.addEventListener("visibilitychange", update)
+    return () => document.removeEventListener("visibilitychange", update)
+  }, [visible, paused])
 
   const refreshTabs = useEffectEvent(() =>
     queryClient.invalidateQueries({ queryKey: key, exact: true })
@@ -117,18 +143,22 @@ export function useBrowserStream({
         socket.current = connection
         const started = Date.now()
         let lastMessage = started
+        let awaitingFrame = started
         let lastState = ""
         let dialog = false
+        let masked = false
+        let generation = 0
         let rendered = false
-        const ack = JSON.stringify({ type: "ack" })
         const isCurrent = () =>
           socket.current === connection && connection.readyState === WebSocket.OPEN
 
         const drawFrame = async (frame: Blob) => {
+          if (masked || suspended()) return
+          const current = generation
           let image: ImageBitmap | undefined
           try {
             image = await createImageBitmap(frame)
-            if (!isCurrent()) return
+            if (!isCurrent() || generation !== current || suspended()) return
             if (pageCanvas.width !== image.width) pageCanvas.width = image.width
             if (pageCanvas.height !== image.height) pageCanvas.height = image.height
             renderer.transferFromImageBitmap(image)
@@ -137,7 +167,7 @@ export function useBrowserStream({
               setPhase("streaming")
               setStreamError(undefined)
             }
-            connection.send(ack)
+            acknowledge(connection)
           } catch {
             if (isCurrent()) connection.close()
           } finally {
@@ -147,13 +177,17 @@ export function useBrowserStream({
         // State heartbeats distinguish a static page from a silent connection.
         // Receiving bytes alone does not mean the first frame was displayed.
         watchdog = setInterval(() => {
-          if (Date.now() - (rendered || dialog ? lastMessage : started) < 10000) return
+          if (suspended()) awaitingFrame = Date.now()
+          const since = rendered || dialog || masked ? lastMessage : awaitingFrame
+          if (Date.now() - since < 10000) return
           // A broken link may never finish the WebSocket close handshake.
           // Replacing the effect reconnects without waiting for onclose.
           setReconnect((value) => value + 1)
         }, 2000)
         connection.onopen = () => {
-          if (connection === socket.current) setPhase("connected")
+          if (!isCurrent()) return
+          setPhase("connected")
+          if (suspended()) acknowledge(connection)
         }
         connection.onmessage = (event: MessageEvent<string | Blob>) => {
           if (!isCurrent()) return
@@ -164,6 +198,14 @@ export function useBrowserStream({
               const state = receiveEvent(event.data)
               if (!state) return
               dialog = !!state.dialog
+              if (masked && !state.private) awaitingFrame = Date.now()
+              masked = !!state.private
+              if (masked) {
+                generation++
+                rendered = false
+                renderer.transferFromImageBitmap(null)
+                setPhase("connected")
+              }
               lastState = event.data
             } catch {
               connection.close()
@@ -176,6 +218,7 @@ export function useBrowserStream({
           if (disposed || connection !== socket.current) return
           clearInterval(watchdog)
           pageCanvas.removeAttribute("data-page-pointer")
+          renderer.transferFromImageBitmap(null)
           setPhase("disconnected")
           setReady(false)
           if (event.code === 4409) {
@@ -207,6 +250,7 @@ export function useBrowserStream({
       clearTimeout(retry)
       clearInterval(watchdog)
       pageCanvas.removeAttribute("data-page-pointer")
+      renderer.transferFromImageBitmap(null)
       socket.current?.close()
       socket.current = null
     }

@@ -54,8 +54,9 @@ var promptTemplate = template.Must(template.New("workflowrun-prompt").Parse(prom
 
 const resumeText = "The workflow run has no final status yet, so your work may have been cut short, " +
 	"for example by a restart. Continue where you left off without repeating completed work, " +
-	"using get_steps to see the steps you already started, " +
-	"then end the run with set_workflowrun_status mode \"run\"."
+	"using get_steps to see the steps you already started. " +
+	"Check whether an interrupted action took effect before doing it again. If you cannot tell, fail the run and say what to check. " +
+	"End the run with set_workflowrun_status mode \"run\"."
 
 type promptTemplateData struct {
 	AgentName    string
@@ -66,6 +67,7 @@ type promptTemplateData struct {
 	Definition   string
 	Scheduled    bool
 	Baseline     string
+	Continues    string
 }
 
 // Runs of one Agent share its home, so each run session works in its own
@@ -417,6 +419,7 @@ func buildPromptRequest(run *agentzv1alpha1.WorkflowRun, definition *gatewayapi.
 		Definition:   string(raw),
 		Scheduled:    run.Spec.ScheduleRef != nil,
 		Baseline:     run.Spec.Baseline,
+		Continues:    run.Annotations[agentzv1alpha1.WorkflowRunAnnotationContinues],
 	})
 	if err != nil {
 		return gatewayapi.SessionPromptJSONRequestBody{}, fmt.Errorf("render session prompt: %w", err)

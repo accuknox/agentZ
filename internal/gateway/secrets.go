@@ -64,31 +64,15 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, name gateway
 	}
 	defer release()
 
-	secret, record, apiErr := s.secretFromRequest(r.Context(), ns, tenant, name, req)
-	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	secret.Spec.ResourceAudit = agentzv1alpha1.ResourceAudit{
-		CreatedByUserID:      claims.UserID,
-		LastModifiedByUserID: claims.UserID,
-	}
-
+	var secret *agentzv1alpha1.Secret
 	var warning *gatewayapi.SecretWarning
-	if ptr.Deref(params.UpdateSandbox, false) {
-		warning, apiErr = s.updateSecretSandboxHosts(r.Context(), ns, name, claims, secret.Spec.Hosts)
-		if apiErr != nil {
-			apiutil.WriteError(w, r, apiErr)
-			return
-		}
+	switch {
+	case req.Type == gatewayapi.SecretTypeLogin && req.Login != nil && ptr.Deref(req.Login.Replace, false):
+		secret, apiErr = s.replaceLogin(r.Context(), ns, name, claims.UserID, req)
+	default:
+		secret, warning, apiErr = s.newAgentSecret(r.Context(), ns, tenant, name, claims, req, ptr.Deref(params.UpdateSandbox, false))
 	}
-
-	if err := s.putAgentSecretRuntime(r.Context(), secret, record); err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(errors.New("openbao request failed")))
-		return
-	}
-
-	if apiErr := s.createAgentSecret(r.Context(), name, secret); apiErr != nil {
+	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
@@ -104,12 +88,106 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, name gateway
 	})
 }
 
+func (s *Service) newAgentSecret(ctx context.Context, ns string, tenant *agentzv1alpha1.Tenant, name string, claims gatewayClaims, req gatewayapi.CreateSecretRequest, updateSandbox bool) (*agentzv1alpha1.Secret, *gatewayapi.SecretWarning, *apiutil.APIError) {
+	secret, record, apiErr := s.secretFromRequest(ctx, ns, tenant, name, req)
+	if apiErr != nil {
+		return nil, nil, apiErr
+	}
+	secret.Spec.ResourceAudit = agentzv1alpha1.ResourceAudit{
+		CreatedByUserID:      claims.UserID,
+		LastModifiedByUserID: claims.UserID,
+	}
+
+	var warning *gatewayapi.SecretWarning
+	if updateSandbox {
+		warning, apiErr = s.updateSecretSandboxHosts(ctx, ns, name, claims, secret.Spec.Hosts)
+		if apiErr != nil {
+			return nil, nil, apiErr
+		}
+	}
+	if err := s.putAgentSecretRuntime(ctx, secret, record); err != nil {
+		return nil, nil, apiutil.RequestFailed(errors.New("openbao request failed"))
+	}
+	return secret, warning, s.createAgentSecret(ctx, name, secret)
+}
+
+// replaceLogin stores a new username and password for an existing login. The
+// old ones are removed once the Agent's proxy reports using the new ones.
+func (s *Service) replaceLogin(ctx context.Context, ns, name, userID string, req gatewayapi.CreateSecretRequest) (*agentzv1alpha1.Secret, *apiutil.APIError) {
+	credential, apiErr := loginCredential(req.Login)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	items, err := listAgentSecrets(ctx, s.kube.authorityReader(), ns, name)
+	if err != nil {
+		return nil, apiutil.RequestFailed(err)
+	}
+	key := strings.TrimSpace(req.Key)
+	i := slices.IndexFunc(items, func(item agentzv1alpha1.Secret) bool {
+		return item.Spec.Key == key && item.Spec.Type == agentzv1alpha1.SecretTypeLogin && item.DeletionTimestamp.IsZero()
+	})
+	if i < 0 {
+		return nil, apiutil.NotFound("login not found", errors.New("agent has no login with that key"))
+	}
+	current := &items[i]
+	hosts, err := sinjector.ParseSecretHosts(req.Hosts, networkpolicy.Destinations{})
+	if err != nil || !slices.Equal(hosts, current.Spec.Hosts) {
+		return nil, invalidRequest(gatewayapi.FieldError{
+			Field:   "hosts",
+			Message: "cannot change with a new password",
+		})
+	}
+
+	secret := current.DeepCopy()
+	secret.Spec.LastModifiedByUserID = userID
+	secret.Spec.SupersededRevisions = append(secret.Spec.SupersededRevisions, current.Spec.Revision)
+	secret.Spec.Revision = uuid.NewString()
+	record := loginRecord(secret.Name, secret.Spec.Hosts, credential)
+	if err := s.putAgentSecretRuntime(ctx, secret, record); err != nil {
+		return nil, apiutil.RequestFailed(errors.New("openbao request failed"))
+	}
+	patch := ctrlclient.MergeFromWithOptions(current, ctrlclient.MergeFromWithOptimisticLock{})
+	if err := s.kube.client.Patch(ctx, secret, patch); err != nil {
+		// After any other error the login may already use the new password.
+		refused := apierrors.IsConflict(err) || apierrors.IsNotFound(err) || apierrors.IsInvalid(err) || apierrors.IsForbidden(err)
+		if refused {
+			_ = s.deleteAgentSecretRuntime(ctx, secret)
+		}
+		return nil, mapKubeHTTPError("replace login", err)
+	}
+	return secret, nil
+}
+
+func loginCredential(login *gatewayapi.SecretLogin) (secretstore.LoginCredential, *apiutil.APIError) {
+	if login == nil {
+		return secretstore.LoginCredential{}, invalidRequest(gatewayapi.FieldError{Field: "login", Message: "required"})
+	}
+	credential := secretstore.LoginCredential{Username: login.Username, Password: login.Password}
+	if err := credential.Validate(); err != nil {
+		return credential, invalidRequest(gatewayapi.FieldError{Field: "login", Message: err.Error()})
+	}
+	return credential, nil
+}
+
+func loginRecord(secretName string, hosts []string, credential secretstore.LoginCredential) secretstore.LoginRecord {
+	return secretstore.LoginRecord{
+		Type:            agentzv1alpha1.SecretTypeLogin,
+		SecretName:      secretName,
+		Hosts:           slices.Clone(hosts),
+		LoginCredential: credential,
+		UpdatedAt:       time.Now().UTC(),
+	}
+}
+
 // createAgentSecret uses a value that is already stored under the secret's
 // revision, and removes it if the secret cannot be created.
 func (s *Service) createAgentSecret(ctx context.Context, name string, secret *agentzv1alpha1.Secret) *apiutil.APIError {
 	if err := s.kube.client.Create(ctx, secret); err != nil {
 		_ = s.deleteAgentSecretRuntime(ctx, secret)
 		return mapKubeHTTPError("create secret", err)
+	}
+	if secret.Spec.Type == agentzv1alpha1.SecretTypeLogin {
+		return nil
 	}
 	err := s.syncAgentEnv(ctx, name, secret.Spec.CreatedByUserID, []string{secret.Spec.Key}, nil)
 	if err != nil {
@@ -307,8 +385,8 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, name gate
 		selected = append(selected, secret)
 	}
 
-	removeKeys := make([]string, len(selected))
-	for i, secret := range selected {
+	var removeKeys []string
+	for _, secret := range selected {
 		if err := s.bindSignedInSecret(r.Context(), secret); err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
@@ -318,7 +396,9 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, name gate
 			apiutil.WriteError(w, r, mapKubeHTTPError("delete secret", err))
 			return
 		}
-		removeKeys[i] = secret.Spec.Key
+		if secret.Spec.Type != agentzv1alpha1.SecretTypeLogin {
+			removeKeys = append(removeKeys, secret.Spec.Key)
+		}
 	}
 
 	if err := s.syncAgentEnv(r.Context(), name, claims.UserID, nil, removeKeys); err != nil {
@@ -520,6 +600,14 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 			UpdatedAt:  now,
 			SecretName: secretName,
 		}
+	case gatewayapi.SecretTypeLogin:
+		credential, apiErr := loginCredential(req.Login)
+		if apiErr != nil {
+			return nil, nil, apiErr
+		}
+		spec.Type = agentzv1alpha1.SecretTypeLogin
+		secretwebhook.ApplyDefaults(&spec, networkpolicy.Destinations{})
+		record = loginRecord(secretName, spec.Hosts, credential)
 	case gatewayapi.SecretTypeOauth:
 		if req.Oauth == nil {
 			return nil, nil, invalidRequest(gatewayapi.FieldError{Field: "oauth", Message: "required"})
@@ -551,7 +639,7 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 			Record: oauthRecord(gatewayapi.MCPConnectionOAuthCredentials(req.Oauth.Credentials), now),
 		}
 	default:
-		return nil, nil, invalidRequest(gatewayapi.FieldError{Field: "type", Message: "must be static or oauth"})
+		return nil, nil, invalidRequest(gatewayapi.FieldError{Field: "type", Message: "must be static, oauth or login"})
 	}
 
 	spec.Revision = uuid.NewString()
@@ -634,6 +722,9 @@ func (s *Service) secretListItem(secret agentzv1alpha1.Secret, actors map[string
 		return item
 	}
 	item.Type = gatewayapi.SecretTypeStatic
+	if secret.Spec.Type == agentzv1alpha1.SecretTypeLogin {
+		item.Type = gatewayapi.SecretTypeLogin
+	}
 	return item
 }
 

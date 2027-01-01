@@ -172,6 +172,30 @@ func TestWorkerWorkflowsOffline(t *testing.T) {
 	}
 	call("GET", runs+"/"+started.Name, "", 200, nil)
 
+	failed := run.DeepCopy()
+	failed.ObjectMeta = metav1.ObjectMeta{Namespace: ns, Name: "digest-failed"}
+	failed.Spec.WorkflowUID = string(published.UID)
+	failed.Spec.Inputs.Raw = []byte(`{"cinema":"north"}`)
+	failed.Status = api.WorkflowRunStatus{
+		Phase:     api.WorkflowRunPhaseFailed,
+		SessionID: "ses_failed",
+	}
+	if err := g.k8s.Create(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	key["Idempotency-Key"] = "call-2"
+	call("POST", runs, `{"continue_run":"digest-failed"}`, 400, key)
+	const continuation = `{"continue_run":"digest-failed","delivery":{"session_id":"ses_root"}}`
+	continued := decode[gatewayapi.WorkflowRunSummary](t, []byte(call("POST", runs, continuation, 202, key)))
+	err := g.k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: continued.Name}, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := run.Annotations[api.WorkflowRunAnnotationContinues] == failed.Name
+	if !named || string(run.Spec.Inputs.Raw) != `{"cinema":"north"}` {
+		t.Fatalf("continued run has annotations %v and inputs %s", run.Annotations, run.Spec.Inputs.Raw)
+	}
+
 	const node = "/api/workflow/helper/triage/run/triage-1/nodes/collect/status"
 	call("PATCH", node, `{"phase":"Running"}`, 403, map[string]string{"X-AgentZ-Session-ID": "ses_other"})
 	call("PATCH", node, `{"phase":"Running"}`, 204, map[string]string{"X-AgentZ-Session-ID": runSession})

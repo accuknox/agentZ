@@ -1,5 +1,6 @@
 "use client"
 
+import { z } from "zod"
 import { LoadingButton } from "@/components/interior/loading-button"
 import {
   CheckIcon,
@@ -403,7 +404,12 @@ const toolQuestions = new Map([
   ["external_directory", "Can I access files outside the workspace?"],
 ])
 
-function permissionQuestion({ action, resources, message }: PermissionRequest) {
+const browserTerms = z.object({
+  effect: z.string(),
+  details: z.array(z.string()),
+})
+
+function permissionQuestion({ action, resources, message, metadata }: PermissionRequest) {
   const multiple = resources.length > 1
   const name =
     resources.length === 1 && resources[0] !== "*" ? (
@@ -412,6 +418,23 @@ function permissionQuestion({ action, resources, message }: PermissionRequest) {
       </strong>
     ) : null
   switch (action) {
+    case "browser.submit": {
+      const { effect, details } = browserTerms.parse(metadata)
+      return {
+        title: "Confirm browser action",
+        question: (
+          <>
+            {effect} on {name}?
+            {details.map((detail, index) => (
+              <bdi key={index} className="mt-1 block text-muted-foreground">
+                {detail}
+              </bdi>
+            ))}
+          </>
+        ),
+        confirm: "Confirm",
+      }
+    }
     case "dashboard.update":
       return {
         title: "Dashboard",
@@ -493,7 +516,13 @@ export function PermissionDock({
         onClick={() => onDecide(value)}
         type="button"
         size="sm"
-        variant={value === "once" ? (confirm ? "destructive" : "default") : "ghost"}
+        variant={
+          value === "once"
+            ? confirm && request.action !== "browser.submit"
+              ? "destructive"
+              : "default"
+            : "ghost"
+        }
       >
         {label}
       </LoadingButton>

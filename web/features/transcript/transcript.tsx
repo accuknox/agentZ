@@ -26,6 +26,7 @@ import { runStatus, Status, statuses } from "@/components/status"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Separator } from "@/components/ui/separator"
+import { BrowserCard } from "@/features/chat/browser-card"
 import { sessionMessagesQueryOptions } from "@/features/chat/use-opencode-chat"
 import { active, projectRun, type RunSelection } from "@/features/workflows/run-view"
 import { useLiveRun } from "@/features/workflows/use-live-run"
@@ -178,6 +179,7 @@ export function TranscriptRow({
         .filter((entry) => entry.type === "text")
         .map((entry) => entry.content)
         .join("\n\n")
+      const lastStep = row.entries.findLast((entry) => entry.type !== "browser")
       return (
         <ChatMessage
           from="assistant"
@@ -194,6 +196,8 @@ export function TranscriptRow({
           }
         >
           {row.entries.map((entry) => {
+            if (entry.type === "browser")
+              return agent ? <BrowserCard key={entry.key} entry={entry} /> : null
             if (entry.type === "work") {
               const [part] = entry.parts
               if (agent && part?.type === "tool" && part.session)
@@ -222,7 +226,7 @@ export function TranscriptRow({
                 <WorkGroup
                   key={entry.key}
                   parts={entry.parts}
-                  active={active && row.isStreaming && row.entries.at(-1) === entry}
+                  active={active && row.isStreaming && lastStep === entry}
                   scope={`${scope}:${row.key}`}
                   selected={selected}
                   onAgentFileOpen={agent?.openFile}

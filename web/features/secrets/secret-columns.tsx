@@ -24,8 +24,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { UserAvatar } from "@/components/ui/avatar"
-import type { FormState } from "@/data/types"
+import type { FormState, PutSecretFormState } from "@/data/types"
 import { CredentialProgress } from "@/features/credentials/credential-progress"
+import type { SaveLoginInput } from "./actions"
+import { LoginSheet } from "./login-sheet"
 import { ReplaceSecretSheet } from "./replace-secret-sheet"
 import type { SecretSealing } from "./sealing"
 
@@ -43,7 +45,12 @@ const secretColumnLayout = {
 export const secretRowId = (secret: SecretListItem) => secret.key
 
 type DeleteAction = (state: FormState, form: FormData) => Promise<FormState>
-type Actions = { agentName: string; deleteAction?: DeleteAction; sealing?: SecretSealing }
+type Actions = {
+  agentName: string
+  deleteAction?: DeleteAction
+  saveLoginAction?: (input: SaveLoginInput) => Promise<PutSecretFormState>
+  sealing?: SecretSealing
+}
 const SecretActionsContext = React.createContext<Actions>({ agentName: "" })
 
 export function SecretGrid({
@@ -53,6 +60,7 @@ export function SecretGrid({
   onSortingChange,
   pagination,
   rows,
+  saveLoginAction,
   sealing,
   sorting,
 }: Actions & {
@@ -72,10 +80,13 @@ export function SecretGrid({
     getRowId: secretRowId,
     manualSorting: true,
     onSortingChange,
-    state: { sorting, columnVisibility: { actions: Boolean(deleteAction || sealing) } },
+    state: {
+      sorting,
+      columnVisibility: { actions: Boolean(deleteAction || saveLoginAction || sealing) },
+    },
   })
   return (
-    <SecretActionsContext value={{ agentName, deleteAction, sealing }}>
+    <SecretActionsContext value={{ agentName, deleteAction, saveLoginAction, sealing }}>
       <AdminDataGrid
         ariaLabel="Secrets"
         emptyState={emptyState}
@@ -173,10 +184,13 @@ function SecretStatus({ item }: { item: SecretListItem }) {
 }
 
 function SecretActions({ item }: { item: SecretListItem }) {
-  const { agentName, deleteAction, sealing } = React.use(SecretActionsContext)
+  const { agentName, deleteAction, saveLoginAction, sealing } = React.use(SecretActionsContext)
   const [open, setOpen] = React.useState<"cancel" | "delete" | "replace">()
   const { credential } = item
-  const canReplace = sealing && item.type === "static" && credential?.state === "active"
+  const isLogin = item.type === "login"
+  const canReplace =
+    (isLogin ? saveLoginAction : sealing && item.type === "static") &&
+    (!sealing || credential?.state === "active")
   const canCancel = sealing && credential?.can_cancel
   const canDelete = deleteAction && credential?.state !== "removing"
   if (!canReplace && !canCancel && !canDelete) return null
@@ -195,7 +209,7 @@ function SecretActions({ item }: { item: SecretListItem }) {
           {canReplace ? (
             <DropdownMenuItem onSelect={() => setOpen("replace")}>
               <KeyRound />
-              Replace value
+              {isLogin ? "Replace login" : "Replace value"}
             </DropdownMenuItem>
           ) : null}
           {canCancel ? (
@@ -217,11 +231,14 @@ function SecretActions({ item }: { item: SecretListItem }) {
           open={open === "delete"}
           onOpenChange={close}
           title={`Delete ${item.key}?`}
-          description={
+          description={[
             sealing
               ? `The control plane revokes access to this secret immediately. If ${sealing.clusterName} is disconnected, agents there can keep using it until it reconnects.`
-              : "Deleting this secret removes it permanently."
-          }
+              : "Deleting this secret removes it permanently.",
+            isLogin && "The agent stays signed in to websites until their sessions end.",
+          ]
+            .filter(Boolean)
+            .join(" ")}
           action={deleteAction}
           success={sealing ? "Secret removal requested" : "Secret deleted"}
           fields={{ key: item.key }}
@@ -243,7 +260,16 @@ function SecretActions({ item }: { item: SecretListItem }) {
           fields={{ id: credential.id }}
         />
       ) : null}
-      {sealing && open === "replace" ? (
+      {saveLoginAction && isLogin && open === "replace" ? (
+        <LoginSheet
+          agentName={agentName}
+          item={item}
+          onClose={close}
+          saveAction={saveLoginAction}
+          sealing={sealing}
+        />
+      ) : null}
+      {sealing && !isLogin && open === "replace" ? (
         <ReplaceSecretSheet agentName={agentName} item={item} onClose={close} sealing={sealing} />
       ) : null}
     </div>

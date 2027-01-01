@@ -18,6 +18,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -276,14 +277,20 @@ func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns, ag
 // CreateDirectRun creates one workflow run outside any schedule. apiKeyID
 // names the webhook key that started it. Empty means a person started it.
 // A non-empty key names the run, so retrying with the same key, inputs and
-// timeout returns the run the first attempt created.
-func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID, key string, delivery *agentzv1alpha1.WorkflowDelivery) (gatewayapi.WorkflowRunSummary, error) {
+// timeout returns the run the first attempt created. A non-empty continues
+// names the failed run to continue.
+func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID, key string, delivery *agentzv1alpha1.WorkflowDelivery, continues string) (gatewayapi.WorkflowRunSummary, error) {
 	current, err := inputworkflow.ActiveDefinition(ctx, k8sClient, ns, agtName, wfName)
 	if err != nil {
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
 	owner := metav1.NewControllerRef(current, agentzv1alpha1.SchemeGroupVersion.WithKind("Workflow"))
 	run := DirectRun(ns, agtName, wfName, *owner, inputs, timeoutSeconds, apiKeyID, key, delivery)
+	if continues != "" {
+		if err := ContinueRun(ctx, k8sClient, run, continues); err != nil {
+			return gatewayapi.WorkflowRunSummary{}, err
+		}
+	}
 	summary, err := createRun(ctx, k8sClient, run)
 	if key == "" || !apierrors.IsAlreadyExists(err) {
 		return summary, err
@@ -325,6 +332,41 @@ func DirectRun(ns, agtName, wfName string, owner metav1.OwnerReference, inputs [
 		}
 	}
 	return run
+}
+
+// ContinueRun makes run, which its workflow already owns, continue the failed
+// run called name with the same inputs. Both must belong to one workflow and
+// report to one conversation, so a run never reveals another chat's work.
+func ContinueRun(ctx context.Context, reader ctrlclient.Reader, run *agentzv1alpha1.WorkflowRun, name string) error {
+	reject := func(path, reason string) error {
+		fields := field.ErrorList{field.Invalid(field.NewPath("spec", path), name, reason)}
+		return apierrors.NewInvalid(run.GroupVersionKind().GroupKind(), run.Name, fields)
+	}
+	inputs := string(run.Spec.Inputs.Raw)
+	if inputs != "" && inputs != "null" {
+		return reject("inputs", "must be omitted, because a continued run keeps its inputs")
+	}
+	failed := &agentzv1alpha1.WorkflowRun{}
+	err := reader.Get(ctx, ctrlclient.ObjectKey{Namespace: run.Namespace, Name: name}, failed)
+	if ctrlclient.IgnoreNotFound(err) != nil {
+		return err
+	}
+	owner := metav1.GetControllerOf(run)
+	sameWorkflow := err == nil && owner != nil && failed.Spec.WorkflowUID == string(owner.UID) &&
+		failed.Spec.AgentName == run.Spec.AgentName && failed.Spec.WorkflowName == run.Spec.WorkflowName
+	from := ptr.Deref(failed.Spec.Delivery, agentzv1alpha1.WorkflowDelivery{})
+	to := ptr.Deref(run.Spec.Delivery, agentzv1alpha1.WorkflowDelivery{})
+	if !sameWorkflow || from.SessionID != to.SessionID || from.Generation != to.Generation {
+		return reject("continue_run", "must name a run of this workflow that reported to this conversation")
+	}
+	phase := failed.Status.Phase
+	ended := phase == agentzv1alpha1.WorkflowRunPhaseFailed || phase == agentzv1alpha1.WorkflowRunPhaseUnacked
+	if !ended || failed.Status.SessionID == "" || !failed.DeletionTimestamp.IsZero() {
+		return reject("continue_run", "must name a run that started and then failed")
+	}
+	run.Spec.Inputs = *failed.Spec.Inputs.DeepCopy()
+	metav1.SetMetaDataAnnotation(&run.ObjectMeta, agentzv1alpha1.WorkflowRunAnnotationContinues, failed.Name)
+	return nil
 }
 
 // RequestedRun builds a manual schedule run, scoped to this schedule incarnation.

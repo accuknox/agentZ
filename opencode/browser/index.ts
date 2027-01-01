@@ -2,7 +2,7 @@ import { getMultipartBoundary, parseMultipartStream } from "@remix-run/multipart
 import { createReadStream } from "node:fs"
 import { pipeline } from "node:stream/promises"
 import { createServer, type IncomingMessage } from "node:http"
-import { timingSafeEqual, randomUUID } from "node:crypto"
+import { timingSafeEqual, randomUUID, createHash } from "node:crypto"
 import { readFile, mkdir, rm, writeFile } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { WebSocketServer } from "ws"
@@ -11,6 +11,12 @@ import { zBrowserRequest } from "../config/lib/gateway/client/zod.gen"
 import { attachDriver } from "./agent-browser"
 import {
   type Tab,
+  root,
+  capacity,
+  PrivateExpired,
+  admit,
+  canRead,
+  canView,
   tabs,
   artifacts,
   maxFileBytes,
@@ -21,6 +27,8 @@ import {
   connectViewer,
   shutdown,
 } from "./browser"
+import { Receipts } from "./receipts"
+import { BrowserPaused } from "./control"
 
 const port = 4098
 const agentTokenPath = process.env.BROWSER_TOKEN_PATH ?? "/var/run/agentz/browser/token"
@@ -57,7 +65,8 @@ async function transferFiles(req: IncomingMessage, url: URL, tab: Tab, signal: A
   async function save(name: string, source: AsyncIterable<Uint8Array>) {
     const folder = join(directory, String(paths.length))
     await mkdir(folder, { recursive: true })
-    const path = join(folder, basename(name))
+    const file = basename(name.replaceAll("\0", ""))
+    const path = join(folder, file === "." || file === ".." || !file ? "upload" : file)
     async function* bounded() {
       for await (const chunk of source) {
         total += chunk.byteLength
@@ -68,6 +77,7 @@ async function transferFiles(req: IncomingMessage, url: URL, tab: Tab, signal: A
     await writeFile(path, bounded(), { flag: "wx", signal })
     paths.push(path)
   }
+  tab.transfers++
   try {
     const contentType = req.headers["content-type"] ?? ""
     if (contentType.startsWith("multipart/form-data")) {
@@ -91,6 +101,8 @@ async function transferFiles(req: IncomingMessage, url: URL, tab: Tab, signal: A
   } catch (error) {
     await rm(directory, { force: true, recursive: true })
     throw error
+  } finally {
+    tab.transfers--
   }
 }
 
@@ -105,8 +117,7 @@ async function readAction(req: IncomingMessage) {
   return zBrowserRequest.parse(JSON.parse(Buffer.concat(chunks, bytes).toString()))
 }
 
-// Retain no page content or input. A missing receipt after restart is an unknown outcome.
-const receipts = new Map<string, boolean>()
+const receipts = new Receipts(root)
 const sockets = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 })
 const server = createServer(async (req, res) => {
   const abort = new AbortController()
@@ -128,6 +139,15 @@ const server = createServer(async (req, res) => {
       res.writeHead(401).end()
       return
     }
+    if (agent) {
+      const memory = req.headers["x-browser-memory"]
+      if (typeof memory === "string" && /^\d{1,15}$/.test(memory))
+        capacity.reportAgent(Number(memory))
+      if (req.method === "HEAD") {
+        res.writeHead(204).end()
+        return
+      }
+    }
     const url = new URL(req.url ?? "/", "http://browser")
     const session = url.searchParams.get("session")
     if (!session || session.length > 128) throw new Error("Session is required")
@@ -135,20 +155,22 @@ const server = createServer(async (req, res) => {
     if (Array.isArray(caller)) throw new Error("Invalid caller")
     if (Array.isArray(viewer)) throw new Error("Invalid viewer")
     const operationId = agent ? req.headers["x-browser-operation"] : undefined
-    const receipt = operationId && JSON.stringify([session, caller, z.uuid().parse(operationId)])
+    const receipt =
+      operationId &&
+      createHash("sha256")
+        .update(JSON.stringify([session, caller, z.uuid().parse(operationId)]))
+        .digest("base64url")
     if (receipt && req.method === "GET") {
-      res.writeHead(receipts.get(receipt) ? 204 : 404).end()
+      res.writeHead(receipts.completed(receipt) ? 204 : 404).end()
       return
     }
     const input = req.method === "POST" ? await readAction(req) : undefined
     const id = url.searchParams.get("artifact")
-    if (agent && tabs.values().some((tab) => tab.session === session && tab.control.viewer))
-      throw new Error(
-        "Browser paused for human input. Wait for the user to return control, then inspect the page."
-      )
+    const status = req.method === "GET" && !id ? "status" : undefined
+    if (agent) admit(session, caller, input?.operation ?? status)
     if (req.method === "GET" && id) {
       const file = artifacts.get(id)
-      if (!file || file.session !== session) {
+      if (!file || file.session !== session || !canRead(file, viewer ?? null)) {
         res.writeHead(404).end()
         return
       }
@@ -161,46 +183,44 @@ const server = createServer(async (req, res) => {
       await pipeline(createReadStream(file.path), res)
       return
     }
-    if (receipt) {
-      if (receipts.has(receipt))
-        throw new Error("Action already submitted. Check the page before continuing.")
-      if (receipts.size >= 512) {
-        const oldest = receipts.keys().next()
-        if (!oldest.done) receipts.delete(oldest.value)
-      }
-      receipts.set(receipt, false)
-    }
+    if (receipt) receipts.begin(receipt)
     if (req.method === "PUT") {
       const tab = tabs.get(url.searchParams.get("tabId") ?? "")
-      if (!tab || tab.session !== session) throw new Error("Tab not found")
+      if (!tab || tab.session !== session || (viewer && !canView(tab, viewer)))
+        throw new Error("Tab not found")
       if (!viewer && tab.caller !== caller)
         throw new Error("This tab belongs to another caller session")
       if (viewer && tab.control.viewer !== viewer) throw new Error("Take control before uploading")
+      if (viewer) tab.privateWork = tab.unsaved = true
       await tab.control.run(
         viewer ?? null,
-        () => transferFiles(req, url, tab, abort.signal),
+        (interrupted) => transferFiles(req, url, tab, AbortSignal.any([abort.signal, interrupted])),
         Infinity,
         tab.id
       )
-      if (receipt && receipts.has(receipt)) receipts.set(receipt, true)
+      if (receipt) receipts.complete(receipt)
       res.writeHead(204).end()
       return
     }
     if (!input) {
       res.setHeader("Content-Type", "application/json")
-      res.end(JSON.stringify(result(session, caller)))
+      res.end(JSON.stringify(result(session, caller, viewer ?? null)))
       return
     }
     const response = await operate(session, input, viewer ?? null, abort.signal, caller)
-    if (receipt && receipts.has(receipt)) receipts.set(receipt, true)
+    if (receipt) receipts.complete(receipt)
     res.setHeader("Content-Type", "application/json")
     res.end(JSON.stringify(response))
   } catch (error) {
     if (res.destroyed || res.headersSent) return
-    res.writeHead(409, { "Content-Type": "application/json" })
+    const paused = error instanceof BrowserPaused
+    let code = "browser_error"
+    if (paused) code = "browser_paused"
+    else if (error instanceof PrivateExpired) code = "private_expired"
+    res.writeHead(paused ? 423 : 409, { "Content-Type": "application/json" })
     res.end(
       JSON.stringify({
-        code: "browser_error",
+        code,
         message: error instanceof Error ? error.message : "Browser operation failed",
       })
     )
@@ -236,7 +256,10 @@ server.on("upgrade", async (req, socket, head) => {
 for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.on(signal, () => {
     server.close()
-    void shutdown().finally(() => process.exit())
+    void shutdown().finally(() => {
+      receipts.close()
+      process.exit()
+    })
   })
 await credentials()
 server.listen(port, "0.0.0.0", () => console.log(`Browser worker ready on ${port}`))

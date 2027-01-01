@@ -1,7 +1,7 @@
 import { useRef } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import type { useBrowser } from "./use-browser"
+import type { BrowserSession } from "./browser-session"
 
 const answers: Record<string, { accept: string; dismiss?: string }> = {
   alert: { accept: "OK" },
@@ -19,7 +19,9 @@ export function BrowserPrompt({
   uploading,
   action,
   upload,
-}: ReturnType<typeof useBrowser>) {
+}: Pick<BrowserSession, "tab" | "busy" | "uploading" | "action" | "upload"> & {
+  control: boolean
+}) {
   const answer = useRef<HTMLInputElement>(null)
   const files = useRef<HTMLInputElement>(null)
   const dialog = tab?.dialog

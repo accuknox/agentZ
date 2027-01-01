@@ -1,3 +1,5 @@
+import { createPortal } from "react-dom"
+import { useBrowserSession } from "./browser-session"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
 import type {
   FormInfo,
@@ -17,6 +19,7 @@ export function ApprovalRequests({
   permissionRequest?: PermissionRequest
   formRequest?: FormInfo
 }) {
+  const { approvalSlot } = useBrowserSession()
   const { agentName, workspaceId, userID } = useChatContext()
   const { isPending: isQuestionPending, mutateAsync: answerQuestion } = useMutation({
     mutationFn: async (answer: SessionFormReplyInput["answer"]) => {
@@ -63,16 +66,19 @@ export function ApprovalRequests({
 
   if (!permissionRequest && !formRequest) return null
 
+  const permission = permissionRequest && (
+    <PermissionDock
+      failed={permissionFailed}
+      onDecide={replyPermission}
+      pending={isPermissionPending ? decision : undefined}
+      request={permissionRequest}
+    />
+  )
   return (
     <div data-chat-request="" className="flex min-h-0 flex-col overflow-y-auto overscroll-contain">
-      {permissionRequest ? (
-        <PermissionDock
-          failed={permissionFailed}
-          onDecide={replyPermission}
-          pending={isPermissionPending ? decision : undefined}
-          request={permissionRequest}
-        />
-      ) : null}
+      {permissionRequest?.action === "browser.submit" && approvalSlot
+        ? createPortal(permission, approvalSlot)
+        : permission}
       {formRequest && userID ? (
         <QuestionDock
           key={`${userID}:${formRequest.id}`}

@@ -1,0 +1,506 @@
+diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
+index a91cb6c..dc5bb07 100644
+--- a/cli/src/native/actions.rs
++++ b/cli/src/native/actions.rs
+@@ -4623,7 +4623,7 @@ fn dispatch_cdp_action<'a>(
+             "device" => handle_device(cmd, state).await,
+             "screencast_start" => handle_screencast_start(cmd, state).await,
+             "screencast_stop" => handle_screencast_stop(state).await,
+-            "stream_enable" => handle_stream_enable(cmd, state).await,
++            "stream_enable" => handle_stream_enable(state).await,
+             "stream_disable" => handle_stream_disable(state).await,
+             "stream_status" => handle_stream_status(state).await,
+             "webmcp_list" => handle_webmcp_list(cmd, state).await,
+@@ -15615,17 +15615,6 @@ fn stream_file_path(session_id: &str) -> PathBuf {
+     SessionFile::Stream.path(session_id)
+ }
+
+-fn write_stream_file(session_id: &str, port: u16) -> Result<(), String> {
+-    let path = stream_file_path(session_id);
+-    fs::write(&path, port.to_string()).map_err(|e| {
+-        format!(
+-            "Failed to write stream metadata '{}': {}",
+-            path.display(),
+-            e
+-        )
+-    })
+-}
+-
+ fn remove_stream_file(session_id: &str) -> Result<(), String> {
+     let path = stream_file_path(session_id);
+     match fs::remove_file(&path) {
+@@ -15720,56 +15709,21 @@ async fn current_stream_status(state: &DaemonState) -> Value {
+
+     json!({
+         "enabled": state.stream_server.is_some(),
+-        "port": state
+-            .stream_server
+-            .as_ref()
+-            .map(|server| Value::from(server.port()))
+-            .unwrap_or(Value::Null),
+         "connected": connected,
+         "screencasting": connected && (state.screencasting || runtime_screencasting),
+     })
+ }
+
+-async fn handle_stream_enable(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
+-    let requested_port = match cmd.get("port") {
+-        None => None,
+-        Some(value) => match value.as_u64().and_then(|raw| u16::try_from(raw).ok()) {
+-            Some(port) => Some(port),
+-            None => {
+-                return Err(format!(
+-                    "Invalid stream port '{}': expected an integer between 0 and 65535",
+-                    value
+-                ))
+-            }
+-        },
+-    };
+-
+-    if let Some(server) = state.stream_server.as_ref() {
+-        let active_port = server.port();
+-        if let Some(port) = requested_port {
+-            if port != 0 && port != active_port {
+-                return Err(format!(
+-                    "Streaming is already running on port {}; disable first to change port",
+-                    active_port
+-                ));
+-            }
+-        }
++async fn handle_stream_enable(state: &mut DaemonState) -> Result<Value, String> {
++    if state.stream_server.is_some() {
+         return Ok(current_stream_status(state).await);
+     }
+
+-    let requested_port = requested_port.unwrap_or(0);
+     let (server, client_slot) = StreamServer::start_without_client(
+-        requested_port,
+         state.session_id.clone(),
+-        false,
+         state.idle_activity.clone(),
+     )
+     .await?;
+-    let port = server.port();
+-    if let Err(err) = write_stream_file(&state.session_id, port) {
+-        server.shutdown().await;
+-        return Err(err);
+-    }
+
+     state.stream_client = Some(client_slot);
+     state.stream_server = Some(Arc::new(server));
+diff --git a/cli/src/native/daemon.rs b/cli/src/native/daemon.rs
+index 0c6d19a..abd3f52 100644
+--- a/cli/src/native/daemon.rs
++++ b/cli/src/native/daemon.rs
+@@ -196,23 +196,9 @@ pub async fn run_daemon(session: &str) {
+     let mut stream_client: Option<Arc<RwLock<Option<Arc<CdpClient>>>>> = None;
+     let mut stream_server_instance: Option<Arc<StreamServer>> = None;
+     let idle_activity = Arc::new(IdleActivity::new());
+-    let preferred_port = env::var("AGENT_BROWSER_STREAM_PORT")
+-        .ok()
+-        .and_then(|s| s.parse::<u16>().ok())
+-        .unwrap_or(0);
+-    match StreamServer::start_without_client(
+-        preferred_port,
+-        session.to_string(),
+-        true,
+-        idle_activity.clone(),
+-    )
+-    .await
+-    {
++    match StreamServer::start_without_client(session.to_string(), idle_activity.clone()).await {
+         Ok((stream_server, client_slot)) => {
+             stream_client = Some(client_slot.clone());
+-            if let Err(e) = fs::write(&stream_path, stream_server.port().to_string()) {
+-                let _ = writeln!(std::io::stderr(), "Failed to write .stream file: {}", e);
+-            }
+             stream_server_instance = Some(Arc::new(stream_server));
+         }
+         Err(e) => {
+diff --git a/cli/src/native/stream/mod.rs b/cli/src/native/stream/mod.rs
+index ac7c7b5..038c3cf 100644
+--- a/cli/src/native/stream/mod.rs
++++ b/cli/src/native/stream/mod.rs
+@@ -18,10 +18,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
+ use std::sync::Arc;
+ use std::time::{Duration, Instant};
+
+-use tokio::net::TcpListener;
++use tokio::net::UnixListener;
+ use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex, Notify, RwLock};
+
+ use super::cdp::client::CdpClient;
++use crate::session_files::SessionFile;
+ use crate::session_settings::IdleTimeout;
+
+ /// Screencast encoding for the live stream, from `AGENT_BROWSER_STREAM_*`.
+@@ -251,7 +252,6 @@ impl FirefoxTabs {
+ }
+
+ pub struct StreamServer {
+-    port: u16,
+     session_name: String,
+     frame_tx: broadcast::Sender<String>,
+     pub(crate) screencast_config: Arc<ScreencastConfig>,
+@@ -280,39 +280,25 @@ pub struct StreamServer {
+
+ impl StreamServer {
+     pub async fn start(
+-        preferred_port: u16,
+         client: Arc<CdpClient>,
+         session_id: String,
+     ) -> Result<Self, String> {
+         let client_slot = Arc::new(RwLock::new(Some(client)));
+         let idle_activity = Arc::new(IdleActivity::new());
+-        let (server, _) =
+-            Self::start_inner(preferred_port, client_slot, session_id, true, idle_activity).await?;
++        let (server, _) = Self::start_inner(client_slot, session_id, idle_activity).await?;
+         Ok(server)
+     }
+
+     /// Start the stream server without a CDP client.
+     /// Returns the server and a shared slot to set the client when the browser launches.
+     /// Input messages are ignored until the client is set.
+-    /// When `allow_port_fallback` is true, binding to an occupied port falls back to an
+-    /// OS-assigned port (used by daemon startup). When false, the error propagates
+-    /// (used by the runtime `stream_enable` command).
+     /// `idle_activity` is daemon-owned so replacement servers reset the same idle timer.
+     pub async fn start_without_client(
+-        preferred_port: u16,
+         session_id: String,
+-        allow_port_fallback: bool,
+         idle_activity: Arc<IdleActivity>,
+     ) -> Result<(Self, Arc<RwLock<Option<Arc<CdpClient>>>>), String> {
+         let client_slot = Arc::new(RwLock::new(None::<Arc<CdpClient>>));
+-        Self::start_inner(
+-            preferred_port,
+-            client_slot,
+-            session_id,
+-            allow_port_fallback,
+-            idle_activity,
+-        )
+-        .await
++        Self::start_inner(client_slot, session_id, idle_activity).await
+     }
+
+     /// Notify the background CDP listener that the client has changed (browser launched/closed).
+@@ -427,7 +413,7 @@ impl StreamServer {
+         self.broadcast_status(connected, sc, vw, vh, engine).await;
+     }
+
+-    /// Shut down the accept loop and background CDP listener, releasing the bound port.
++    /// Shut down the accept loop and background CDP listener, closing the socket.
+     pub async fn shutdown(&self) {
+         let _ = self.shutdown_tx.send(true);
+
+@@ -440,27 +426,14 @@ impl StreamServer {
+     }
+
+     async fn start_inner(
+-        preferred_port: u16,
+         client_slot: Arc<RwLock<Option<Arc<CdpClient>>>>,
+         session_id: String,
+-        allow_port_fallback: bool,
+         idle_activity: Arc<IdleActivity>,
+     ) -> Result<(Self, Arc<RwLock<Option<Arc<CdpClient>>>>), String> {
+-        let addr = format!("127.0.0.1:{}", preferred_port);
+-        let listener = match TcpListener::bind(&addr).await {
+-            Ok(l) => l,
+-            Err(_) if allow_port_fallback && preferred_port != 0 => {
+-                TcpListener::bind("127.0.0.1:0")
+-                    .await
+-                    .map_err(|e| format!("Failed to bind stream server: {}", e))?
+-            }
+-            Err(e) => return Err(format!("Failed to bind stream server: {}", e)),
+-        };
+-
+-        let actual_addr = listener
+-            .local_addr()
+-            .map_err(|e| format!("Failed to get stream address: {}", e))?;
+-        let port = actual_addr.port();
++        // Invariant: frames and input never reach TCP, where every process
++        // sharing this network namespace could connect.
++        let listener = UnixListener::bind(SessionFile::Stream.path(&session_id))
++            .map_err(|e| format!("Failed to bind stream server: {}", e))?;
+
+         let (frame_tx, _) = broadcast::channel::<String>(64);
+         let (frame_watch_tx, frame_watch_rx) = watch::channel::<Option<Arc<StreamFrame>>>(None);
+@@ -489,11 +462,9 @@ impl StreamServer {
+         let vw_clone = viewport_width.clone();
+         let vh_clone = viewport_height.clone();
+         let last_tabs_clone = last_tabs.clone();
+-        let firefox_tabs_accept = firefox_tabs.clone();
+         let last_engine_clone = last_engine.clone();
+         let recording_clone = recording.clone();
+         let accept_shutdown_rx = shutdown_rx.clone();
+-        let session_name_clone = session_id.clone();
+         let frame_watch_accept = frame_watch_rx.clone();
+         let firefox_live_accept = firefox_live.clone();
+         let accept_task = tokio::spawn(async move {
+@@ -511,11 +482,9 @@ impl StreamServer {
+                 vw_clone,
+                 vh_clone,
+                 last_tabs_clone,
+-                firefox_tabs_accept,
+                 last_engine_clone,
+                 recording_clone,
+                 accept_shutdown_rx,
+-                session_name_clone,
+             )
+             .await;
+         });
+@@ -555,7 +524,6 @@ impl StreamServer {
+
+         Ok((
+             Self {
+-                port,
+                 session_name: session_id,
+                 frame_tx,
+                 frame_watch: frame_watch_tx,
+@@ -581,10 +549,6 @@ impl StreamServer {
+         ))
+     }
+
+-    pub fn port(&self) -> u16 {
+-        self.port
+-    }
+-
+     /// Broadcast a raw frame string (legacy). The caller owns the payload, so
+     /// the id is read back out of it. A payload without one is delivered but
+     /// never held for an ack.
+diff --git a/cli/src/native/stream/websocket.rs b/cli/src/native/stream/websocket.rs
+index e297e1c..47553a3 100644
+--- a/cli/src/native/stream/websocket.rs
++++ b/cli/src/native/stream/websocket.rs
+@@ -1,11 +1,10 @@
+ use serde_json::{json, Value};
+-use std::net::SocketAddr;
+ use std::sync::Arc;
+ use std::time::Duration;
+
+ use futures_util::stream::SplitStream;
+ use futures_util::{SinkExt, StreamExt};
+-use tokio::net::{TcpListener, TcpStream};
++use tokio::net::{UnixListener, UnixStream};
+ use tokio::sync::{broadcast, mpsc, watch, Mutex, Notify, RwLock};
+ use tokio::time::Instant;
+ use tokio_tungstenite::tungstenite::Message;
+@@ -15,9 +14,7 @@ use crate::native::bidi::stream::{self as firefox_stream, FirefoxLive};
+ use crate::native::cdp::client::CdpClient;
+ use crate::native::interaction::named_key_info;
+
+-use super::http::handle_http_request;
+ use super::origin::is_allowed_ws_upgrade;
+-use super::FirefoxTabs;
+ use super::{timestamp_ms, IdleActivity, StreamFrame};
+
+ /// Highest per-client frame rate a client may request via the `config` message.
+@@ -202,18 +199,8 @@ fn apply_config(current: ClientConfig, parsed: &Value) -> Option<ClientConfig> {
+ /// Invariant: only the URL can govern the opening frame, since the cached frame
+ /// is written before a `config` message can arrive. An unparsable value leaves
+ /// the default; a later `config` still wins.
+-fn config_from_upgrade(request: &str) -> ClientConfig {
++fn config_from_upgrade(query: &str) -> ClientConfig {
+     let mut cfg = ClientConfig::default();
+-    let Some(query) = request
+-        .lines()
+-        .next()
+-        .and_then(|line| line.split_whitespace().nth(1))
+-        .and_then(|target| target.split_once('?'))
+-        .map(|(_, query)| query)
+-    else {
+-        return cfg;
+-    };
+-
+     for (key, value) in query
+         .split('&')
+         .filter_map(|pair| pair.split_once('='))
+@@ -256,7 +243,7 @@ fn deadline_from(last_sent: Option<Instant>, fps: u32) -> Instant {
+
+ #[allow(clippy::too_many_arguments)]
+ pub(super) async fn accept_loop(
+-    listener: TcpListener,
++    listener: UnixListener,
+     frame_tx: broadcast::Sender<String>,
+     frame_watch: watch::Receiver<Option<Arc<StreamFrame>>>,
+     client_count: Arc<Mutex<usize>>,
+@@ -269,13 +256,10 @@ pub(super) async fn accept_loop(
+     viewport_width: Arc<Mutex<u32>>,
+     viewport_height: Arc<Mutex<u32>>,
+     last_tabs: Arc<RwLock<Vec<Value>>>,
+-    firefox_tabs: Arc<FirefoxTabs>,
+     last_engine: Arc<RwLock<String>>,
+     recording: Arc<Mutex<bool>>,
+     mut shutdown_rx: watch::Receiver<bool>,
+-    session_name: String,
+ ) {
+-    let session_name: Arc<str> = Arc::from(session_name);
+     // Invariant: every per-connection task is owned here, never detached, so
+     // awaiting this loop proves none survives. Teardown aborts rather than
+     // drains, because a writer parked in `ws_tx.send()` against a client that
+@@ -291,10 +275,10 @@ pub(super) async fn accept_loop(
+             // Reap finished connections so the set does not grow without bound.
+             Some(_) = connections.join_next(), if !connections.is_empty() => {}
+             accept_result = listener.accept() => {
+-                let Ok((stream, addr)) = accept_result else {
++                let Ok((stream, _)) = accept_result else {
+                     break;
+                 };
+-                let frame_tx = frame_tx.clone();
++                let frame_rx = frame_tx.subscribe();
+                 let frame_watch = frame_watch.clone();
+                 let client_count = client_count.clone();
+                 let client_slot = client_slot.clone();
+@@ -306,17 +290,14 @@ pub(super) async fn accept_loop(
+                 let vw = viewport_width.clone();
+                 let vh = viewport_height.clone();
+                 let lt = last_tabs.clone();
+-                let ft = firefox_tabs.clone();
+                 let le = last_engine.clone();
+                 let rec = recording.clone();
+                 let shutdown_rx = shutdown_rx.clone();
+-                let sn = session_name.clone();
+
+                 connections.spawn(async move {
+-                    handle_connection(
++                    handle_ws_client(
+                         stream,
+-                        addr,
+-                        frame_tx,
++                        frame_rx,
+                         frame_watch,
+                         client_count,
+                         client_slot,
+@@ -328,11 +309,9 @@ pub(super) async fn accept_loop(
+                         vw,
+                         vh,
+                         lt,
+-                        ft,
+                         le,
+                         rec,
+                         shutdown_rx,
+-                        sn,
+                     )
+                     .await;
+                 });
+@@ -342,94 +321,13 @@ pub(super) async fn accept_loop(
+     connections.shutdown().await;
+ }
+
+-fn is_websocket_upgrade(request: &str) -> bool {
+-    request.lines().any(|line| {
+-        if let Some((name, value)) = line.split_once(':') {
+-            name.trim().eq_ignore_ascii_case("upgrade")
+-                && value.trim().eq_ignore_ascii_case("websocket")
+-        } else {
+-            false
+-        }
+-    })
+-}
+-
+-/// Peek at the TCP stream to dispatch between WebSocket upgrade and plain HTTP.
+-#[allow(clippy::too_many_arguments)]
+-async fn handle_connection(
+-    stream: TcpStream,
+-    addr: SocketAddr,
+-    frame_tx: broadcast::Sender<String>,
+-    frame_watch: watch::Receiver<Option<Arc<StreamFrame>>>,
+-    client_count: Arc<Mutex<usize>>,
+-    client_slot: Arc<RwLock<Option<Arc<CdpClient>>>>,
+-    firefox_live: Arc<RwLock<Option<FirefoxLive>>>,
+-    client_notify: Arc<Notify>,
+-    idle_activity: Arc<IdleActivity>,
+-    screencasting: Arc<Mutex<bool>>,
+-    cdp_session_id: Arc<RwLock<Option<String>>>,
+-    viewport_width: Arc<Mutex<u32>>,
+-    viewport_height: Arc<Mutex<u32>>,
+-    last_tabs: Arc<RwLock<Vec<Value>>>,
+-    firefox_tabs: Arc<FirefoxTabs>,
+-    last_engine: Arc<RwLock<String>>,
+-    recording: Arc<Mutex<bool>>,
+-    shutdown_rx: watch::Receiver<bool>,
+-    session_name: Arc<str>,
+-) {
+-    let mut buf = [0u8; 4096];
+-    let n = match stream.peek(&mut buf).await {
+-        Ok(n) => n,
+-        Err(_) => return,
+-    };
+-    let request = String::from_utf8_lossy(&buf[..n]);
+-
+-    if is_websocket_upgrade(&request) {
+-        let frame_rx = frame_tx.subscribe();
+-        let initial_config = config_from_upgrade(&request);
+-        handle_ws_client(
+-            stream,
+-            addr,
+-            initial_config,
+-            frame_rx,
+-            frame_watch,
+-            client_count,
+-            client_slot,
+-            firefox_live,
+-            client_notify,
+-            idle_activity,
+-            screencasting,
+-            cdp_session_id,
+-            viewport_width,
+-            viewport_height,
+-            last_tabs,
+-            last_engine,
+-            recording,
+-            shutdown_rx,
+-        )
+-        .await;
+-    } else {
+-        handle_http_request(
+-            stream,
+-            &buf[..n],
+-            &last_tabs,
+-            &last_engine,
+-            &client_count,
+-            &firefox_tabs,
+-            &session_name,
+-        )
+-        .await;
+-    }
+-}
+-
+ /// One WebSocket client, split in two halves: a reader task dispatching input
+ /// to CDP, and a writer loop delivering frames latest-first under an optional
+ /// per-client cap. Invariant: the halves never wait on each other, which is
+ /// what keeps input responsive while a frame is mid-write.
+ #[allow(clippy::result_large_err, clippy::too_many_arguments)]
+ async fn handle_ws_client(
+-    stream: TcpStream,
+-    _addr: SocketAddr,
+-    initial_config: ClientConfig,
++    stream: UnixStream,
+     mut broadcast_rx: broadcast::Receiver<String>,
+     mut frame_watch: watch::Receiver<Option<Arc<StreamFrame>>>,
+     client_count: Arc<Mutex<usize>>,
+@@ -446,6 +344,7 @@ async fn handle_ws_client(
+     recording: Arc<Mutex<bool>>,
+     mut shutdown_rx: watch::Receiver<bool>,
+ ) {
++    let mut initial_config = ClientConfig::default();
+     let callback =
+         |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+          resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+@@ -467,6 +366,7 @@ async fn handle_ws_client(
+                 *reject.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
+                 return Err(reject);
+             }
++            initial_config = config_from_upgrade(req.uri().query().unwrap_or_default());
+             Ok(resp)
+         };
+
+@@ -659,7 +559,7 @@ async fn handle_ws_client(
+ /// must not be reordered.
+ #[allow(clippy::too_many_arguments)]
+ async fn reader_loop(
+-    mut ws_rx: SplitStream<WebSocketStream<TcpStream>>,
++    mut ws_rx: SplitStream<WebSocketStream<UnixStream>>,
+     client_slot: Arc<RwLock<Option<Arc<CdpClient>>>>,
+     firefox_live: Arc<RwLock<Option<FirefoxLive>>>,
+     cdp_session_id: Arc<RwLock<Option<String>>>,

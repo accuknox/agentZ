@@ -7,12 +7,11 @@
 package runtimepb
 
 import (
+	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
+	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
-
-	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
-	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 )
 
 const (
@@ -33,8 +32,10 @@ type ReserveAgentSecretRequest struct {
 	Hosts      []string `protobuf:"bytes,6,rep,name=hosts,proto3" json:"hosts,omitempty"`
 	ActorId    string   `protobuf:"bytes,7,opt,name=actor_id,json=actorId,proto3" json:"actor_id,omitempty"`
 	// oauth_json is the secret.OAuthConfiguration of a provider sign-in. It is
-	// empty for a static secret.
-	OauthJson     []byte `protobuf:"bytes,8,opt,name=oauth_json,json=oauthJson,proto3" json:"oauth_json,omitempty"`
+	// empty for a static secret or a website login.
+	OauthJson []byte `protobuf:"bytes,8,opt,name=oauth_json,json=oauthJson,proto3" json:"oauth_json,omitempty"`
+	// login reserves a website login.
+	Login         bool `protobuf:"varint,9,opt,name=login,proto3" json:"login,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -123,6 +124,13 @@ func (x *ReserveAgentSecretRequest) GetOauthJson() []byte {
 		return x.OauthJson
 	}
 	return nil
+}
+
+func (x *ReserveAgentSecretRequest) GetLogin() bool {
+	if x != nil {
+		return x.Login
+	}
+	return false
 }
 
 type ReserveAgentSecretResponse struct {
@@ -366,7 +374,7 @@ var File_internal_runtime_runtimepb_agentsecrets_proto protoreflect.FileDescript
 
 const file_internal_runtime_runtimepb_agentsecrets_proto_rawDesc = "" +
 	"\n" +
-	"-internal/runtime/runtimepb/agentsecrets.proto\x12\x11agentz.runtime.v1\x1a)internal/runtime/runtimepb/contract.proto\x1a+internal/runtime/runtimepb/workspaces.proto\"\x90\x02\n" +
+	"-internal/runtime/runtimepb/agentsecrets.proto\x12\x11agentz.runtime.v1\x1a)internal/runtime/runtimepb/contract.proto\x1a+internal/runtime/runtimepb/workspaces.proto\"\xa6\x02\n" +
 	"\x19ReserveAgentSecretRequest\x12=\n" +
 	"\tworkspace\x18\x01 \x01(\v2\x1f.agentz.runtime.v1.WorkspaceRefR\tworkspace\x12\x14\n" +
 	"\x05agent\x18\x02 \x01(\tR\x05agent\x12\x1b\n" +
@@ -377,7 +385,8 @@ const file_internal_runtime_runtimepb_agentsecrets_proto_rawDesc = "" +
 	"\x05hosts\x18\x06 \x03(\tR\x05hosts\x12\x19\n" +
 	"\bactor_id\x18\a \x01(\tR\aactorId\x12\x1d\n" +
 	"\n" +
-	"oauth_json\x18\b \x01(\fR\toauthJson\"{\n" +
+	"oauth_json\x18\b \x01(\fR\toauthJson\x12\x14\n" +
+	"\x05login\x18\t \x01(\bR\x05login\"{\n" +
 	"\x1aReserveAgentSecretResponse\x12\x10\n" +
 	"\x03uid\x18\x01 \x01(\tR\x03uid\x12\x18\n" +
 	"\asandbox\x18\x02 \x01(\tR\asandbox\x121\n" +
@@ -396,7 +405,7 @@ const file_internal_runtime_runtimepb_agentsecrets_proto_rawDesc = "" +
 	"\x06reason\x18\x05 \x01(\tR\x06reason2\xdd\x01\n" +
 	"\fAgentSecrets\x12f\n" +
 	"\aReserve\x12,.agentz.runtime.v1.ReserveAgentSecretRequest\x1a-.agentz.runtime.v1.ReserveAgentSecretResponse\x12_\n" +
-	"\x04List\x12*.agentz.runtime.v1.ListAgentSecretsRequest\x1a+.agentz.runtime.v1.ListAgentSecretsResponse\x1a\x04\xa8\xbb\x18\x01B7Z5github.com/accuknox/agentz/internal/runtime/runtimepbb\x06proto3"
+	"\x04List\x12*.agentz.runtime.v1.ListAgentSecretsRequest\x1a+.agentz.runtime.v1.ListAgentSecretsResponse\x1a\x04\xa8\xbb\x18\x02B7Z5github.com/accuknox/agentz/internal/runtime/runtimepbb\x06proto3"
 
 var (
 	file_internal_runtime_runtimepb_agentsecrets_proto_rawDescOnce sync.Once

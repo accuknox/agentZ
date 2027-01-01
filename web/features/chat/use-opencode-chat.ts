@@ -848,8 +848,13 @@ export function useOpencodeChat(
         changedDiffs.add(target)
       }
       if (target === sessionID && event.type === "session.tool.success") {
-        const tool = event.data.metadata?.title
-        if (tool === "preview_open" || tool === "preview_close") refreshBrowser = true
+        // Only a page the viewer has not seen yet needs a read. The live view reports the rest.
+        const tabId = event.data.metadata?.tabId
+        const browser = queryClient.getQueryData(
+          browserQueryOptions(workspaceId, agentName, sessionID).queryKey
+        )
+        if (typeof tabId === "string" && !browser?.tabs.some((tab) => tab.id === tabId))
+          refreshBrowser = true
       }
       if (event.type === "session.deleted") {
         void removeSessionState(queryClient, agentName, workspaceId, target)

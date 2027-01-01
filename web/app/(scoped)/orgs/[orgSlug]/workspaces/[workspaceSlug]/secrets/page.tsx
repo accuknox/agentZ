@@ -12,6 +12,7 @@ import {
   deleteSecretFormAction,
   prepareSecretAction,
   putSecretFormAction,
+  saveLoginAction,
   startOAuthSecretAction,
   submitSecretAction,
 } from "@/features/secrets/actions"
@@ -153,7 +154,9 @@ async function loadSecrets({
     <NewSecretButton
       key={writableAgent.name}
       agentName={writableAgent.name}
+      browser={writableAgent.browser.enabled}
       putSecretAction={putSecretFormAction.bind(null, actionScope)}
+      saveLoginAction={saveLoginAction.bind(null, actionScope)}
       scope={{
         organizationId: workspace.scope.organization.id,
         workspaceId: workspace.workspace.id,
@@ -167,6 +170,9 @@ async function loadSecrets({
     canCreate: Boolean(writableAgent),
     canDelete: selectedAgent.capabilities.delete_secrets,
     deleteSecretAction: deleteSecretFormAction.bind(null, actionScope),
+    saveLoginAction: selectedAgent.capabilities.write_secrets
+      ? saveLoginAction.bind(null, actionScope)
+      : undefined,
     sealing: selectedAgent.capabilities.write_secrets ? sealing : undefined,
     sortBy: parsed.sort_by,
     sortOrder: parsed.sort_order,

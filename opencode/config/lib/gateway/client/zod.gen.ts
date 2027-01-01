@@ -15,6 +15,7 @@ export const zBrowserDevTarget = z.object({
 })
 
 export const zBrowserInput = z.object({
+  fps: z.int().gte(0).lte(30).optional(),
   clickCount: z.int().gte(1).lte(3).optional(),
   type: z.enum([
     "mouse",
@@ -30,7 +31,7 @@ export const zBrowserInput = z.object({
   x: z.number().optional(),
   y: z.number().optional(),
   action: z.enum(["move", "down", "up"]).optional(),
-  button: z.enum(["left", "right", "middle"]).optional(),
+  button: z.enum(["left", "right"]).optional(),
   key: z.string().max(100).optional(),
   text: z.string().max(64000).optional(),
   deltaX: z.number().optional(),
@@ -38,6 +39,18 @@ export const zBrowserInput = z.object({
 })
 
 export const zBrowserRequest = z.object({
+  keepOpen: z.boolean().optional(),
+  shareTab: z.boolean().optional(),
+  frame: z.string().max(2048).optional(),
+  language: z.string().max(64).optional(),
+  timezone: z.string().max(128).optional(),
+  latitude: z.number().gte(-90).lte(90).optional(),
+  longitude: z.number().gte(-180).lte(180).optional(),
+  origin: z.string().max(2048).optional(),
+  attemptId: z.string().max(128).optional(),
+  username: z.string().max(1024).optional(),
+  password: z.string().max(4096).optional(),
+  code: z.string().max(128).optional(),
   operation: z.enum([
     "status",
     "open",
@@ -54,7 +67,6 @@ export const zBrowserRequest = z.object({
     "upload",
     "press",
     "scroll",
-    "evaluate",
     "waitFor",
     "dialog",
     "recordingStart",
@@ -65,6 +77,14 @@ export const zBrowserRequest = z.object({
     "reload",
     "stopLoading",
     "closeSession",
+    "finish",
+    "login",
+    "submitLogin",
+    "cancelLogin",
+    "sites",
+    "clearSite",
+    "clearData",
+    "resetProfile",
   ]),
   tabId: z.string().max(128).optional(),
   url: z.string().max(2048).optional(),
@@ -77,7 +97,7 @@ export const zBrowserRequest = z.object({
   locator: z.string().optional(),
   x: z.number().optional(),
   y: z.number().optional(),
-  button: z.enum(["left", "middle", "right"]).optional(),
+  button: z.enum(["left", "right"]).optional(),
   clickCount: z.int().gte(1).lte(3).optional(),
   text: z.string().max(64000).optional(),
   clear: z.boolean().optional(),
@@ -89,7 +109,6 @@ export const zBrowserRequest = z.object({
   source: z.string().optional(),
   target: z.string().optional(),
   paths: z.array(z.string()).max(20).optional(),
-  expression: z.string().max(64000).optional(),
   urlIncludes: z.string().optional(),
   timeoutMs: z.int().gte(1).lte(60000).optional(),
   accept: z.boolean().optional(),
@@ -135,6 +154,17 @@ export const zBrowserDialog = z.object({
 })
 
 export const zBrowserTab = z.object({
+  manual: z.boolean().optional(),
+  kept: z.boolean().optional(),
+  private: z.boolean().optional(),
+  needsHelp: z.boolean().optional(),
+  login: z
+    .object({
+      attemptId: z.string(),
+      origin: z.string(),
+      kind: z.enum(["password", "code", "manual"]),
+    })
+    .optional(),
   reveal: z.int().optional(),
   cursor: z
     .object({
@@ -157,6 +187,7 @@ export const zBrowserTab = z.object({
   dialog: zBrowserDialog.optional(),
   fileChooser: z.boolean(),
   recording: z.boolean().optional(),
+  downloadingBytes: z.int().gte(0).optional(),
   error: z.string().optional(),
 })
 
@@ -169,6 +200,9 @@ export const zBrowserArtifact = z.object({
 })
 
 export const zBrowserResult = z.object({
+  private: z.boolean().optional(),
+  needsHelp: z.boolean().optional(),
+  sites: z.array(z.string()).optional(),
   available: z.boolean(),
   tabs: z.array(zBrowserTab),
   tabId: z.string().optional(),
@@ -948,9 +982,12 @@ export const zDashboardWidgetError = z.object({
   code: z.string(),
   message: z.string(),
   issue_paths: z.array(z.string()).max(5),
-  invalid_record_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
+  invalid_record_count: z.coerce
+    .bigint()
+    .gte(BigInt(0))
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    }),
   remediation: z.string(),
 })
 
@@ -1077,6 +1114,7 @@ export const zCreateWorkflowRequest = z.object({
 })
 
 export const zStartWorkflowRunRequest = z.object({
+  continue_run: zWorkflowRunName.optional(),
   delivery: zWorkflowDelivery.optional(),
   inputs: zJsonValue.optional(),
   timeout_seconds: z.int().gte(0).lte(604800).optional().default(3600),

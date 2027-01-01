@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -125,14 +126,22 @@ func validateSpec(spec agentzv1alpha1.SecretSpec, path *field.Path, allowed netw
 	}
 
 	switch spec.Type {
-	case agentzv1alpha1.SecretTypeStatic:
+	case agentzv1alpha1.SecretTypeStatic, agentzv1alpha1.SecretTypeLogin:
 		if spec.OAuth != nil {
 			fields = append(fields, field.Forbidden(path.Child("oauth"), "oauth config is only valid for oauth secrets"))
+		}
+		inexact := func(host string) bool { return strings.ContainsAny(host, "*/") }
+		if spec.Type == agentzv1alpha1.SecretTypeLogin && slices.ContainsFunc(spec.Hosts, inexact) {
+			fields = append(fields, field.Invalid(path.Child("hosts"), spec.Hosts, "a website login requires exact hosts"))
 		}
 	case agentzv1alpha1.SecretTypeOAuth:
 		fields = append(fields, validateOAuthSpec(spec.OAuth, path.Child("oauth"))...)
 	default:
-		supported := []string{string(agentzv1alpha1.SecretTypeStatic), string(agentzv1alpha1.SecretTypeOAuth)}
+		supported := []string{
+			string(agentzv1alpha1.SecretTypeStatic),
+			string(agentzv1alpha1.SecretTypeOAuth),
+			string(agentzv1alpha1.SecretTypeLogin),
+		}
 		fields = append(fields, field.NotSupported(path.Child("type"), spec.Type, supported))
 	}
 

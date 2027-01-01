@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto"
+import { execFile } from "node:child_process"
 import { on } from "node:events"
 import { readFile, mkdir, rm, stat } from "node:fs/promises"
 import { basename, join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
+import { promisify } from "node:util"
 import { Chromium, type Page } from "./chromium"
 import { AgentBrowser } from "./agent-browser"
 import { WebSocket, type RawData } from "ws"
@@ -14,22 +17,55 @@ import type {
   BrowserInput,
   BrowserCursorHint,
 } from "../config/lib/gateway/client/types.gen"
-import { Control } from "./control"
-import { renderReferences, renderChanges, type Snapshot, type References } from "./references"
+import { BrowserPaused, Control } from "./control"
+import { Capacity } from "./capacity"
+import { Login } from "./login"
+import { Sites } from "./sites"
+import { inheritLocale, setLocale } from "./locale"
+import {
+  findText,
+  prune,
+  renderChanges,
+  renderReferences,
+  shortenData,
+  type References,
+  type Snapshot,
+} from "./references"
 
-const root = process.env.BROWSER_DATA ?? "/var/lib/browser"
+export const root = process.env.BROWSER_DATA ?? "/var/lib/browser"
+const sites = new Sites(root)
 export const scratch = "/tmp/browser"
+const run = promisify(execFile)
 const lifecycle = new Control()
+const idleTabMs = 5 * 60 * 1000
 const viewport = { width: 1280, height: 800 }
 export const tabs = new Map<string, Tab>()
+export const capacity = new Capacity({
+  pages: () => tabs.size,
+  async reclaim() {
+    let oldest: Tab | undefined
+    for (const tab of tabs.values()) {
+      if (retained(tab) || tab.control.busy(tab.id)) continue
+      if (!tab.finished && Date.now() - tab.used < idleTabMs) continue
+      if (!oldest || tab.used < oldest.used) oldest = tab
+    }
+    if (oldest) await closeTab(oldest)
+  },
+})
 let browser: Promise<Chromium> | undefined
-export const artifacts = new Map<string, { session: string; path: string; info: BrowserArtifact }>()
+export const artifacts = new Map<
+  string,
+  { session: string; user?: string; path: string; info: BrowserArtifact }
+>()
+const controls = new Map<string, Control>()
+const expired = new Map<string, Set<string>>()
+const signIns = new WeakMap<Control, Map<string, string>>()
 const maxArtifactBytes = 256 * 1024 * 1024
 let artifactBytes = 0
 export const maxFileBytes = 90 * 1024 * 1024
 // The entrypoint holds an exclusive lock on the profile volume. Chromium's
 // hostname-based lock survives a killed pod and prevents the new pod opening it.
-await rm(join(root, "default", "SingletonLock"), { force: true })
+await rm(join(sites.profile, "SingletonLock"), { force: true })
 await rm(scratch, { recursive: true, force: true })
 await mkdir(scratch, { recursive: true, mode: 0o700 })
 interface Viewer {
@@ -39,10 +75,31 @@ interface Viewer {
   pointer?: boolean
 }
 
-export interface Tab {
-  id: string
+interface Owner {
   session: string
-  caller: string
+  /** The session allowed to automate the page. A manual page has none until a user shares it. */
+  caller?: string
+  /** The user who opened the page manually. */
+  user?: string
+  control: Control
+}
+
+export interface Tab extends Owner {
+  id: string
+  help?: Login
+  kept: boolean
+  finished: boolean
+  transfers: number
+  /** Changed by the person now in control. */
+  privateWork: boolean
+  /** Carries human input that may not have reached the page yet. */
+  input?: WebSocket
+  inputArrived?: { marker: number; resolve: () => void }
+  /** Settles once the page has handled all input Chromium received. */
+  inputHandled: Promise<void>
+  /** Holds human input that no navigation has replaced. */
+  unsaved: boolean
+  signInChanged: boolean
   cdp: Page
   driver?: AgentBrowser
   recording?: { path: string; timer: NodeJS.Timeout }
@@ -50,7 +107,6 @@ export interface Tab {
   closed: boolean
   frames: Set<string>
   uploads: string[]
-  control: Control
   viewers: Map<string, Viewer>
   refs?: References
   dialog?: BrowserTab["dialog"]
@@ -67,16 +123,19 @@ export interface Tab {
   canGoForward: boolean
   metadataPending: boolean
   snapshot: number
-  privateContexts: Set<number>
+  /** Documents whose private fields someone used, by the session that reports them. */
+  privateContexts: Map<Page, Set<number>>
+  /** Frames from other websites that report their private fields, by target. */
+  privateFrames: Map<string, Promise<Page>>
   reveal: number
-  cursor: NonNullable<BrowserTab["cursor"]>
+  cursor?: BrowserTab["cursor"]
   keys: Set<string>
   buttons: Set<NonNullable<BrowserInput["button"]>>
   navigation?: AbortController
 }
 
 function chromium() {
-  browser ??= Chromium.launch(join(root, "default"))
+  browser ??= Chromium.launch(sites.profile)
     .then(prepare)
     .catch((error) => {
       browser = undefined
@@ -85,54 +144,129 @@ function chromium() {
   return browser
 }
 
+interface Download {
+  tab: Tab
+  name: string
+  user?: string
+  received: number
+  cancel: (reason?: string) => void
+  reason?: string
+}
+
+/** Files Chromium is still writing to scratch, by download GUID. */
+const pending = new Map<string, Download>()
+
+function endDownload(guid: string, download: Download) {
+  pending.delete(guid)
+  download.tab.transfers--
+  if (!tabs.size) sleepWhenIdle()
+}
+
+/** Stops the session's unfinished downloads. Their partial files are removed. */
+export function cancelDownloads(session: string) {
+  for (const download of pending.values()) if (download.tab.session === session) download.cancel()
+}
+
 async function prepare(chrome: Chromium) {
   chrome.once("closed", () => {
+    for (const [guid, download] of pending) {
+      endDownload(guid, download)
+      void rm(join(scratch, guid + ".crdownload"), { force: true })
+    }
     for (const tab of tabs.values()) disposeTab(tab)
     browser = undefined
   })
-  const downloads = new Map<string, { tab: Tab; name: string }>()
   chrome.on("Browser.downloadWillBegin", ({ guid, frameId, suggestedFilename }) => {
     const tab = tabs.get(frameId) ?? tabs.values().find((tab) => tab.frames.has(frameId))
-    if (tab) downloads.set(guid, { tab, name: basename(suggestedFilename) })
+    if (!tab) {
+      void chrome.send("Browser.cancelDownload", { guid }).catch(() => {})
+      return
+    }
+    tab.transfers++
+    const download: Download = {
+      tab,
+      name: basename(suggestedFilename),
+      user: privateUser(tab),
+      received: 0,
+      cancel(reason = "Download canceled") {
+        download.reason ??= reason
+        void chrome.send("Browser.cancelDownload", { guid }).catch(() => {})
+      },
+    }
+    pending.set(guid, download)
+    publishSession(tab.control)
   })
   chrome.on("Browser.downloadProgress", ({ guid, state, receivedBytes }) => {
     const file = join(scratch, guid)
+    const download = pending.get(guid)
+    if (!download) {
+      if (state !== "inProgress") void rm(file, { force: true })
+      return
+    }
     if (state === "inProgress") {
+      download.received = receivedBytes
+      let receiving = 0
+      for (const { received } of pending.values()) receiving += received
       if (receivedBytes > maxFileBytes)
-        void chrome.send("Browser.cancelDownload", { guid }).catch(() => {})
+        download.cancel("Download stopped because browser downloads are limited to 90 MiB.")
+      else if (receiving > maxArtifactBytes)
+        download.cancel(
+          "Download stopped because other downloads are using the browser's 256 MiB download space. Retry once they finish."
+        )
+      publishSession(download.tab.control)
       return
     }
-    const download = downloads.get(guid)
-    downloads.delete(guid)
-    if (state !== "completed" || !download) {
+    endDownload(guid, download)
+    const { tab, name, user, reason } = download
+    if (state !== "completed" || reason) {
       void rm(file, { force: true })
+      if (reason) tab.error = reason
+      publishSession(tab.control)
       return
     }
-    void artifact(
-      download.tab,
-      file,
-      download.name,
-      "application/octet-stream",
-      receivedBytes
-    ).catch(() => {
-      download.tab.error = "Download failed"
+    void artifact(tab, file, name, "application/octet-stream", receivedBytes, user).catch(() => {
+      tab.error = "Download failed"
+      publishSession(tab.control)
     })
   })
   chrome.on("Target.targetCreated", ({ targetInfo: { type, openerId, targetId } }) => {
     if (type !== "page" || !openerId) return
     const parent = tabs.get(openerId)
-    if (!parent) return
-    void attach(chrome, targetId, parent.session, parent.caller, parent.id).catch(() =>
-      chrome.send("Target.closeTarget", { targetId }).catch(() => {})
-    )
+    const release =
+      parent && capacity.admitPopup(`${parent.session}:${parent.user ?? parent.caller}`)
+    if (!parent || !release) {
+      if (parent) {
+        parent.error = "The browser could not open another popup. Try again shortly."
+        publishSession(parent.control)
+      }
+      void chrome.send("Target.closeTarget", { targetId }).catch(() => {})
+      return
+    }
+    void attach(chrome, targetId, parent, parent.id)
+      .catch(() => chrome.send("Target.closeTarget", { targetId }).catch(() => {}))
+      .finally(() => setTimeout(release, 5000).unref())
+  })
+  chrome.on("Target.targetCreated", ({ targetInfo: { type, targetId } }) => {
+    if (type !== "iframe") return
+    const tab = frameOwner(chrome, targetId)
+    if (tab?.control.paused) watchFrame(tab, targetId)
   })
   chrome.on("Target.targetDestroyed", ({ targetId }) => {
     const tab = tabs.get(targetId)
-    if (tab) disposeTab(tab)
+    if (tab) return disposeTab(tab)
+    for (const { privateFrames, privateContexts } of tabs.values()) {
+      const frame = privateFrames.get(targetId)
+      if (!privateFrames.delete(targetId)) continue
+      void frame?.then((page) => privateContexts.delete(page)).catch(() => {})
+    }
   })
   try {
     await Promise.all([
       chrome.send("Target.setDiscoverTargets", { discover: true }),
+      chrome.send("Browser.setPermission", {
+        permission: { name: "clipboard-read" },
+        setting: "denied",
+      }),
       chrome.send("Browser.setDownloadBehavior", {
         behavior: "allowAndName",
         downloadPath: scratch,
@@ -154,43 +288,114 @@ function moveCursor(tab: Tab, x: number, y: number, click: boolean) {
   }
 }
 
-function state(tab: Tab, caller?: string): BrowserTab {
-  const url = tab.cdp.chrome.targets.get(tab.id)?.url ?? "about:blank"
+const userOf = (viewer: string) => viewer.slice(0, viewer.lastIndexOf(":"))
+
+/** The user whose private work on the page must stay hidden from everyone else. */
+function privateUser(tab: Tab) {
+  if (tab.control.viewer) return userOf(tab.control.viewer)
+  return tab.caller ? undefined : tab.user
+}
+
+export function canView(tab: Tab, viewer: string) {
+  if (!tab.caller && tab.user !== userOf(viewer)) return false
+  return !tab.control.viewer || tab.control.viewer === viewer
+}
+
+export function state(tab: Tab, viewer: string | null): BrowserTab {
+  const { id, width, height } = tab
+  if (viewer !== null && !canView(tab, viewer))
+    return {
+      id,
+      url: "about:blank",
+      title: "",
+      owner: "human",
+      private: true,
+      loading: false,
+      width,
+      height,
+      fileChooser: false,
+    }
+  const url = tab.cdp.chrome.targets.get(id)?.url ?? "about:blank"
+  let downloadingBytes: number | undefined
+  if (tab.transfers) {
+    for (const file of pending.values()) {
+      if (file.tab === tab && canRead(file, viewer))
+        downloadingBytes = (downloadingBytes ?? 0) + file.received
+    }
+  }
   return {
-    id: tab.id,
+    id,
+    manual: !!tab.user,
+    needsHelp: !!tab.help,
+    login: viewer && viewer === tab.control.viewer ? tab.help?.prompt(viewer) : undefined,
+    kept: tab.kept,
     reveal: tab.reveal,
     cursor: tab.control.viewer || tab.recording ? undefined : tab.cursor,
     url: url.startsWith("data:") ? "data:" : url,
     title: tab.title,
     owner: tab.control.viewer ? "human" : "agent",
-    ownedByCaller: caller === undefined ? undefined : tab.caller === caller,
     loading: tab.loading,
     canGoBack: tab.canGoBack,
     canGoForward: tab.canGoForward,
     openerTabId: tab.opener,
-    width: tab.width,
-    height: tab.height,
+    width,
+    height,
     fileChooser: !!tab.chooser,
     recording: !!tab.recording,
+    downloadingBytes,
     dialog: tab.dialog,
     error: tab.error,
   }
 }
 
+/** Describes the browser to one viewer, or to the agent when viewer is null. */
 export function result(
   session: string,
   caller: string,
+  viewer: string | null,
   extra: Partial<BrowserResult> = {}
 ): BrowserResult {
+  const control = controls.get(session)
+  const hidden =
+    viewer === null ? !!control?.paused : !!control?.viewer && control.viewer !== viewer
+  const user = viewer === null ? undefined : userOf(viewer)
   const pages: BrowserTab[] = []
   const downloads: BrowserArtifact[] = []
-  for (const tab of tabs.values()) {
-    if (tab.session === session) pages.push(state(tab, caller))
+  if (viewer !== null || !hidden) {
+    for (const tab of tabs.values()) {
+      if (tab.session !== session || (!tab.caller && tab.user !== user)) continue
+      const page = state(tab, viewer)
+      if (viewer === null) page.ownedByCaller = tab.caller === caller
+      pages.push(page)
+    }
+    for (const file of artifacts.values()) {
+      if (file.session === session && canRead(file, viewer)) downloads.push(file.info)
+    }
   }
-  for (const file of artifacts.values()) {
-    if (file.session === session) downloads.push(file.info)
+  const needsHelp = pages.some((page) => page.needsHelp && (viewer || page.ownedByCaller))
+  return { available: true, private: hidden, needsHelp, tabs: pages, downloads, ...extra }
+}
+
+export function canRead(file: { user?: string }, viewer: string | null) {
+  return !file.user || (viewer !== null && file.user === userOf(viewer))
+}
+
+export class PrivateExpired extends Error {
+  constructor() {
+    super(
+      "The person using the browser disconnected, so their unfinished work was discarded and its pages were closed. Tell the user which step is blocked and wait for them before continuing."
+    )
   }
-  return { available: true, tabs: pages, downloads, ...extra }
+}
+
+/** Keeps the agent out of private work, and tells each caller once when that work expired. */
+export function admit(session: string, caller: string, operation?: BrowserRequest["operation"]) {
+  if (operation === "finish" || operation === "closeSession") return
+  if (controls.get(session)?.paused) {
+    if (operation === "status") return
+    throw new BrowserPaused()
+  }
+  if (expired.get(session)?.delete(caller)) throw new PrivateExpired()
 }
 
 async function refreshMetadata(tab: Tab) {
@@ -209,16 +414,39 @@ async function refreshMetadata(tab: Tab) {
   tab.metadataPending = false
 }
 
-async function setupViewer(tab: Tab) {
+const privateField =
+  "input[type=password], [autocomplete~='one-time-code' i], [autocomplete*='cc-' i]"
+
+async function setupViewer(tab: Tab, page: Page) {
+  const used = new Set<number>()
+  tab.privateContexts.set(page, used)
+  page.on("Runtime.executionContextDestroyed", ({ executionContextId }) =>
+    used.delete(executionContextId)
+  )
+  page.on("Runtime.executionContextsCleared", () => used.clear())
+  page.on("Runtime.bindingCalled", ({ name, payload, executionContextId }) => {
+    if (name !== "agentzViewer") return
+    if (payload === "private") {
+      used.add(executionContextId)
+      return
+    }
+    if (!tab.control.viewer) return
+    const view = tab.viewers.get(tab.control.viewer)
+    const pointer = payload === "1"
+    if (!view || view.pointer === pointer || view.socket.readyState !== WebSocket.OPEN) return
+    view.pointer = pointer
+    const hint: BrowserCursorHint = { type: "cursor", pointer }
+    view.socket.send(JSON.stringify(hint))
+  })
   // The isolated world keeps the binding out of the page's JavaScript and
   // reports link transitions without a CDP request for each mouse move.
   const worldName = "agentz-viewer"
-  await tab.cdp.send("Runtime.enable")
-  await tab.cdp.send("Runtime.addBinding", {
+  await page.send("Runtime.enable")
+  await page.send("Runtime.addBinding", {
     name: "agentzViewer",
     executionContextName: worldName,
   })
-  await tab.cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+  await page.send("Page.addScriptToEvaluateOnNewDocument", {
     worldName,
     runImmediately: true,
     source: `(() => {
@@ -236,7 +464,7 @@ async function setupViewer(tab: Tab) {
         if (!event.isTrusted) return;
         const field = event.composedPath()[0];
         if (!(field instanceof Element) || sensitive.has(field)) return;
-        if (field.matches("input[type=password], [autocomplete=one-time-code], [autocomplete^=cc-]") ||
+        if (field.matches(${JSON.stringify(privateField)}) ||
             getComputedStyle(field).webkitTextSecurity !== "none") {
           sensitive.add(field);
           agentzViewer("private");
@@ -247,6 +475,7 @@ async function setupViewer(tab: Tab) {
       globalThis.hasPrivateInput = () => [...sensitive].some(field =>
         field.isConnected && (field.value ?? field.textContent)
       );
+      globalThis.forgetPrivateInput = () => sensitive.clear();
       let active;
       const hint = (pointer) => {
         if (active === pointer) return;
@@ -264,7 +493,14 @@ async function setupViewer(tab: Tab) {
   })
 }
 
-async function artifact(tab: Tab, file: string, fileName: string, mimeType: string, bytes: number) {
+async function artifact(
+  tab: Tab,
+  file: string,
+  fileName: string,
+  mimeType: string,
+  bytes: number,
+  user?: string
+) {
   if (bytes > maxFileBytes) {
     await rm(file, { force: true })
     throw new Error("Browser artifact exceeds 90 MiB")
@@ -277,7 +513,7 @@ async function artifact(tab: Tab, file: string, fileName: string, mimeType: stri
     sizeBytes: bytes,
     url: `?artifact=${id}`,
   }
-  artifacts.set(id, { session: tab.session, path: file, info })
+  artifacts.set(id, { session: tab.session, user, path: file, info })
   artifactBytes += bytes
   const evicted: string[] = []
   while (artifacts.size > 100 || artifactBytes > maxArtifactBytes) {
@@ -299,6 +535,30 @@ function discardRecording(tab: Tab) {
   tab.recording = undefined
 }
 
+/** Ends capture at once and saves what was recorded, even while the driver is stuck. */
+async function salvageRecording(tab: Tab) {
+  if (!tab.recording) return
+  const { path, timer } = tab.recording
+  tab.recording = undefined
+  clearInterval(timer)
+  // ffmpeg outlives the killed driver just long enough to complete its file.
+  tab.driver?.close()
+  const deadline = Date.now() + 10000
+  while (Date.now() < deadline) {
+    await delay(100)
+    const complete = await run("ffprobe", ["-v", "error", path]).then(
+      () => true,
+      () => false
+    )
+    if (!complete) continue
+    await artifact(tab, path, "recording.mp4", "video/mp4", (await stat(path)).size)
+    return
+  }
+  await rm(path, { force: true })
+  tab.error = "Recording could not be saved"
+  publishSession(tab.control)
+}
+
 async function startRecording(tab: Tab, signal: AbortSignal) {
   if (tab.recording) throw new Error("This tab is already recording")
   const path = join(scratch, randomUUID() + ".mp4")
@@ -310,14 +570,16 @@ async function startRecording(tab: Tab, signal: AbortSignal) {
     throw error
   }
   const deadline = Date.now() + 10 * 60 * 1000
+  let stopping = false
   // Leave headroom for frames still buffered by the encoder.
   const timer = setInterval(async () => {
     const file = await stat(path).catch(() => undefined)
-    if (tab.recording?.path !== path) return
+    if (stopping || tab.recording?.path !== path) return
     if (Date.now() < deadline && (file?.size ?? 0) < 80 * 1024 * 1024) return
-    clearInterval(timer)
-    try {
-      await tab.control.run(
+    stopping = true
+    // A takeover finishes the recording itself. Other failures retry on the next tick.
+    await tab.control
+      .run(
         null,
         async () => {
           if (tab.recording?.path === path) await stopRecording(tab)
@@ -325,9 +587,10 @@ async function startRecording(tab: Tab, signal: AbortSignal) {
         Infinity,
         tab.id
       )
-    } catch {
-      tab.error = "Recording could not be saved"
-    }
+      .catch((error) => {
+        if (!(error instanceof BrowserPaused)) tab.error = "Recording could not be saved"
+      })
+    stopping = false
     publishSession(tab.control)
   }, 2000)
   tab.recording = { path, timer }
@@ -335,7 +598,9 @@ async function startRecording(tab: Tab, signal: AbortSignal) {
 
 async function stopRecording(tab: Tab, signal = AbortSignal.timeout(15000)) {
   if (!tab.recording)
-    throw new Error("No recording is running. Check downloads for completed videos.")
+    throw new Error(
+      "No recording is running. Recordings end at takeover, after 10 minutes or near 80 MiB. Check downloads for the video."
+    )
   const { path, timer } = tab.recording
   clearInterval(timer)
   try {
@@ -345,10 +610,7 @@ async function stopRecording(tab: Tab, signal = AbortSignal.timeout(15000)) {
     tab.recording = undefined
     return await artifact(tab, path, "recording.mp4", "video/mp4", size)
   } catch (error) {
-    if (tab.recording) {
-      tab.driver?.close()
-      discardRecording(tab)
-    }
+    void salvageRecording(tab).catch(() => {})
     throw error
   }
 }
@@ -364,10 +626,17 @@ function driver(tab: Tab) {
     const instance = new AgentBrowser(
       tab.cdp.chrome,
       tab.id,
-      (x, y, click) => moveCursor(tab, x, y, click),
+      { width: tab.width, height: tab.height },
+      ({ method, params }, handled) => {
+        const earlier = tab.inputHandled
+        tab.inputHandled = handled.then(() => earlier)
+        if (method !== "Input.dispatchMouseEvent") return
+        if (params.x === tab.inputArrived?.marker) tab.inputArrived.resolve()
+        moveCursor(tab, params.x, params.y, params.type === "mousePressed")
+      },
       () => {
         if (tab.driver !== instance) return
-        discardRecording(tab)
+        void salvageRecording(tab).catch(() => {})
         tab.driver = undefined
         invalidateReferences(tab)
       }
@@ -387,55 +656,60 @@ function disposeTab(tab: Tab) {
   tab.closed = true
   tabs.delete(tab.id)
   tab.cdp.emit("closed")
-  discardRecording(tab)
+  void salvageRecording(tab).catch(() => {})
   tab.driver?.close()
   for (const viewer of tab.viewers.values()) viewer.socket.close(4404, "Tab closed")
   clearUploads(tab)
   publishSession(tab.control)
-  if (!tabs.size) {
-    // Reuse a warm process for consecutive jobs, then release the profile and memory.
-    setTimeout(() => {
-      void lifecycle
-        .run(null, async () => {
-          if (!tabs.size && browser) await (await browser).close()
-        })
-        .catch((error) => console.error("Browser cleanup failed", error))
-    }, 3000).unref()
-  }
+  if (!tabs.size) sleepWhenIdle()
+}
+
+let idle: NodeJS.Timeout | undefined
+function sleepWhenIdle() {
+  clearTimeout(idle)
+  // Reuse a warm process for consecutive jobs, then release the profile and memory.
+  idle = setTimeout(() => {
+    void lifecycle
+      .run(null, async () => {
+        if (!tabs.size && !pending.size && browser) await (await browser).close()
+      })
+      .catch((error) => console.error("Browser cleanup failed", error))
+  }, 3000)
+  idle.unref()
 }
 
 async function closeTab(tab: Tab) {
+  if (tab.recording) await stopRecording(tab).catch(() => {})
   await tab.cdp.chrome.send("Target.closeTarget", { targetId: tab.id })
   disposeTab(tab)
 }
 
-async function attach(
-  chrome: Chromium,
-  id: string,
-  session: string,
-  caller: string,
-  opener?: string
-) {
+async function attach(chrome: Chromium, id: string, owner: Owner, opener?: string) {
+  const { session, caller, user, control } = owner
+  const parent = opener ? tabs.get(opener) : undefined
   const cdp = await chrome.attach(id)
-  // Check and reserve the slot together, even when several popups open at once.
-  let owned = 0
-  for (const tab of tabs.values()) if (tab.caller === caller) owned++
-  if (tabs.size >= 32 || owned >= 8)
-    throw new Error("Browser tab limit reached. Close a tab or reuse an existing tab.")
   const tab: Tab = {
     id,
     session,
     caller,
+    user,
+    control,
+    kept: false,
+    finished: false,
+    transfers: 0,
+    privateWork: control.viewer !== null,
+    unsaved: false,
+    signInChanged: false,
     opener,
     cdp,
     closed: false,
     uploads: [],
     frames: new Set(),
-    privateContexts: new Set(),
-    control: tabs.values().find((item) => item.session === session)?.control ?? new Control(),
+    privateContexts: new Map(),
+    privateFrames: new Map(),
+    inputHandled: Promise.resolve(),
     viewers: new Map(),
     ...viewport,
-    cursor: { x: 16, y: 16, click: false },
     used: Date.now(),
     title: "New tab",
     loading: false,
@@ -455,9 +729,11 @@ async function attach(
   // Ads navigate iframes constantly, so only a new page resets them.
   cdp.on("Page.frameNavigated", ({ frame }) => {
     if (frame.parentId) return
+    void sites.visit(frame.url)
     invalidateReferences(tab)
     tab.chooser = undefined
     tab.error = undefined
+    tab.unsaved = false
     clearUploads(tab)
   })
   cdp.on(
@@ -472,6 +748,9 @@ async function attach(
   cdp.on("Page.frameStoppedLoading", ({ frameId }) => {
     if (frameId !== id) return
     tab.loading = false
+    const { viewer } = tab.control
+    const stale = viewer ? tab.help?.prompt(viewer)?.attemptId : undefined
+    if (viewer && stale) void offerSignIn(tab, viewer, stale)
     void refreshMetadata(tab).then(() => publishSession(tab.control))
   })
   cdp.on("Page.javascriptDialogOpening", ({ type, message, defaultPrompt }) => {
@@ -485,33 +764,27 @@ async function attach(
     tab.chooser = backendNodeId
     publishSession(tab.control)
   })
-  cdp.on("Network.responseReceived", ({ frameId, type, response }) => {
-    if (frameId === id && type === "Document") tab.status = response.status
+  let documentRequest: string | undefined
+  cdp.on("Network.requestWillBeSent", ({ frameId, type, requestId }) => {
+    if (frameId === id && type === "Document") documentRequest = requestId
+  })
+  cdp.on("Network.responseReceived", ({ requestId, response }) => {
+    if (requestId === documentRequest) tab.status = response.status
+  })
+  cdp.on("Network.loadingFailed", ({ requestId, canceled }) => {
+    if (requestId !== documentRequest || canceled) return
+    tab.error = "The site didn’t finish responding. Check what changed before trying again."
+    publishSession(tab.control)
   })
   cdp.on("Inspector.targetCrashed", () => {
     tab.error = "The browser page crashed. Reload to recover."
-  })
-  cdp.on("Runtime.executionContextDestroyed", ({ executionContextId }) =>
-    tab.privateContexts.delete(executionContextId)
-  )
-  cdp.on("Runtime.executionContextsCleared", () => tab.privateContexts.clear())
-  cdp.on("Runtime.bindingCalled", ({ name, payload, executionContextId }) => {
-    if (name !== "agentzViewer" || !tab.control.viewer) return
-    if (payload === "private") {
-      tab.privateContexts.add(executionContextId)
-      return
-    }
-    const view = tab.viewers.get(tab.control.viewer)
-    const pointer = payload === "1"
-    if (!view || view.pointer === pointer || view.socket.readyState !== WebSocket.OPEN) return
-    view.pointer = pointer
-    const hint: BrowserCursorHint = { type: "cursor", pointer }
-    view.socket.send(JSON.stringify(hint))
+    invalidateReferences(tab)
+    publishSession(tab.control)
   })
   try {
     await Promise.all([
       cdp.send("Page.enable"),
-      setupViewer(tab),
+      setupViewer(tab, cdp),
       cdp.send("Network.enable"),
       cdp.send("Page.addScriptToEvaluateOnNewDocument", {
         source: `(() => {
@@ -530,7 +803,8 @@ async function attach(
       cdp.send("Page.setInterceptFileChooserDialog", { enabled: true }),
       // Windows compete for one X focus. Keep every page focused.
       cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }),
-      driver(tab).run("viewport", { width: tab.width, height: tab.height }),
+      driver(tab).ready,
+      parent && inheritLocale(cdp, parent.cdp),
     ])
     publishSession(tab.control)
     return tab
@@ -543,6 +817,8 @@ async function attach(
 function dispatchInput(tab: Tab, stream: WebSocket, input: BrowserInput) {
   const send = (message: object) => stream.send(JSON.stringify(message))
   const down = input.action === "down"
+  if (down || input.type === "text") tab.privateWork = tab.unsaved = true
+  tab.input = stream
   const modifiers = () =>
     ["Alt", "Control", "Meta", "Shift"].reduce(
       (bits, key, index) => (tab.keys.has(key) ? bits | (1 << index) : bits),
@@ -552,7 +828,7 @@ function dispatchInput(tab: Tab, stream: WebSocket, input: BrowserInput) {
     case "resetInput":
       for (const key of tab.keys) dispatchInput(tab, stream, { type: "key", action: "up", key })
       for (const button of tab.buttons) {
-        const { x, y } = tab.cursor
+        const { x, y } = tab.cursor ?? { x: 0, y: 0 }
         dispatchInput(tab, stream, { type: "mouse", action: "up", button, x, y })
       }
       return
@@ -590,10 +866,7 @@ function dispatchInput(tab: Tab, stream: WebSocket, input: BrowserInput) {
         deltaY: input.deltaY,
         modifiers: modifiers(),
         button: pressed ? button : "none",
-        buttons:
-          (tab.buttons.has("left") ? 1 : 0) |
-          (tab.buttons.has("right") ? 2 : 0) |
-          (tab.buttons.has("middle") ? 4 : 0),
+        buttons: (tab.buttons.has("left") ? 1 : 0) | (tab.buttons.has("right") ? 2 : 0),
         clickCount: input.clickCount ?? 1,
       })
     }
@@ -601,8 +874,9 @@ function dispatchInput(tab: Tab, stream: WebSocket, input: BrowserInput) {
 }
 
 async function resetInput(tab: Tab) {
-  for (const key of tab.keys) await driver(tab).run("keyup", { key })
-  for (const button of tab.buttons) await driver(tab).run("mouseup", { button })
+  const signal = AbortSignal.timeout(5000)
+  for (const key of tab.keys) await driver(tab).run("keyup", { key }, signal)
+  for (const button of tab.buttons) await driver(tab).run("mouseup", { button }, signal)
   tab.keys.clear()
   tab.buttons.clear()
 }
@@ -616,44 +890,335 @@ function publishSession(control: Control) {
 
 async function fit(tab: Tab, { width, height }: typeof viewport) {
   if (tab.width === width && tab.height === height) return
-  await driver(tab).run("viewport", { width, height })
+  await driver(tab).run("viewport", { width, height }, AbortSignal.timeout(5000))
   tab.width = width
   tab.height = height
 }
 
+function pagesOf(control: Control) {
+  return [...tabs.values().filter((tab) => tab.control === control)]
+}
+
+async function answerWithin<T>(reply: Promise<T>) {
+  const timeout = Promise.withResolvers<never>()
+  const timer = setTimeout(
+    () =>
+      timeout.reject(new Error("The page is not responding. Wait for it to load, then try again.")),
+    3000
+  )
+  return Promise.race([reply, timeout.promise]).finally(() => clearTimeout(timer))
+}
+
+/** Waits until everything the person entered has reached the page. */
+async function drainInput(tab: Tab) {
+  if (!tab.input) return
+  if (tab.input.readyState === WebSocket.OPEN) {
+    // The driver forwards a viewer's input in order, so a marked pointer move comes last.
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const { x, y } = tab.cursor ?? { x: 0, y: 0 }
+    // The driver rounds long fractions, so mark the position with one it keeps exactly.
+    const marker = Math.max(0, Math.floor(x) - 1) + Math.ceil(Math.random() * 1023) / 1024
+    tab.inputArrived = { marker, resolve }
+    dispatchInput(tab, tab.input, { type: "mouse", action: "move", x: marker, y })
+    await answerWithin(promise)
+  } else {
+    // Input sent before the connection closed can still be on its way.
+    tab.driver?.close()
+    tab.driver = undefined
+  }
+  await answerWithin(tab.inputHandled)
+  tab.input = undefined
+}
+
+const filledPrivateField = `[...document.querySelectorAll("input")].some(field => field.value && (
+  field.matches(${JSON.stringify(privateField)}) ||
+  getComputedStyle(field).webkitTextSecurity !== "none"))`
+
+// Frames from other websites run in their own targets, outside the page's contexts.
+function frameOwner(chrome: Chromium, targetId: string) {
+  let target = chrome.targets.get(targetId)
+  while (target?.type === "iframe") target = chrome.targets.get(target.parentId ?? "")
+  return target && tabs.get(target.targetId)
+}
+
+function watchFrame(tab: Tab, targetId: string) {
+  const watched = tab.privateFrames.get(targetId)
+  if (watched) return watched
+  const { chrome } = tab.cdp
+  const frame = chrome.attach(targetId).then(async (page) => {
+    await setupViewer(tab, page)
+    return page
+  })
+  tab.privateFrames.set(targetId, frame)
+  frame.catch(() => tab.privateFrames.delete(targetId))
+  return frame
+}
+
+function watchFrames(tab: Tab) {
+  const { chrome } = tab.cdp
+  return chrome.targets
+    .values()
+    .filter(({ type, targetId }) => type === "iframe" && frameOwner(chrome, targetId) === tab)
+    .map(({ targetId }) => ({ targetId, frame: watchFrame(tab, targetId) }))
+    .toArray()
+}
+
+async function usedPrivateField(tab: Tab, page: Page) {
+  const evaluate = (expression: string, contextId?: number) =>
+    answerWithin(page.send("Runtime.evaluate", { contextId, expression }))
+  // The page reports private fields as they are used. Its reply follows any report still in flight.
+  await evaluate("0")
+  const used = tab.privateContexts.get(page) ?? new Set()
+  for (const contextId of used) {
+    try {
+      const { result } = await evaluate("hasPrivateInput()", contextId)
+      if (result.value !== false) return true
+    } catch (error) {
+      if (used.has(contextId)) throw error
+    }
+  }
+  if (page === tab.cdp) return false
+  // A frame can be filled before it starts reporting.
+  const { result } = await evaluate(filledPrivateField)
+  return result.value !== false
+}
+
+async function hasPrivateInput(tab: Tab) {
+  // A page nobody has used cannot hold private input, and may be too busy loading to answer.
+  const reported = tab.privateContexts.values().some((used) => used.size)
+  if (!tab.input && !tab.unsaved && !reported) return false
+  await drainInput(tab)
+  if (await usedPrivateField(tab, tab.cdp)) return true
+  for (const { targetId, frame } of watchFrames(tab)) {
+    try {
+      if (await usedPrivateField(tab, await answerWithin(frame))) return true
+    } catch (error) {
+      if (tab.cdp.chrome.targets.has(targetId)) throw error
+    }
+  }
+  return false
+}
+
+// Websites keep sign-ins in cookies that page scripts cannot read.
+async function readSignIns() {
+  const found = new Map<string, string>()
+  if (!browser) return found
+  const { cookies } = await (await browser).send("Storage.getCookies")
+  for (const { domain, path, name, value, httpOnly } of cookies)
+    if (httpOnly) found.set(JSON.stringify([domain, path, name]), value)
+  return found
+}
+
+async function finishPrivateWork(control: Control) {
+  if (browser) {
+    // X11 has a second clipboard that middle-click pastes from any tab.
+    const env = { DISPLAY: (await browser).display }
+    await Promise.all(
+      ["--primary", "--clipboard"].map((selection) =>
+        run("xsel", [selection, "--clear"], { env, timeout: 2000 })
+      )
+    )
+  }
+  const before = signIns.get(control)
+  signIns.delete(control)
+  const after = before && (await readSignIns().catch(() => undefined))
+  if (!after) return
+  const domains = new Set<string>()
+  for (const key of new Set([...before.keys(), ...after.keys()]))
+    if (before.get(key) !== after.get(key)) domains.add(JSON.parse(key)[0].replace(/^\./, ""))
+  for (const tab of tabs.values()) {
+    if (tab.control === control) continue
+    const host = URL.parse(tab.cdp.chrome.targets.get(tab.id)?.url ?? "")?.hostname
+    if (!domains.values().some((domain) => host === domain || host?.endsWith("." + domain)))
+      continue
+    tab.signInChanged = true
+    invalidateReferences(tab)
+  }
+}
+
+async function beginControl(control: Control, session: string, viewer: string) {
+  const changed = await control.begin(viewer, async () => {
+    const known = readSignIns()
+      .then((found) => signIns.set(control, found))
+      .catch(() => {})
+    const ready = pagesOf(control).map(async (tab) => {
+      if (tab.recording)
+        await stopRecording(tab, AbortSignal.timeout(5000)).catch(() => {
+          tab.error = "Recording could not be saved"
+        })
+      // An interrupted action's last input must not land in the person's work.
+      if (!tab.dialog) await answerWithin(tab.inputHandled).catch(() => {})
+      invalidateReferences(tab)
+      tab.privateWork = false
+      // Only what this person enters counts. A dialog or a busy page may delay the reply.
+      if (tab.caller)
+        for (const [page, used] of tab.privateContexts)
+          for (const contextId of used)
+            void page
+              .send("Runtime.evaluate", { contextId, expression: "forgetPrivateInput()" })
+              .catch(() => {})
+      watchFrames(tab)
+    })
+    await Promise.all([known, ...ready])
+  })
+  if (changed) awaitReturn(control, session, viewer)
+  return changed
+}
+
+async function offerSignIn(tab: Tab, viewer: string, stale?: string) {
+  const login = tab.help
+  if (!login) return
+  const offer = async () => {
+    const current = login.prompt(viewer)?.attemptId
+    // A new attempt empties the form the person may be filling.
+    if (!current || current === stale) await login.start(viewer)
+  }
+  // An unsupported form can still be completed directly in the private viewer.
+  await tab.control.run(viewer, offer, Infinity, tab.id).catch(() => {})
+  publishSession(tab.control)
+}
+
+/** Any page waiting for help may be the one this person opens next. */
+function offerSignIns(control: Control, viewer: string) {
+  return new Map(pagesOf(control).map((tab) => [tab, offerSignIn(tab, viewer)]))
+}
+
+/** Ends control once its last page closed, because no page is left to return it from. */
+async function releaseWithoutPages(control: Control, viewer: string) {
+  if (!pagesOf(control).length) await control.release(viewer, () => finishPrivateWork(control))
+}
+
+async function signIn(tab: Tab, viewer: string | null, input: BrowserRequest) {
+  const { control } = tab
+  if (input.operation === "login") {
+    if (viewer) throw new Error("Only the agent can request sign-in")
+    if (tab.help) return
+    const login = new Login(tab.cdp)
+    // A gateway viewer always has a user prefix and a colon. While the worker
+    // submits an assigned login, nobody may observe or interact with the page.
+    const owner = randomUUID()
+    await beginControl(control, tab.session, owner)
+    try {
+      const status = await login.useAssigned()
+      if (status === "help") tab.help = login
+    } catch {
+      await closeTab(tab)
+      throw new Error("Sign-in could not finish privately. The page was closed.")
+    } finally {
+      await control.release(owner, () => finishPrivateWork(control))
+    }
+    return
+  }
+
+  const { attemptId, username, password, code } = input
+  const login = tab.help
+  if (!viewer || !attemptId || !login) throw new Error("This sign-in request has ended.")
+  const attempt = control.run(
+    viewer,
+    async () => {
+      if (input.operation === "cancelLogin")
+        return login.cancel(viewer, attemptId) ? "cancelled" : "changed"
+      try {
+        return await login.submit(viewer, { attemptId, username, password, code })
+      } catch {
+        await closeTab(tab)
+        throw new Error("Sign-in could not finish privately. The page was closed.")
+      }
+    },
+    Infinity,
+    tab.id
+  )
+  const status = await attempt.finally(() => releaseWithoutPages(control, viewer))
+  publishSession(control)
+  if (status === "changed")
+    throw new Error("The sign-in page changed. Check the destination and try again.")
+  if (status === "rejected")
+    throw new Error("The site still needs you to sign in. Check your details.")
+  if (status !== "help") await releaseControl(tab, viewer)
+}
+
 async function takeControl(tab: Tab, viewer: string, width?: number, height?: number) {
   if (!tab.viewers.has(viewer)) throw new Error("Connect the browser viewer first")
-  const changed = await tab.control.begin(viewer, async () => {
-    for (const other of tabs.values()) {
-      if (other.control !== tab.control) continue
-      if (other.recording) await stopRecording(other)
-      invalidateReferences(other)
-    }
-  })
-  if (changed) publishSession(tab.control)
+  await beginControl(tab.control, tab.session, viewer)
+  await offerSignIns(tab.control, viewer).get(tab)
   if (width && height && !tab.dialog)
     await tab.control.run(viewer, () => fit(tab, { width, height }))
 }
 
-async function releaseControl(tab: Tab, viewer: string) {
-  await tab.control.release(viewer, async () => {
-    for (const other of tabs.values()) {
-      if (other.control !== tab.control) continue
-      if (other.dialog) throw new Error("Answer the dialog before returning control.")
-      for (const contextId of other.privateContexts) {
-        const { result } = await other.cdp.send("Runtime.evaluate", {
-          contextId,
-          expression: "hasPrivateInput()",
-        })
-        if (result.value !== false)
-          throw new Error("Finish signing in or clear private fields before returning control.")
-      }
-      await resetInput(other)
-      await fit(other, viewport)
-      invalidateReferences(other)
-    }
+/** Leaves no way back to pages the agent was not given. */
+async function forgetHistory(tab: Tab) {
+  await answerWithin(tab.cdp.send("Page.resetNavigationHistory")).catch(async () => {
+    const { entries } = await answerWithin(tab.cdp.send("Page.getNavigationHistory"))
+    if (entries.length > 1)
+      throw new Error("The page is still loading. Wait for it to load, then try again.")
   })
-  publishSession(tab.control)
+  await refreshMetadata(tab)
+}
+
+async function returnPage(tab: Tab, helped: boolean) {
+  if (tab.privateWork || !tab.caller) await forgetHistory(tab)
+  tab.cursor = undefined
+  // A request nobody dealt with stays open, but its attempt ends with this person's control.
+  tab.help = tab.help && !helped ? new Login(tab.cdp) : undefined
+  await resetInput(tab)
+  await fit(tab, viewport)
+  invalidateReferences(tab)
+  tab.privateWork = false
+}
+
+async function releaseControl(tab: Tab, viewer: string, share = false) {
+  const released = await tab.control.release(viewer, async () => {
+    const pages = pagesOf(tab.control)
+    const returned = pages.filter((page) => page.caller || (share && page === tab))
+    for (const page of returned) {
+      if (page.dialog) throw new Error("Answer the dialog before returning control.")
+      if (await hasPrivateInput(page))
+        throw new Error("Finish signing in or clear private fields before returning control.")
+    }
+    for (const page of pages) {
+      if (returned.includes(page)) await returnPage(page, page === tab || page.privateWork)
+      else if (!page.dialog) await resetInput(page)
+    }
+    await finishPrivateWork(tab.control)
+    if (share && !tab.closed) tab.caller ??= tab.session
+  })
+  if (share && (tab.closed || !tab.caller))
+    throw new Error(
+      released ? "The page closed before it was shared." : "Take control before sharing this page."
+    )
+}
+
+async function expirePrivateWork(control: Control, session: string) {
+  const pages = pagesOf(control)
+  const callers = expired.get(session) ?? new Set()
+  for (const { caller } of pages) if (caller) callers.add(caller)
+  for (const tab of pages) {
+    // Keep a page the user opened, but take it back from the agent.
+    if (tab.user && tab.privateWork) tab.caller = undefined
+    const discard = tab.caller
+      ? tab.privateWork || !!tab.dialog
+      : await hasPrivateInput(tab).catch(() => true)
+    if (!discard && tab.caller) await returnPage(tab, true).catch(() => closeTab(tab))
+    if (discard) await closeTab(tab)
+  }
+  await finishPrivateWork(control)
+  if (callers.size) expired.set(session, callers)
+}
+
+function awaitReturn(control: Control, session: string, viewer: string) {
+  control.recover(
+    viewer,
+    () => pagesOf(control).some((tab) => tab.viewers.has(viewer)),
+    () => expirePrivateWork(control, session)
+  )
+}
+
+/** Call after removing a closed viewer connection from the tab. */
+export function viewerDisconnected(tab: Tab, viewer: string) {
+  if (tab.control.viewer !== viewer) return
+  if (!tab.closed && !tab.dialog)
+    void tab.control.run(viewer, () => resetInput(tab), Infinity, tab.id).catch(() => {})
+  awaitReturn(tab.control, tab.session, viewer)
 }
 
 async function snapshotPage(
@@ -662,52 +1227,79 @@ async function snapshotPage(
   deadline: number,
   signal: AbortSignal
 ): Promise<Partial<BrowserResult>> {
-  await settle(tab, deadline, signal)
-  const extra: Partial<BrowserResult> = { tabId: tab.id, width: tab.width, height: tab.height }
+  while (true) {
+    await settle(tab, deadline, signal)
+    try {
+      return await readPage(tab, input, signal)
+    } catch (error) {
+      signal.throwIfAborted()
+      // Reading again is safe only when the page itself navigated away mid-read.
+      if (!tab.unseenLoad || tab.closed || tab.dialog || Date.now() >= deadline) throw error
+    }
+  }
+}
+
+async function readPage(
+  tab: Tab,
+  input: BrowserRequest,
+  signal: AbortSignal
+): Promise<Partial<BrowserResult>> {
+  const scope = selector(tab, input.frame)
   const previous = tab.refs
   const snapshot = invalidateReferences(tab)
-  const incremental =
-    input.observe && previous?.revision !== undefined && !input.save && !input.includeImage
-  const { snapshot: view }: { snapshot: Snapshot } = await driver(tab).run(
-    "snapshot",
-    { compact: true, urls: true, delta: true, full: !incremental },
-    signal
-  )
-  signal.throwIfAborted()
-  if (snapshot !== tab.snapshot) throw new Error("Snapshot interrupted. Take a fresh snapshot.")
-  if (view.kind !== "full") {
-    if (!previous || view.baseRevision !== previous.revision)
-      return snapshotPage(tab, input, deadline, signal)
-    extra.accessibilityTree = renderChanges(view, previous)
-    if (extra.accessibilityTree.length > 6000) return snapshotPage(tab, input, deadline, signal)
-    tab.refs = previous
-    return extra
+  const refs: References = previous ?? { version: snapshot, targets: new Map() }
+  const extra: Partial<BrowserResult> = { tabId: tab.id, width: tab.width, height: tab.height }
+  const command = (action: string, params: object) => driver(tab).run(action, params, signal)
+  const options = { compact: true, urls: true }
+  const show = (tree: string, ids: Record<string, unknown>, start: number) => {
+    const limit = start + (input.observe ? 6000 : 20000)
+    const line = tree.lastIndexOf("\n", limit)
+    const end = tree.length > limit && line > start ? line + 1 : limit
+    if (tree.length > end) extra.nextOffset = end
+    extra.accessibilityTree = renderReferences(tree.slice(start, end), refs, ids)
   }
-  let content = view.tree.replace(/data:[^\s"'<>]+/g, "data:")
-  if (input.text) {
-    const needle = input.text.toLowerCase()
-    content = content
-      .split("\n")
-      .filter((line) => line.toLowerCase().includes(needle))
-      .join("\n")
+
+  if (input.text || input.offset || scope) {
+    // Partial reads leave the revision alone, so the next action still
+    // reports every change since the last read of the whole page.
+    const { snapshot: tree, refs: ids }: { snapshot: string; refs: Record<string, unknown> } =
+      await command("snapshot", { ...options, selector: scope })
+    const content = shortenData(tree)
+    show(input.text ? findText(content, input.text) : content, ids, input.offset ?? 0)
+  } else {
+    const read = async (full: boolean): Promise<Snapshot> =>
+      (await command("snapshot", { ...options, delta: true, full })).snapshot
+    let view = await read(!input.observe || refs.revision === undefined)
+    let changedLine = 0
+    if (view.kind !== "full") {
+      const changes = renderChanges(view, refs)
+      if (view.baseRevision === refs.revision && changes.length <= 6000)
+        extra.accessibilityTree = changes
+      else {
+        if (view.kind === "delta") changedLine = view.treeChange.startLine
+        view = await read(true)
+      }
+    }
+    if (view.kind === "full") {
+      prune(refs, view.refs)
+      const content = shortenData(view.tree)
+      const unchanged = content.split("\n", changedLine).join("\n")
+      show(content, view.refs, changedLine ? unchanged.length + 1 : 0)
+      if (changedLine)
+        extra.accessibilityTree = `Page changed from line ${changedLine + 1}.\n${extra.accessibilityTree}`
+      const { result: drawn } = await tab.cdp.send("Runtime.evaluate", {
+        expression: `document.contentType === "application/pdf" || !!document.querySelector("canvas")`,
+      })
+      if (drawn.value)
+        extra.accessibilityTree += "\nThis page also draws content that only a screenshot shows."
+    }
+    refs.revision = view.revision
   }
-  const start = input.offset ?? 0
-  const limit = start + (input.observe ? 6000 : 20000)
-  const line = content.lastIndexOf("\n", limit)
-  const end = content.length > limit && line > start ? line + 1 : limit
-  if (content.length > end) extra.nextOffset = end
-  const visible = content.slice(start, end)
-  const rendered = renderReferences(
-    visible,
-    snapshot,
-    view.refs,
-    input.text || input.offset ? previous : undefined
-  )
-  extra.accessibilityTree = rendered.text
+
   if (input.includeImage || input.save) {
     const path = join(scratch, randomUUID() + ".png")
     try {
-      await driver(tab).run("screenshot", { path }, signal)
+      await command("screenshot", { path })
       if (input.includeImage) extra.screenshot = await readFile(path, "base64")
       if (input.save)
         extra.artifact = await artifact(
@@ -723,8 +1315,7 @@ async function snapshotPage(
   }
   signal.throwIfAborted()
   if (snapshot !== tab.snapshot) throw new Error("Snapshot interrupted. Take a fresh snapshot.")
-  if (!input.text && !input.offset && !extra.nextOffset) rendered.refs.revision = view.revision
-  tab.refs = rendered.refs
+  tab.refs = refs
   return extra
 }
 
@@ -775,18 +1366,65 @@ async function runAction(
   signal: AbortSignal,
   deadline: number
 ): Promise<Partial<BrowserResult>> {
-  const command = (action: string, params: object = {}) => driver(tab).run(action, params, signal)
-  const locator = selector(tab, input.locator)
-  const extra: Partial<BrowserResult> = { tabId: tab.id }
+  await dragging
   // A popup shares its opener's window, and only the window's selected tab renders.
   await tab.cdp.send("Page.bringToFront")
+  if (input.operation === "snapshot")
+    return tab.dialog ? { tabId: tab.id } : snapshotPage(tab, input, deadline, signal)
+  await setLocale(tab.cdp, input)
+  const frame = selector(tab, input.frame)
+  const agent = driver(tab)
+  const extra: Partial<BrowserResult> = { tabId: tab.id }
+  try {
+    if (frame) await agent.run("frame", { selector: frame }, signal)
+    Object.assign(extra, await perform(tab, input, signal, deadline))
+  } finally {
+    // The next action must not land in this frame, so a driver stuck in it is replaced.
+    if (frame) await agent.run("mainframe").catch(() => agent.close())
+  }
+  signal.throwIfAborted()
+  if ((input.observe || input.includeImage) && !tab.dialog && !tab.closed) {
+    try {
+      const { includeImage } = input
+      const observation = await snapshotPage(
+        tab,
+        { operation: "snapshot", observe: true, includeImage },
+        deadline,
+        signal
+      )
+      return { ...observation, ...extra }
+    } catch {
+      extra.observationError = tab.closed
+        ? "Action completed and this tab closed."
+        : "Action completed. Refresh the snapshot before continuing."
+    }
+  }
+  return extra
+}
+
+async function perform(
+  tab: Tab,
+  input: BrowserRequest,
+  signal: AbortSignal,
+  deadline: number
+): Promise<Partial<BrowserResult>> {
+  const command = (action: string, params: object = {}) => driver(tab).run(action, params, signal)
+  const load = async (action: string, params?: object) => {
+    tab.refs = undefined
+    tab.error = undefined
+    tab.status = undefined
+    await command(action, params)
+    if (tab.status && tab.status >= 400) tab.error = "Website returned HTTP " + tab.status + "."
+    return { httpStatus: tab.status }
+  }
+  const locator = selector(tab, input.locator)
+  const { x, y } = input
   switch (input.operation) {
     case "recordingStart":
       await startRecording(tab, signal)
       break
     case "recordingStop":
-      extra.artifact = await stopRecording(tab, signal)
-      break
+      return { artifact: await stopRecording(tab, signal) }
     case "open":
     case "navigate": {
       let address = input.url
@@ -801,23 +1439,28 @@ async function runAction(
       const url = new URL(address)
       if (!["http:", "https:"].includes(url.protocol))
         throw new Error("Only HTTP and HTTPS navigation is supported")
-      tab.refs = undefined
-      tab.error = undefined
-      tab.status = undefined
-      await command("navigate", { url: url.href, waitUntil: "domcontentloaded" })
-      extra.httpStatus = tab.status
-      if (tab.status && tab.status >= 400) tab.error = "Website returned HTTP " + tab.status + "."
+      const download = Promise.withResolvers<boolean>()
+      const onDownload = ({ frameId }: { frameId: string }) => {
+        if (frameId === tab.id) download.resolve(true)
+      }
+      tab.cdp.chrome.on("Browser.downloadWillBegin", onDownload)
+      try {
+        return await load("navigate", { url: url.href, waitUntil: "domcontentloaded" })
+      } catch (error) {
+        // Chromium aborts a navigation that turns into a download, then announces the download.
+        if (!(error instanceof Error && error.message.includes("net::ERR_ABORTED"))) throw error
+        if (!(await Promise.race([download.promise, delay(500, false)]))) throw error
+      } finally {
+        tab.cdp.chrome.off("Browser.downloadWillBegin", onDownload)
+      }
       break
     }
     case "close":
       await closeTab(tab)
       break
-    case "snapshot":
-      if (tab.dialog) return extra
-      return snapshotPage(tab, input, deadline, signal)
     case "click":
     case "hover": {
-      const { x, y, button = "left", clickCount = 1 } = input
+      const { button = "left", clickCount = 1 } = input
       const inputMode = tab.recording ? "human" : undefined
       if (locator)
         await command(input.operation, { selector: locator, button, clickCount, inputMode })
@@ -844,9 +1487,14 @@ async function runAction(
       if (!input.key) throw new Error("Key is required")
       await command("press", { key: [...(input.modifiers ?? []), input.key].join("+") })
       break
-    case "scroll":
-      await command("scroll", { selector: locator, x: input.deltaX, y: input.deltaY })
+    case "scroll": {
+      const { deltaX, deltaY } = input
+      // Maps and canvases zoom or pan on real wheel events under the pointer.
+      if (!locator && x !== undefined && y !== undefined)
+        await command("wheel", { x, y, deltaX, deltaY })
+      else await command("scroll", { selector: locator, x: deltaX, y: deltaY })
       break
+    }
     case "check":
     case "uncheck":
       if (!locator) throw new Error("A locator is required")
@@ -854,35 +1502,36 @@ async function runAction(
       break
     case "select":
       if (!locator || !input.values) throw new Error("A locator and values are required")
-      extra.selected = (
-        await command("select", { selector: locator, values: input.values })
-      ).selected
-      break
-    case "drag":
-      await command("drag", {
-        source: selector(tab, input.source),
-        target: selector(tab, input.target),
+      return {
+        selected: (await command("select", { selector: locator, values: input.values })).selected,
+      }
+    case "drag": {
+      const { source, target, deltaX = 0, deltaY = 0 } = input
+      if (source && target) {
+        const ends = { source: selector(tab, source), target: selector(tab, target) }
+        await drag(tab, signal, () => command("drag", ends))
+        break
+      }
+      if (x === undefined || y === undefined || (!deltaX && !deltaY))
+        throw new Error("Supply source and target, or x and y with a deltaX or deltaY distance")
+      const start = { x, y, button: "left", clickCount: 1 }
+      const end = { ...start, x: x + deltaX, y: y + deltaY }
+      await drag(tab, signal, async () => {
+        await command("mousemove", { x, y })
+        await command("mouse", { eventType: "mousePressed", ...start })
+        await command("mousemove", { x: end.x, y: end.y, steps: 10, duration: 100 })
+        await command("mouse", { eventType: "mouseReleased", ...end })
       })
       break
+    }
     case "upload":
       if (input.paths?.length) throw new Error("Transfer upload bytes through the file endpoint")
       await upload(tab, [], input.locator, signal)
       break
-    case "evaluate":
-      if (!input.expression) throw new Error("Expression is required")
-      extra.value = (await command("evaluate", { script: input.expression })).result
-      if (Buffer.byteLength(JSON.stringify(extra.value ?? null)) > 64000)
-        throw new Error("Evaluation result exceeds 64 KB")
-      break
     case "waitFor":
       if (!locator && !input.text && !input.urlIncludes)
         throw new Error("Supply at least one wait condition")
-      if (locator)
-        await command("wait", {
-          selector: locator,
-          state: "attached",
-          timeout: Math.max(1, deadline - Date.now()),
-        })
+      if (locator) await waitUntil(tab, { selector: locator, state: "attached" }, signal, deadline)
       if (input.text || input.urlIncludes) {
         const condition = `(() => {
             if(!location.href.includes(${JSON.stringify(input.urlIncludes ?? "")})) return false
@@ -891,10 +1540,7 @@ async function runAction(
             return !text || clean(document.body?.innerText??"").includes(clean(text)) ||
               [...document.querySelectorAll("[placeholder],[alt]")].some(el=>el.checkVisibility() && clean(el.placeholder||el.alt||"").includes(clean(text)))
           })()`
-        await command("wait", {
-          function: condition,
-          timeout: Math.max(1, deadline - Date.now()),
-        })
+        await waitUntil(tab, { function: condition }, signal, deadline)
       }
       break
     case "dialog":
@@ -904,40 +1550,58 @@ async function runAction(
         accept: !!input.accept,
         promptText: input.promptText,
       })
-      invalidateReferences(tab)
       break
-    case "history":
-      await command(input.delta === -1 ? "back" : "forward")
-      break
+    case "history": {
+      const back = input.delta === -1
+      const { currentIndex, entries } = await tab.cdp.send("Page.getNavigationHistory")
+      if (!entries[currentIndex + (back ? -1 : 1)])
+        throw new Error(`There is no page to go ${back ? "back" : "forward"} to`)
+      return load(back ? "back" : "forward")
+    }
     case "reload":
-      await command("reload")
-      break
+      return load("reload")
     default:
       throw new Error("Unsupported browser operation")
   }
-  signal.throwIfAborted()
-  if (input.observe && !tab.dialog && !tab.closed) {
-    try {
-      const observation = await snapshotPage(
-        tab,
-        { operation: "snapshot", observe: true },
-        deadline,
-        signal
-      )
-      return { ...observation, ...extra }
-    } catch {
-      extra.observationError = "Action completed. Refresh the snapshot before continuing."
-    }
-  }
-  return extra
+  return {}
 }
 
-function openTab(session: string, caller: string, signal: AbortSignal) {
-  return lifecycle.run(null, async () => {
+// Chromium starts a drag only in the active window, so other tabs must not
+// take activation until it ends.
+let dragging: Promise<unknown> = Promise.resolve()
+function drag(tab: Tab, signal: AbortSignal, move: () => Promise<unknown>) {
+  const run = dragging.then(async () => {
     signal.throwIfAborted()
-    // A renderer with a live view can consume 256 MiB before the next action.
-    if (tabs.size && process.availableMemory() < 256 * 1024 * 1024)
-      throw new Error("Low browser memory. Close an unused tab or reuse an existing tab.")
+    await tab.cdp.send("Page.bringToFront")
+    await move()
+  })
+  dragging = run.catch(() => {})
+  return run
+}
+
+// agent-browser finishes a wait even after its caller leaves. Short waits let
+// a stopped one end without replacing the driver and losing its references.
+async function waitUntil(tab: Tab, condition: object, signal: AbortSignal, deadline: number) {
+  const agent = driver(tab)
+  while (true) {
+    signal.throwIfAborted()
+    if (tab.control.paused) throw new BrowserPaused()
+    const timeout = Math.max(1, Math.min(250, deadline - Date.now()))
+    try {
+      await agent.run("wait", { ...condition, timeout })
+      return
+    } catch (error) {
+      const expired = error instanceof Error && error.message.startsWith("Wait timed out")
+      if (!expired) throw error
+      if (Date.now() >= deadline)
+        throw new Error("Timed out waiting. Inspect the page to see its current state.")
+    }
+  }
+}
+
+function openTab(owner: Owner, signal: AbortSignal) {
+  const opened = lifecycle.run(null, async () => {
+    signal.throwIfAborted()
     const chrome = await chromium()
     signal.throwIfAborted()
     // Background tabs are hidden, which stops rendering and screenshots.
@@ -947,12 +1611,94 @@ function openTab(session: string, caller: string, signal: AbortSignal) {
     })
     try {
       signal.throwIfAborted()
-      return await attach(chrome, targetId, session, caller)
+      const tab = await attach(chrome, targetId, owner)
+      signal.throwIfAborted()
+      return tab
     } catch (error) {
       await chrome.send("Target.closeTarget", { targetId }).catch(() => {})
       throw error
     }
   })
+  return opened.finally(() => {
+    if (!tabs.size) sleepWhenIdle()
+  })
+}
+
+async function openManualTab(session: string, viewer: string, signal: AbortSignal) {
+  const control = controlFor(session)
+  const changed = await beginControl(control, session, viewer)
+  try {
+    const tab = await openTab({ session, user: userOf(viewer), control }, signal)
+    awaitReturn(control, session, viewer)
+    offerSignIns(control, viewer)
+    if (!signIns.get(control)?.size) signIns.set(control, await readSignIns())
+    return tab
+  } catch (error) {
+    if (changed) await control.release(viewer, async () => {})
+    throw error
+  }
+}
+
+function controlFor(session: string) {
+  const existing = controls.get(session)
+  if (existing) return existing
+  const control = new Control(() => publishSession(control))
+  controls.set(session, control)
+  return control
+}
+
+/** Whether closing the page could lose something a person or a running task still needs. */
+export function retained(tab: Tab) {
+  return (
+    !!tab.user ||
+    (!!tab.help && !tab.finished) ||
+    tab.kept ||
+    tab.unsaved ||
+    !!tab.recording ||
+    tab.transfers > 0 ||
+    tab.control.paused
+  )
+}
+
+async function finish(session: string, caller: string) {
+  expired.get(session)?.delete(caller)
+  const owned = [...tabs.values()].filter((tab) => tab.session === session && tab.caller === caller)
+  const closing = owned.map(async (tab) => {
+    tab.finished = true
+    if (retained(tab)) return
+    const close = async () => {
+      if (!tab.closed && !retained(tab)) await closeTab(tab)
+    }
+    // A takeover can win the page first. The sweep then closes it after handback.
+    await tab.control.run(null, close, Infinity, tab.id).catch(() => {})
+  })
+  await Promise.all(closing)
+}
+
+async function closeSession(session: string, caller: string) {
+  const whole = caller === session
+  const owned = [...tabs.values()].filter(
+    (tab) => tab.session === session && (whole || tab.caller === caller)
+  )
+  if (whole) owned.forEach(discardRecording)
+  await Promise.all(owned.map(closeTab))
+  if (!whole) return
+  controls.delete(session)
+  expired.delete(session)
+  cancelDownloads(session)
+  for (const [id, file] of artifacts) {
+    if (file.session !== session) continue
+    artifacts.delete(id)
+    artifactBytes -= file.info.sizeBytes
+    await rm(file.path, { force: true })
+  }
+}
+
+// The user's own pages are only chosen by ID, so unrelated work cannot replace them.
+function findTab(session: string, caller: string, input: BrowserRequest, viewer: string | null) {
+  if (input.tabId) return tabs.get(input.tabId)
+  if (viewer) return
+  return tabs.values().find((tab) => tab.session === session && tab.caller === caller && !tab.user)
 }
 
 export async function operate(
@@ -963,64 +1709,136 @@ export async function operate(
   caller: string
 ): Promise<BrowserResult> {
   signal.throwIfAborted()
-  if (input.operation === "closeSession") {
+  if (input.operation === "closeSession" || input.operation === "finish") {
     if (viewer) throw new Error("Only the owning session can close its tabs")
-    for (const tab of tabs.values())
-      if (tab.session === session && (caller === session || tab.caller === caller))
-        await closeTab(tab)
-    return result(session, caller)
+    await (input.operation === "finish" ? finish : closeSession)(session, caller)
+    return result(session, caller, null)
   }
-  if (input.operation === "status") return result(session, caller)
-  if (input.operation === "open" && viewer) throw new Error("Choose a tab opened by the agent")
-  let selected = input.tabId
-    ? tabs.get(input.tabId)
-    : tabs.values().find((tab) => tab.session === session && tab.caller === caller)
+  switch (input.operation) {
+    case "status":
+      return result(session, caller, viewer)
+    case "sites":
+    case "clearSite":
+    case "clearData":
+    case "resetProfile": {
+      if (!viewer) throw new Error("Managing browser data requires an administrator")
+      const origins = await sites.manage(input, {
+        lifecycle,
+        pages: () => Array.from(tabs.values(), (t) => t.cdp.chrome.targets.get(t.id)?.url ?? ""),
+        running: () => browser,
+        launch: chromium,
+      })
+      return { available: true, tabs: [], sites: origins }
+    }
+  }
+  let selected = findTab(session, caller, input, viewer)
   const opens =
     input.operation === "open"
-      ? !selected || input.reuseExistingTab === false
+      ? !!viewer || !selected || input.reuseExistingTab === false
       : input.operation === "navigate" && !selected && !input.tabId
-  if (opens) {
-    selected = await openTab(session, caller, signal)
-    if (input.open === false) selected.reveal = 0
+  let release: (() => void) | undefined
+  if (opens)
+    release = await capacity.acquire(
+      `${session}:${viewer ?? caller}`,
+      signal,
+      Math.min(input.timeoutMs ?? 4000, 4000)
+    )
+  else if (["open", "navigate", "history", "reload"].includes(input.operation))
+    release = capacity.reserve()
+  try {
+    if (opens) {
+      if (!viewer) admit(session, caller, input.operation)
+      selected = viewer
+        ? await openManualTab(session, viewer, signal)
+        : await openTab({ session, caller, control: controlFor(session) }, signal)
+      if (input.open === false) selected.reveal = 0
+    }
+    if (!selected || selected.session !== session || (viewer && !canView(selected, viewer)))
+      throw new Error("Browser tab not found for this session")
+    return await interact(selected, caller, viewer, input, signal)
+  } finally {
+    release?.()
   }
-  if (!selected || selected.session !== session)
-    throw new Error("Browser tab not found for this session")
-  const tab = selected
-  if (input.operation === "open" && input.open !== false && tab.caller === caller)
-    tab.reveal = Date.now()
-  tab.used = Date.now()
+}
+
+async function interact(
+  tab: Tab,
+  caller: string,
+  viewer: string | null,
+  input: BrowserRequest,
+  signal: AbortSignal
+) {
+  const { session } = tab
   if (input.operation === "takeControl" || input.operation === "releaseControl") {
     if (!viewer) throw new Error("A human viewer is required")
     if (input.operation === "takeControl")
       await takeControl(tab, viewer, input.viewerWidth, input.viewerHeight)
-    else await releaseControl(tab, viewer)
-    return result(session, caller, { tabId: tab.id })
+    else await releaseControl(tab, viewer, input.shareTab)
+    return result(session, caller, viewer, { tabId: tab.id })
   }
-  if (!viewer && tab.caller !== caller)
-    throw new Error("This tab belongs to another caller session")
-  if (viewer && tab.control.viewer !== viewer) throw new Error("Take control before interacting")
+  // Anyone watching may end a recording without taking control.
+  if (viewer && input.operation === "recordingStop") {
+    const artifact = tab.recording
+      ? await tab.control.run(null, () => stopRecording(tab), Infinity, tab.id)
+      : undefined
+    return result(session, caller, viewer, { tabId: tab.id, artifact })
+  }
+  if (viewer) {
+    if (tab.control.viewer !== viewer) throw new Error("Take control before interacting")
+    tab.privateWork = true
+  } else {
+    if (tab.caller !== caller) throw new Error("This tab belongs to another caller session")
+    if (tab.user && input.operation === "close")
+      throw new Error("The user opened this page. Ask them to close it.")
+    tab.finished = false
+  }
+  if (input.operation === "open") {
+    if (input.open !== false) tab.reveal = Date.now()
+    tab.kept = input.keepOpen ?? tab.kept
+  }
+  tab.used = Date.now()
+  if (
+    input.operation === "login" ||
+    input.operation === "submitLogin" ||
+    input.operation === "cancelLogin"
+  ) {
+    await signIn(tab, viewer, input)
+    return result(session, caller, viewer, { tabId: tab.id })
+  }
   if (input.operation === "stopLoading") {
     // A navigation owns the mutation queue until it finishes. Stopping it
     // must interrupt Chromium directly instead of waiting behind it.
     await tab.cdp.send("Page.stopLoading")
     tab.loading = false
     tab.navigation?.abort()
-    return result(session, caller, { tabId: tab.id })
+    return result(session, caller, viewer, { tabId: tab.id })
   }
   const recording = input.operation === "recordingStart" || input.operation === "recordingStop"
   if (recording && viewer) throw new Error("Only the agent can record its tab")
   const budget = input.timeoutMs ?? (input.operation === "recordingStop" ? 120000 : 15000)
   const deadline = Date.now() + budget
-  const execute = async () => {
+  const execute = async (interrupted: AbortSignal) => {
     signal.throwIfAborted()
     if (tab.dialog && !["dialog", "snapshot", "close"].includes(input.operation))
       throw new Error("Answer the pending browser dialog first")
+    if (["open", "navigate", "reload", "snapshot"].includes(input.operation))
+      tab.signInChanged = false
+    else if (!viewer && tab.signInChanged && input.operation !== "close")
+      throw new Error(
+        "The sign-in for this website changed in another conversation. Take a fresh snapshot and check the account before continuing."
+      )
     const stop = new AbortController()
     const finished = new AbortController()
     // agent-browser times out its own waits. Interrupting one would discard the tab's references.
     const expiry =
       input.operation === "waitFor" ? [] : [AbortSignal.timeout(Math.max(1, deadline - Date.now()))]
-    const operation = AbortSignal.any([signal, stop.signal, finished.signal, ...expiry])
+    const operation = AbortSignal.any([
+      signal,
+      interrupted,
+      stop.signal,
+      finished.signal,
+      ...expiry,
+    ])
     const navigation = ["open", "navigate", "history", "reload"].includes(input.operation)
     if (navigation) tab.navigation = stop
     const reply = Promise.withResolvers<Partial<BrowserResult>>()
@@ -1028,18 +1846,27 @@ export async function operate(
     const abort = () => reply.reject(operation.reason)
     if (!recording) tab.cdp.once("Page.javascriptDialogOpening", opened)
     operation.addEventListener("abort", abort, { once: true })
+    const running = runAction(tab, input, operation, deadline)
     try {
-      return await Promise.race([runAction(tab, input, operation, deadline), reply.promise])
+      return await Promise.race([running, reply.promise])
     } catch (error) {
       if (!operation.aborted) throw error
       tab.control.interrupt(tab.id)
+      if (input.operation === "waitFor") {
+        // A wait stops by itself, which keeps the driver, its references and any recording.
+        const settled = running.then(
+          () => true,
+          () => true
+        )
+        if (await Promise.race([settled, delay(1000, false)]))
+          throw new Error("Browser operation interrupted. Inspect the page before retrying.")
+      }
       invalidateReferences(tab)
-      discardRecording(tab)
+      void salvageRecording(tab).catch(() => {})
       tab.driver?.close()
       tab.driver = undefined
+      // The replacement driver cannot attach while a navigation is stalled.
       if (navigation || tab.loading) await tab.cdp.send("Page.stopLoading").catch(() => {})
-      if (input.operation === "evaluate")
-        void tab.cdp.send("Runtime.terminateExecution").catch(() => {})
       if (stop.signal.aborted) return { tabId: tab.id }
       throw new Error("Browser operation interrupted. Inspect the page before retrying.")
     } finally {
@@ -1053,47 +1880,79 @@ export async function operate(
   try {
     const pending = tab.control.run(viewer, execute, deadline, tab.id)
     if (!viewer) publishSession(tab.control)
-    return result(session, caller, await pending)
+    const extra = await pending
+    if (viewer) await releaseWithoutPages(tab.control, viewer)
+    return result(session, caller, viewer, extra)
   } finally {
+    tab.used = Date.now()
     publishSession(tab.control)
   }
 }
 
 export async function connectViewer(tab: Tab, viewer: string, ws: WebSocket) {
   ws.on("error", () => ws.terminate())
-  const stream = await driver(tab).view()
-  stream.on("close", () => ws.close())
-  if (ws.readyState !== WebSocket.OPEN) return stream.terminate()
-  // A popup shares its opener's window, and only the window's selected tab renders.
-  void tab.cdp.send("Page.bringToFront").catch(() => {})
-
-  const previousViewer = tab.control.viewer
-  if (previousViewer && previousViewer !== viewer && viewer.includes(":")) {
-    // The gateway prefixes each viewer ID with the authenticated user ID.
-    const user = viewer.slice(0, viewer.lastIndexOf(":"))
-    const previousUser = previousViewer.slice(0, previousViewer.lastIndexOf(":"))
-    if (previousUser === user) {
-      const connected = tabs
-        .values()
-        .some((other) => other.control === tab.control && other.viewers.has(previousViewer))
-      if (!connected) tab.control.viewer = viewer
-    }
-  }
+  if (tab.closed) return ws.close(4404, "Tab closed")
   const replaced = tab.viewers.get(viewer)
+  const view: Viewer = { socket: ws, publish }
+  tab.viewers.set(viewer, view)
   if (replaced) {
     replaced.socket.close(4409, "Viewer reconnected")
     if (tab.control.viewer === viewer)
-      void tab.control.run(viewer, () => resetInput(tab)).catch(() => {})
+      void tab.control.run(viewer, () => resetInput(tab), Infinity, tab.id).catch(() => {})
   }
-  const view: Viewer = { socket: ws, publish }
-  tab.viewers.set(viewer, view)
-  stream.on("message", (raw) => {
+
+  let watching: AbortController | undefined
+  let stream: WebSocket | undefined
+  let fps = 30
+  let epoch = tab.control.epoch
+  // agent-browser replays its last frame to a new connection, even one captured
+  // during private control. Once a session has been private, relay only frames
+  // captured after this time.
+  let visibleSince = 0
+
+  function unwatch() {
+    watching?.abort()
+    watching = undefined
+    stream = undefined
+    view.frame = undefined
+  }
+
+  async function watch() {
+    const { signal } = (watching = new AbortController())
+    visibleSince = tab.control.epoch ? Date.now() : 0
+    // A popup shares its opener's window, and only the window's selected tab renders.
+    void tab.cdp.send("Page.bringToFront").catch(() => {})
+    try {
+      const opened = await driver(tab).view(fps, signal)
+      if (signal.aborted) return
+      stream = opened
+      opened.on("message", (raw) => relay(opened, raw))
+      opened.on("close", () => {
+        if (signal.aborted) return
+        unwatch()
+        setTimeout(publish, 250)
+      })
+    } catch {
+      // The next status tick tries again.
+      if (!signal.aborted) unwatch()
+    }
+  }
+
+  function updateVisibility() {
+    const visible = canView(tab, viewer)
+    if (epoch !== tab.control.epoch) {
+      epoch = tab.control.epoch
+      visibleSince = Date.now()
+    }
+    if (!visible || fps === 0) unwatch()
+    else if (!watching) void watch()
+    return visible
+  }
+
+  function relay(source: WebSocket, raw: RawData) {
+    if (ws.readyState !== WebSocket.OPEN || !updateVisibility() || source !== stream) return
     const message = JSON.parse(raw.toString())
-    if (
-      message.type === "clipboard" &&
-      tab.control.viewer === viewer &&
-      ws.readyState === WebSocket.OPEN
-    ) {
+    if (message.type === "clipboard" && tab.control.viewer === viewer) {
       ws.send(
         JSON.stringify(
           message.error
@@ -1103,30 +1962,32 @@ export async function connectViewer(tab: Tab, viewer: string, ws: WebSocket) {
       )
       return
     }
-    if (message.type !== "frame" || ws.readyState !== WebSocket.OPEN) return
+    if (message.type !== "frame") return
+    if (message.metadata.timestamp <= visibleSince) {
+      source.send(JSON.stringify({ type: "ack", seq: message.seq }))
+      // A still page paints no new frame until something captures it.
+      void tab.cdp
+        .send("Page.captureScreenshot", { format: "jpeg", quality: 1, optimizeForSpeed: true })
+        .catch(() => {})
+      return
+    }
     view.frame = message.seq
     ws.send(Buffer.from(message.data, "base64"))
     publish()
-  })
+  }
+
   let previous = ""
   let published = 0
   function publish() {
     if (ws.readyState !== WebSocket.OPEN) return
-    const canOperate = tab.control.ready(viewer)
+    const canOperate = updateVisibility() && tab.control.ready(viewer)
     if (!canOperate) view.pointer = undefined
+    const { tabs, downloads } = result(tab.session, "", viewer)
     const message = JSON.stringify({
       type: "state",
-      state: state(tab),
-      tabs: tabs
-        .values()
-        .filter((other) => other.session === tab.session)
-        .map((other) => state(other))
-        .toArray(),
-      downloads: artifacts
-        .values()
-        .filter((file) => file.session === tab.session)
-        .map((file) => file.info)
-        .toArray(),
+      state: state(tab, viewer),
+      tabs,
+      downloads,
       canOperate,
     })
     // Static pages still need traffic so viewers can detect a broken link.
@@ -1135,17 +1996,35 @@ export async function connectViewer(tab: Tab, viewer: string, ws: WebSocket) {
     published = Date.now()
     ws.send(message)
   }
-  const status = setInterval(publish, 4000)
+
+  let heard = Date.now()
+  ws.on("pong", () => (heard = Date.now()))
+  const status = setInterval(() => {
+    // A lost network can leave the socket open and its viewer in control.
+    if (Date.now() - heard > 15000) return ws.terminate()
+    ws.ping()
+    publish()
+  }, 4000)
   publish()
+
   async function receive(data: RawData) {
-    if (tab.viewers.get(viewer) !== view || stream.readyState !== WebSocket.OPEN) return
+    if (tab.viewers.get(viewer) !== view) return
     const input = zBrowserInput.parse(JSON.parse(data.toString()))
+    if (input.type === "takeControl") return takeControl(tab, viewer).finally(publish)
+    if (input.type === "releaseControl") return releaseControl(tab, viewer).finally(publish)
     if (input.type === "ack") {
+      const previousFps = fps
+      fps = input.fps ?? 30
+      if (!fps || !previousFps) {
+        updateVisibility()
+        return
+      }
+      if (stream?.readyState !== WebSocket.OPEN) return
+      if (fps !== previousFps) stream.send(JSON.stringify({ type: "config", maxFps: fps }))
       if (view.frame !== undefined) stream.send(JSON.stringify({ type: "ack", seq: view.frame }))
       return
     }
-    if (input.type === "takeControl") return takeControl(tab, viewer).finally(publish)
-    if (input.type === "releaseControl") return releaseControl(tab, viewer).finally(publish)
+    if (stream?.readyState !== WebSocket.OPEN) return
     if (tab.dialog || tab.control.viewer !== viewer || !tab.control.ready(viewer)) return
     tab.used = Date.now()
     dispatchInput(tab, stream, input)
@@ -1162,20 +2041,19 @@ export async function connectViewer(tab: Tab, viewer: string, ws: WebSocket) {
     })
   })
   ws.on("close", () => {
-    stream.close()
+    unwatch()
     clearInterval(status)
-    if (tab.viewers.get(viewer)?.socket !== ws) return
+    if (tab.viewers.get(viewer) !== view) return
     tab.viewers.delete(viewer)
-    if (tab.control.viewer === viewer) {
-      void tab.control.run(viewer, () => resetInput(tab)).catch(() => {})
-    }
+    viewerDisconnected(tab, viewer)
   })
 }
 
 const cleanup = setInterval(() => {
-  for (const tab of tabs.values())
-    if (!tab.viewers.size && Date.now() - tab.used > 5 * 60 * 1000)
-      void closeTab(tab).catch(() => {})
+  for (const tab of tabs.values()) {
+    if (retained(tab) || tab.control.busy(tab.id)) continue
+    if (tab.finished || Date.now() - tab.used > idleTabMs) void closeTab(tab).catch(() => {})
+  }
 }, 60000)
 cleanup.unref()
 

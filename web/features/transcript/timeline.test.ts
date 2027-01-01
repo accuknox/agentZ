@@ -806,3 +806,128 @@ test("the reply replaces the working indicator until the idle event arrives", ()
   const next = { ...assistant, id: "msg_03", content: [] }
   assert.equal(project([user, complete, next], true).activity?.phase, "working")
 })
+
+const visit = (id: string, url: string, tabId = "tab-1") =>
+  tool(id, "preview_open", {
+    status: "completed",
+    input: { url },
+    content: [],
+    metadata: { title: "preview_open", tabId },
+  })
+const act = (id: string) =>
+  tool(id, "preview_act", {
+    status: "running",
+    input: { action: "click" },
+    metadata: { title: "Click 8:00 PM" },
+  })
+const browserEntries = (
+  messages: SessionMessageInfo[],
+  input: { isBusy: boolean; showWork?: boolean }
+) =>
+  projectTimeline({ messages, ...input }).rows.flatMap((row) =>
+    row.type === "assistant" ? row.entries.filter((entry) => entry.type === "browser") : []
+  )
+
+test("one browser card follows the latest browsing step and keeps a stable key", () => {
+  const first: SessionMessageAssistant = {
+    ...assistant,
+    content: [{ type: "text", text: "Opening" }, visit("call-1", "https://www.example.com/a")],
+    time: { created: 2, completed: 3 },
+  }
+  const second: SessionMessageAssistant = {
+    ...assistant,
+    id: "msg_03",
+    content: [{ type: "text", text: "Found it" }, act("call-2")],
+    time: { created: 4 },
+  }
+  const [before] = browserEntries([user, first], { isBusy: true })
+  const { rows, activity } = projectTimeline({ messages: [user, first, second], isBusy: true })
+  const reply = rows.at(-1)
+  assert.ok(reply?.type === "assistant")
+  assert.deepEqual(
+    reply.entries.map((entry) => entry.type),
+    ["text", "text", "browser"]
+  )
+  const card = reply.entries.at(-1)
+  assert.ok(card?.type === "browser")
+  assert.equal(card.key, before?.key)
+  assert.equal(card.live, true)
+  assert.equal(card.tabId, "tab-1")
+  assert.deepEqual(card.sites, ["example.com"])
+  assert.equal(activity?.browser, card)
+  assert.equal(activity?.workShown, true)
+})
+
+test("the agent's own progress names the browsing step", () => {
+  const progress = tool("call-progress", "report_progress", {
+    status: "completed",
+    input: {},
+    content: [],
+    metadata: { title: "Checking evening ticket prices" },
+  })
+  const label = (content: SessionMessageAssistant["content"]) =>
+    browserEntries([user, { ...assistant, content }], { isBusy: true })[0]?.label
+  assert.equal(label([progress, act("call-1")]), "Checking evening ticket prices")
+  assert.equal(label([act("call-1")]), "Click 8:00 PM")
+})
+
+test("a finished browser card says how the browsing ended", () => {
+  const failed = tool("call-2", "preview_act", {
+    status: "error",
+    input: { action: "click" },
+    error: { type: "tool.execution", message: "Element is gone" },
+  })
+  const done = { created: 2, completed: 3 }
+  const open = visit("call-1", "https://example.com")
+  const outcome = (content: SessionMessageAssistant["content"], ...rest: SessionMessageInfo[]) => {
+    const [entry] = browserEntries([user, { ...assistant, content, time: done }, ...rest], {
+      isBusy: false,
+    })
+    assert.equal(entry?.live, false)
+    return entry?.outcome
+  }
+  assert.equal(outcome([open], idle("msg_04", "succeeded")), "completed")
+  assert.equal(outcome([open, failed], idle("msg_04", "succeeded")), "partial")
+  const stopped = tool("call-3", "preview_act", {
+    status: "completed",
+    input: { steps: [] },
+    content: [],
+    metadata: { title: "Fill the form", tabId: "tab-1", completedSteps: 2, stopped: "changed" },
+  })
+  assert.equal(outcome([open, stopped], idle("msg_04", "succeeded")), "partial")
+  assert.equal(outcome([failed], idle("msg_04", "succeeded")), "failed")
+  assert.equal(outcome([open], idle("msg_04", "interrupted")), "stopped")
+  assert.equal(
+    outcome([open], {
+      ...idle("msg_04", "failed"),
+      error: { type: "provider.error", message: "down" },
+    }),
+    "failed"
+  )
+})
+
+test("only the running turn's browser card is live", () => {
+  const messages: SessionMessageInfo[] = [
+    user,
+    {
+      ...assistant,
+      content: [visit("call-1", "https://a.example")],
+      time: { created: 2, completed: 3 },
+    },
+    idle("msg_03", "succeeded"),
+    { ...user, id: "msg_04", metadata: {} },
+    { ...assistant, id: "msg_05", content: [visit("call-2", "https://b.example")] },
+  ]
+  assert.deepEqual(
+    browserEntries(messages, { isBusy: true, showWork: true }).map((entry) => entry.live),
+    [false, true]
+  )
+})
+
+test("checking browser state alone does not show a card", () => {
+  const status = tool("call-1", "preview_status", { status: "completed", input: {}, content: [] })
+  assert.deepEqual(
+    browserEntries([user, { ...assistant, content: [status] }], { isBusy: true }),
+    []
+  )
+})

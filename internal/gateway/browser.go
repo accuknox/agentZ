@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
@@ -25,16 +26,36 @@ import (
 // access. Reads, such as a viewer polling the status, do not wake the Agent.
 func (s *Service) RunBrowser(w http.ResponseWriter, r *http.Request, agent gatewayapi.AgentNamePath, session string, _ gatewayapi.RunBrowserParams) {
 	var req gatewayapi.BrowserRequest
-	body, err := io.ReadAll(r.Body)
-	if err == nil {
-		err = json.Unmarshal(body, &req)
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
 	}
+	wake := true
+	switch req.Operation {
+	case gatewayapi.BrowserRequestOperationStatus:
+		wake = false
+	case gatewayapi.BrowserRequestOperationSites, gatewayapi.BrowserRequestOperationClearSite,
+		gatewayapi.BrowserRequestOperationClearData, gatewayapi.BrowserRequestOperationResetProfile:
+		_, apiErr := s.resolveAgentAccess(r.Context(), agent, authorization.OperationUpdateAgent)
+		if apiErr != nil {
+			apiutil.WriteError(w, r, apiErr)
+			return
+		}
+		wake = req.Operation != gatewayapi.BrowserRequestOperationSites
+	case gatewayapi.BrowserRequestOperationFinish, gatewayapi.BrowserRequestOperationCloseSession,
+		gatewayapi.BrowserRequestOperationLogin:
+		apiutil.WriteError(w, r, resourceForbidden(errors.New("operation requires the agent")))
+		return
+	}
+	// Forward the exact operation we authorized, even when JSON keys differ in case.
+	body, err := json.Marshal(req)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.BadRequest("Invalid browser request", err))
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	s.proxyBrowser(w, r, agent, session, req.Operation != gatewayapi.BrowserRequestOperationStatus)
+	r.ContentLength = int64(len(body))
+	s.proxyBrowser(w, r, agent, session, wake)
 }
 
 // StreamBrowser serves authenticated browser state, artifacts and live views.

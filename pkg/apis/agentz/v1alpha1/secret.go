@@ -29,6 +29,9 @@ const (
 	SecretTypeStatic SecretType = "Static"
 	// SecretTypeOAuth stores OAuth credential material in OpenBao.
 	SecretTypeOAuth SecretType = "OAuth"
+	// SecretTypeLogin stores a website login in OpenBao. Only the Agent's
+	// browser receives it, so it has no environment placeholder.
+	SecretTypeLogin SecretType = "Login"
 )
 
 const (
@@ -118,14 +121,16 @@ type SecretSpec struct {
 	// AgentRef identifies the owning Agent.
 	AgentRef SecretAgentRef `json:"agentRef"`
 
-	// Key is the logical secret name and projected environment variable name.
+	// Key is the logical secret name. Except for a Login, it is also the
+	// projected environment variable name.
 	Key string `json:"key"`
 
 	// Type identifies the Secret kind.
-	// +kubebuilder:validation:Enum=Static;OAuth
+	// +kubebuilder:validation:Enum=Static;OAuth;Login
 	Type SecretType `json:"type"`
 
-	// Hosts defines the allowed request hosts for secret injection.
+	// Hosts defines the allowed request hosts for secret injection. A Login
+	// requires exact hosts.
 	Hosts []string `json:"hosts"`
 
 	// OAuth configures one OAuth secret.

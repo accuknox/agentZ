@@ -158,7 +158,7 @@ func (s *Service) InvokeWorkflowWebhook(w http.ResponseWriter, r *http.Request, 
 	if params.IdempotencyKey != nil {
 		key = auth.apiKeyID + "\n" + *params.IdempotencyKey
 	}
-	s.startDirectRun(w, r, agentName, workflowName, &req, params.TimeoutSeconds, auth.apiKeyID, key, nil)
+	s.startDirectRun(w, r, agentName, workflowName, &req, params.TimeoutSeconds, auth.apiKeyID, key, nil, "")
 }
 
 // StartWorkflowRun handles POST /api/workflow/{agentName}/{workflowName}/run.
@@ -170,10 +170,11 @@ func (s *Service) StartWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 	}
 	auth, _ := requestAuthState(r.Context())
 	key := auth.actorID + "\n" + params.IdempotencyKey
-	s.startDirectRun(w, r, agentName, workflowName, req.Inputs, req.TimeoutSeconds, "", key, req.Delivery)
+	continues := ptr.Deref(req.ContinueRun, "")
+	s.startDirectRun(w, r, agentName, workflowName, req.Inputs, req.TimeoutSeconds, "", key, req.Delivery, continues)
 }
 
-func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentName, workflowName string, inputs *gatewayapi.JSONValue, timeout *int32, apiKeyID, key string, conversation *gatewayapi.WorkflowDelivery) {
+func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentName, workflowName string, inputs *gatewayapi.JSONValue, timeout *int32, apiKeyID, key string, conversation *gatewayapi.WorkflowDelivery, continues string) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -193,6 +194,7 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 			InputsJson:      rawInputs,
 			TimeoutSeconds:  timeoutSeconds,
 			WebhookApiKeyId: apiKeyID,
+			ContinueRun:     continues,
 		}
 		s.startPlacedDirectRun(w, r, access, agentName, req, key != "", conversation)
 		return
@@ -209,7 +211,11 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 		}
 	}
 
-	fields, err := workflow.ValidateRunInputs(r.Context(), s.db.pool, ns, agentName, workflowName, rawInputs)
+	var fields []gatewayapi.FieldError
+	// Admission validates the inputs a continued run copies.
+	if continues == "" {
+		fields, err = workflow.ValidateRunInputs(r.Context(), s.db.pool, ns, agentName, workflowName, rawInputs)
+	}
 	if err != nil {
 		if errors.Is(err, workflow.ErrWorkflowNotFound) {
 			apiutil.WriteError(w, r, apiutil.NotFound("workflow not found", err))
@@ -230,7 +236,7 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 	}
 	defer release()
 	resp, err := workflow.CreateDirectRun(
-		r.Context(), s.kube.client, ns, agentName, workflowName, rawInputs, timeoutSeconds, apiKeyID, key, delivery,
+		r.Context(), s.kube.client, ns, agentName, workflowName, rawInputs, timeoutSeconds, apiKeyID, key, delivery, continues,
 	)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("start workflow run", err))

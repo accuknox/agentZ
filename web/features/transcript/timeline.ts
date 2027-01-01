@@ -114,11 +114,15 @@ export type WorkPart = { type: "reasoning"; key: string; text: string; done: boo
 export type BrowserEntry = {
   type: "browser"
   key: string
-  label: string
+  // What the latest call does, and what the agent says it is working on.
+  step: string
+  progress?: string
+  running: boolean
   live: boolean
   outcome: "completed" | "partial" | "failed" | "stopped"
   sites: string[]
   tabId?: string
+  parts: WorkPart[]
 }
 
 type MessageEntry =
@@ -247,7 +251,11 @@ export function userMessageContent(message: SessionMessageUser) {
   }
 }
 
-function renderContent(assistant: SessionMessageAssistant, showWork: boolean): MessageEntry[] {
+function renderContent(
+  assistant: SessionMessageAssistant,
+  showWork: boolean,
+  browsing: boolean
+): MessageEntry[] {
   const entries: MessageEntry[] = []
   assistant.content.forEach((item, index) => {
     const key = `${assistant.id}:${index}`
@@ -258,7 +266,9 @@ function renderContent(assistant: SessionMessageAssistant, showWork: boolean): M
       else entries.push({ content: item.text, key, type: "text" })
       return
     }
-    if (showWork && (item.type === "tool" ? !hiddenTools.has(item.name) : item.text.trim())) {
+    const inCard = browsing && item.type === "tool" && isBrowserTool(item.name)
+    const shown = item.type === "tool" ? !hiddenTools.has(item.name) : item.text.trim()
+    if (showWork && shown && !inCard) {
       const part: WorkPart =
         item.type === "tool"
           ? toolCall(item, key)
@@ -297,46 +307,96 @@ function renderContent(assistant: SessionMessageAssistant, showWork: boolean): M
   return entries
 }
 
+// While it runs and once it is done. The card shows the site beside these.
+const browserSteps: Record<string, [string, string]> = {
+  preview_open: ["Opening page", "Opened page"],
+  preview_snapshot: ["Reading page", "Read page"],
+  preview_wait_for: ["Waiting for page", "Waited for page"],
+  preview_dialog: ["Answering dialog", "Answered dialog"],
+  preview_login: ["Signing in", "Signed in"],
+  preview_close: ["Closing page", "Closed page"],
+  preview_status: ["Checking browser", "Checked browser"],
+  preview_recording_start: ["Starting recording", "Started recording"],
+  preview_recording_stop: ["Saving recording", "Saved recording"],
+  back: ["Going back", "Went back"],
+  forward: ["Going forward", "Went forward"],
+  reload: ["Reloading page", "Reloaded page"],
+  click: ["Clicking", "Clicked"],
+  type: ["Typing", "Typed"],
+  hover: ["Pointing", "Pointed"],
+  select: ["Choosing an option", "Chose an option"],
+  check: ["Ticking a box", "Ticked a box"],
+  uncheck: ["Clearing a box", "Cleared a box"],
+  drag: ["Dragging", "Dragged"],
+  upload: ["Uploading files", "Uploaded files"],
+  press: ["Pressing a key", "Pressed a key"],
+  scroll: ["Scrolling", "Scrolled"],
+}
+export const isBrowserTool = (name: string) => name.startsWith("preview_")
+
+function browserStep({ name, state }: SessionMessageAssistantTool) {
+  const input = state.status === "streaming" ? {} : state.input
+  const action = toolText.safeParse(input.action ?? input.to)
+  const [active, done] = (action.success && browserSteps[action.data]) ||
+    browserSteps[name] || ["Working on page", "Worked on page"]
+  switch (state.status) {
+    case "completed":
+      return done
+    case "error":
+      return `Failed while ${active.charAt(0).toLowerCase()}${active.slice(1)}`
+    default:
+      return active
+  }
+}
+
 function trackBrowser(
   { id, content }: SessionMessageAssistant,
-  previous?: BrowserEntry
+  previous: BrowserEntry | undefined,
+  showWork: boolean
 ): BrowserEntry | undefined {
-  let entry = previous
-  for (const item of content) {
-    if (item.type !== "tool" || !item.name.startsWith("preview_")) continue
-    if (item.name === "preview_status") continue
+  const calls = content.flatMap((item, index) =>
+    item.type === "tool" && isBrowserTool(item.name) ? [{ item, key: `${id}:${index}` }] : []
+  )
+  if (!calls.length) return previous
+  const entry: BrowserEntry = {
+    type: "browser",
+    key: `browser:${id}`,
+    step: "Browsing",
+    running: false,
+    live: true,
+    outcome: "completed",
+    ...previous,
+    sites: [...(previous?.sites ?? [])],
+    parts: [...(previous?.parts ?? [])],
+  }
+  let reached = previous !== undefined && previous.outcome !== "failed"
+  for (const { item, key } of calls) {
     const { name, state } = item
-    const sites = new Set(entry?.sites)
-    let tabId = entry?.tabId
-    let label = entry?.label ?? "Browsing"
-    let outcome: BrowserEntry["outcome"] = "completed"
-    if (state.status !== "streaming") {
-      const url = toolText.safeParse(state.input.url)
-      if (state.status === "completed" && url.success && URL.canParse(url.data))
-        sites.add(new URL(url.data).host.replace(/^www\./, ""))
-      const target = toolText.safeParse(state.metadata?.tabId)
-      if (target.success) tabId = target.data
-      const title = toolText.safeParse(state.metadata?.title)
-      if (title.success && title.data.trim()) label = title.data.trim()
-      if (state.status === "completed" && state.metadata?.stopped) outcome = "partial"
-    }
-    if (state.status === "error")
-      outcome = entry && entry.outcome !== "failed" ? "partial" : "failed"
-    entry = {
-      type: "browser",
-      key: entry?.key ?? `browser:${id}`,
-      label,
-      live: name !== "preview_close",
-      outcome,
-      sites: [...sites],
-      tabId,
-    }
+    const step = browserStep(item)
+    if (showWork) entry.parts.push({ ...toolCall(item, key), label: step })
+    entry.running = state.status === "streaming" || state.status === "running"
+    if (name === "preview_status") continue
+    entry.step = step
+    entry.live = name !== "preview_close"
+    entry.outcome = "completed"
+    if (state.status === "streaming") continue
+    const target = toolText.safeParse(state.metadata?.tabId)
+    if (target.success) entry.tabId = target.data
+    if (state.status === "error") entry.outcome = reached ? "partial" : "failed"
+    if (state.status !== "completed") continue
+    reached = true
+    if (state.metadata?.stopped) entry.outcome = "partial"
+    const url = toolText.safeParse(state.input.url)
+    const site = url.success && URL.canParse(url.data) ? new URL(url.data).host : ""
+    if (site) entry.sites = [...new Set([...entry.sites, site.replace(/^www\./, "")])]
   }
   return entry
 }
 
 type ProjectInput = {
   showWork?: boolean
+  // The chat shows browsing as one card. Elsewhere its calls stay in the work log.
+  groupBrowser?: boolean
   // Inspectors show what the model received outside the conversation, such
   // as sub-agent results.
   showSynthetic?: boolean
@@ -606,7 +666,16 @@ export function projectTimeline(input: ProjectInput): {
       }
       if (message.type !== "assistant") continue
       if (entries.length === 0) createdAt = message.time.created
-      const next = renderContent(message, input.showWork ?? false)
+      const showWork = input.showWork ?? false
+      // Checking the browser's state is not browsing, so it never starts a card.
+      const browsing =
+        input.groupBrowser === true &&
+        (browser !== undefined ||
+          message.content.some(
+            (item) =>
+              item.type === "tool" && isBrowserTool(item.name) && item.name !== "preview_status"
+          ))
+      const next = renderContent(message, showWork, browsing)
       const previous = entries.findLast((entry) => entry.type !== "browser")
       const first = next[0]
       if (
@@ -619,7 +688,7 @@ export function projectTimeline(input: ProjectInput): {
         next.shift()
       }
       entries.push(...next)
-      const tracked = trackBrowser(message, browser)
+      const tracked = browsing ? trackBrowser(message, browser, showWork) : undefined
       if (tracked && tracked !== browser) {
         entries = [...entries.filter((entry) => entry !== browser), tracked]
         browser = tracked
@@ -629,14 +698,14 @@ export function projectTimeline(input: ProjectInput): {
       completed ||= !!message.time.completed && !message.error
     }
     const lastSegment = entries.length > 0
-    const browsing = browser
-    const browsingOpen = browsing?.live && isActive && !error
+    const card = browser
+    const cardOpen = card?.live && isActive && !error
     flush()
-    if (browsing && error) browsing.outcome = "failed"
-    if (browsing && browsingOpen && activity) {
-      browsing.live = true
-      browsing.label = activity.text ?? browsing.label
-      activity.browser = browsing
+    if (card && error) card.outcome = "failed"
+    if (card && cardOpen && activity) {
+      card.live = true
+      card.progress = activity.text
+      activity.browser = card
     }
     const response = out.at(-1)
     if (lastSegment && response?.type === "assistant") {

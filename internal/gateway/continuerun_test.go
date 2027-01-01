@@ -15,8 +15,8 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// TestHostedRunContinuesNamedRun continues a failed run by name and refuses one
-// it cannot continue without starting anything.
+// TestHostedRunContinuesNamedRun continues a failed run once, however often it
+// is asked to, and refuses a run it cannot continue.
 func TestHostedRunContinuesNamedRun(t *testing.T) {
 	t.Parallel()
 	failed := &agentzv1alpha1.WorkflowRun{
@@ -55,9 +55,9 @@ func TestHostedRunContinuesNamedRun(t *testing.T) {
 	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "continue_run") {
 		t.Fatalf("unknown run = %d %s", refused.Code, refused.Body)
 	}
-	names := make([]string, 2)
-	for i := range names {
-		res := start("click-2", `{"continue_run":"triage-failed"}`)
+	names := make([]string, 3)
+	for i, key := range []string{"click-2", "click-2", "click-3"} {
+		res := start(key, `{"continue_run":"triage-failed"}`)
 		var got gatewayapi.WorkflowRunSummary
 		err := json.Unmarshal(res.Body.Bytes(), &got)
 		if err != nil || res.Code != http.StatusAccepted {
@@ -65,8 +65,8 @@ func TestHostedRunContinuesNamedRun(t *testing.T) {
 		}
 		names[i] = got.Name
 	}
-	if names[0] != names[1] {
-		t.Fatalf("a retry started %s and %s", names[0], names[1])
+	if names[0] != names[1] || names[0] != names[2] {
+		t.Fatalf("one failed run was continued by %v", names)
 	}
 	run := &agentzv1alpha1.WorkflowRun{}
 	err := g.k8s.Get(t.Context(), client.ObjectKey{Namespace: testWorkspaceNS, Name: names[0]}, run)

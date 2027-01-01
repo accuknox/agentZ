@@ -12,6 +12,7 @@ import { turnPresence } from "./session-activity"
 import { AgentStatusRow } from "./agent-wake"
 import { ApprovalRequests } from "./approval-requests"
 import { DelegatedBrowser } from "./browser-card"
+import type { BrowserActivity } from "./browser-session"
 import { AgentPicker, type ChatAgent } from "./agent-picker"
 import { ChatComposer, ChatControls } from "./chat-composer"
 import { ChatContext } from "./chat-context"
@@ -65,7 +66,7 @@ export type ChatProps = {
   onAgentChange: (agentName: string) => void
   onSessionCreated: (sessionId: string) => void
   sessionStarter: SessionStarter
-  onBrowserActivity: (activity: { label: string; tabId?: string } | undefined) => void
+  onBrowserActivity: (activity: BrowserActivity | undefined) => void
 }
 
 export default function Chat(props: ChatProps) {
@@ -180,12 +181,13 @@ export default function Chat(props: ChatProps) {
   )
   const { onBrowserActivity } = props
   const browsing = activity?.browser
-  const step = browsing?.label ?? activity?.delegated?.task
+  const step = browsing?.step ?? (activity?.delegated && "Browsing")
+  const progress = browsing ? browsing.progress : activity?.delegated?.task
   const stepTab = browsing?.tabId
   useEffect(() => {
-    onBrowserActivity(step === undefined ? undefined : { label: step, tabId: stepTab })
+    onBrowserActivity(step === undefined ? undefined : { step, progress, tabId: stepTab })
     return () => onBrowserActivity(undefined)
-  }, [onBrowserActivity, step, stepTab])
+  }, [onBrowserActivity, step, progress, stepTab])
   const presence = turnPresence(
     live ? (chat.activity ?? (steering ? "Working" : null)) : null,
     activity?.phase

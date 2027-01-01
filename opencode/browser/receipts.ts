@@ -8,31 +8,44 @@ export class Receipts {
   private readonly claim
   private readonly finish
   private readonly lookup
+  private readonly remove
 
   constructor(root: string) {
     this.db = new DatabaseSync(join(root, "operations.sqlite"))
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS operations (
-        id TEXT PRIMARY KEY, completed INTEGER NOT NULL DEFAULT 0
+        session TEXT NOT NULL, id TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(session, id)
       ) WITHOUT ROWID;
     `)
-    this.claim = this.db.prepare("INSERT INTO operations (id) VALUES (?) ON CONFLICT DO NOTHING")
-    this.finish = this.db.prepare("UPDATE operations SET completed = 1 WHERE id = ?")
-    this.lookup = this.db.prepare("SELECT 1 FROM operations WHERE id = ? AND completed = 1")
+    this.claim = this.db.prepare(
+      "INSERT INTO operations (session, id) VALUES (?, ?) ON CONFLICT DO NOTHING"
+    )
+    this.finish = this.db.prepare(
+      "UPDATE operations SET completed = 1 WHERE session = ? AND id = ?"
+    )
+    this.remove = this.db.prepare("DELETE FROM operations WHERE session = ?")
+    this.lookup = this.db.prepare(
+      "SELECT 1 FROM operations WHERE session = ? AND id = ? AND completed = 1"
+    )
   }
 
-  begin(id: string) {
-    if (!this.claim.run(id).changes)
+  begin(session: string, id: string) {
+    if (!this.claim.run(session, id).changes)
       throw new Error("Action already submitted. Check the page before continuing.")
   }
 
-  complete(id: string) {
-    this.finish.run(id)
+  complete(session: string, id: string) {
+    this.finish.run(session, id)
   }
 
-  completed(id: string) {
-    return !!this.lookup.get(id)
+  completed(session: string, id: string) {
+    return !!this.lookup.get(session, id)
+  }
+
+  forget(session: string) {
+    this.remove.run(session)
   }
 
   close() {

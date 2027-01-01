@@ -12,8 +12,9 @@ import (
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// TestStartContinuesNamedRun continues a failed run on its own cluster, returns
-// the same run to a retry, and starts nothing when the reference is refused.
+// TestStartContinuesNamedRun continues a failed run once on its own cluster,
+// returns that run to a retry and to another request, and starts nothing when the
+// reference is refused.
 func TestStartContinuesNamedRun(t *testing.T) {
 	t.Parallel()
 	f := newWorkflowFixture(t)
@@ -48,10 +49,13 @@ func TestStartContinuesNamedRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if retried, err := start("call-1", "digest-1"); err != nil || retried.Name != first.Name {
-		t.Fatalf("retry = %v, %v, want %s", retried, err, first.Name)
+	for _, key := range []string{"call-1", "call-2"} {
+		again, err := start(key, "digest-1")
+		if err != nil || again.Name != first.Name {
+			t.Fatalf("%s = %v, %v, want %s", key, again, err, first.Name)
+		}
 	}
-	_, err = start("call-2", "missing")
+	_, err = start("call-3", "missing")
 	fields := WorkflowFields(err)
 	if status.Code(err) != codes.InvalidArgument || len(fields) != 1 || fields[0].Field != "continue_run" {
 		t.Fatalf("unknown run = %v, fields %v", err, fields)

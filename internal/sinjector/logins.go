@@ -19,10 +19,9 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// loginName is the part of a website login that the Agent may see.
+// loginName is the public part of a website login.
 type loginName struct {
-	Name     string `json:"name"`
-	Username string `json:"username"`
+	Name string `json:"name"`
 }
 
 // loginHandler gives website logins to the Agent's browser. The Agent shares
@@ -75,26 +74,14 @@ func (h *loginHandler) authorized(r *http.Request) bool {
 }
 
 func (h *loginHandler) list(w http.ResponseWriter, r *http.Request) {
-	host := r.URL.Query().Get("host")
-	secrets, err := h.resolver.loginsFor(r.Context(), h.resolver.secrets, host)
+	secrets, err := h.resolver.loginsFor(r.Context(), h.resolver.secrets, r.URL.Query().Get("host"))
 	if err != nil {
 		loginsUnavailable(w, r, err)
 		return
 	}
-	logins := []loginName{}
-	var failure error
-	for i := range secrets {
-		login, err := h.resolver.login(r.Context(), &secrets[i], host)
-		if err != nil {
-			failure = fmt.Errorf("login %q: %w", secrets[i].Spec.Key, err)
-			slog.WarnContext(r.Context(), "read website login", slog.Any("err", failure))
-			continue
-		}
-		logins = append(logins, loginName{Name: secrets[i].Spec.Key, Username: login.Username})
-	}
-	if len(logins) == 0 && failure != nil {
-		loginsUnavailable(w, r, failure)
-		return
+	logins := make([]loginName, 0, len(secrets))
+	for _, secret := range secrets {
+		logins = append(logins, loginName{Name: secret.Spec.Key})
 	}
 	writeJSON(w, r, logins)
 }

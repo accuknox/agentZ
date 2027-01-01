@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -48,9 +49,11 @@ type activityCase struct {
 	workspaceType agentzv1alpha1.WorkspaceType
 	activity      gatewaydb.GatewayAgentActivityRow
 	active        string
-	status        int
-	inFlight      bool
-	dialed        bool
+	// browser answers the activity request of an Agent with a browser.
+	browser  string
+	status   int
+	inFlight bool
+	dialed   bool
 }
 
 // queuedPromptCase is an Agent that cannot take a prompt yet. Stopping means
@@ -368,8 +371,9 @@ func TestTerminalInputWakesAgent(t *testing.T) {
 	}
 }
 
-// TestAgentActivity reports queued prompts and turns the Agent says are
-// running, and fails rather than guessing when the Agent cannot answer.
+// TestAgentActivity reports queued prompts, turns the Agent says are running
+// and browsers in use, and fails rather than guessing when the Agent cannot
+// answer.
 func TestAgentActivity(t *testing.T) {
 	ready := readinessAgent(agentzv1alpha1.ConditionTypeReady)
 	busy := `{"ses_test":{"type":"running"}}`
@@ -407,6 +411,33 @@ func TestAgentActivity(t *testing.T) {
 			workspaceType: agentzv1alpha1.WorkspaceTypeCoding,
 			status:        http.StatusOK,
 		},
+		"browser in use": {
+			agent:    ready,
+			browser:  `{"in_flight":true}`,
+			status:   http.StatusOK,
+			inFlight: true,
+			dialed:   true,
+		},
+		"idle browser": {
+			agent:   ready,
+			browser: `{"in_flight":false}`,
+			status:  http.StatusOK,
+			dialed:  true,
+		},
+		"browser of an idle coding Agent": {
+			agent:         ready,
+			workspaceType: agentzv1alpha1.WorkspaceTypeCoding,
+			browser:       `{"in_flight":true}`,
+			status:        http.StatusOK,
+			inFlight:      true,
+			dialed:        true,
+		},
+		"browser of a sleeping coding Agent": {
+			agent:         hibernatingAgent(agentzv1alpha1.ReasonAsleep),
+			workspaceType: agentzv1alpha1.WorkspaceTypeCoding,
+			browser:       `{"in_flight":true}`,
+			status:        http.StatusConflict,
+		},
 		"Agent that cannot answer": {
 			agent:  readinessAgent(agentzv1alpha1.ConditionTypeProgressing),
 			status: http.StatusConflict,
@@ -423,8 +454,28 @@ func TestAgentActivity(t *testing.T) {
 			if tc.active != "" {
 				upstream.setActive(tc.active)
 			}
-			svc, queries, _ := readinessService(t, upstream, tc.agent)
+			agent := tc.agent.DeepCopy()
+			agent.Spec.Browser.Enabled = tc.browser != ""
+			svc, queries, _ := readinessService(t, upstream, agent)
 			svc.db.queries = &activityQueries{readinessQueries: queries, activity: tc.activity}
+			svc.cfg.BrowserTargetOverride = strings.TrimPrefix(upstream.URL, "http://")
+			upstream.setBrowser(tc.browser)
+			if agent.Spec.Browser.Enabled {
+				owner := metav1.NewControllerRef(agent, agentzv1alpha1.SchemeGroupVersion.WithKind("Agent"))
+				secret := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:            readinessAgentName + agentzv1alpha1.BrowserSecretSuffix,
+						Namespace:       testWorkspaceNS,
+						OwnerReferences: []metav1.OwnerReference{*owner},
+					},
+					Data: map[string][]byte{
+						agentzv1alpha1.BrowserGatewayTokenKey: []byte("browser-token"),
+					},
+				}
+				if err := svc.kube.client.Create(t.Context(), secret); err != nil {
+					t.Fatal(err)
+				}
+			}
 			req := systemRequest(httptest.NewRequest(http.MethodGet, "/", nil), tc.workspaceType)
 			if tc.actor != "" {
 				auth, _ := requestAuthState(req.Context())
@@ -438,6 +489,9 @@ func TestAgentActivity(t *testing.T) {
 			}
 			if (upstream.hits.Load() != 0) != tc.dialed {
 				t.Fatalf("dialed the Agent = %t, want %t", !tc.dialed, tc.dialed)
+			}
+			if woken(t, svc) {
+				t.Fatal("checking activity woke the Agent")
 			}
 			if tc.status != http.StatusOK {
 				return

@@ -66,11 +66,12 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, name gateway
 
 	var secret *agentzv1alpha1.Secret
 	var warning *gatewayapi.SecretWarning
-	switch {
-	case req.Type == gatewayapi.SecretTypeLogin && req.Login != nil && ptr.Deref(req.Login.Replace, false):
-		secret, apiErr = s.replaceLogin(r.Context(), ns, name, claims.UserID, req)
+	updateSandbox := ptr.Deref(params.UpdateSandbox, false)
+	switch req.Type {
+	case gatewayapi.SecretTypeLogin:
+		secret, warning, apiErr = s.saveLogin(r.Context(), ns, tenant, name, claims, req, updateSandbox)
 	default:
-		secret, warning, apiErr = s.newAgentSecret(r.Context(), ns, tenant, name, claims, req, ptr.Deref(params.UpdateSandbox, false))
+		secret, warning, apiErr = s.newAgentSecret(r.Context(), ns, tenant, name, claims, req, updateSandbox)
 	}
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -105,31 +106,75 @@ func (s *Service) newAgentSecret(ctx context.Context, ns string, tenant *agentzv
 			return nil, nil, apiErr
 		}
 	}
-	if err := s.putAgentSecretRuntime(ctx, secret, record); err != nil {
+	if secret.Spec.Type == agentzv1alpha1.SecretTypeLogin {
+		secret, apiErr = s.createLogin(ctx, secret, record)
+		return secret, warning, apiErr
+	}
+	if err := s.putAgentSecretRuntime(ctx, secret, secret.Spec.Revision, record); err != nil {
 		return nil, nil, apiutil.RequestFailed(errors.New("openbao request failed"))
 	}
 	return secret, warning, s.createAgentSecret(ctx, name, secret)
 }
 
-// replaceLogin stores a new username and password for an existing login. The
-// old ones are removed once the Agent's proxy reports using the new ones.
-func (s *Service) replaceLogin(ctx context.Context, ns, name, userID string, req gatewayapi.CreateSecretRequest) (*agentzv1alpha1.Secret, *apiutil.APIError) {
-	credential, apiErr := loginCredential(req.Login)
-	if apiErr != nil {
-		return nil, apiErr
-	}
+// saveLogin creates a login, or replaces the username and password of one. An
+// interrupted create leaves a login without a credential, which the next one
+// finishes.
+func (s *Service) saveLogin(ctx context.Context, ns string, tenant *agentzv1alpha1.Tenant, name string, claims gatewayClaims, req gatewayapi.CreateSecretRequest, updateSandbox bool) (*agentzv1alpha1.Secret, *gatewayapi.SecretWarning, *apiutil.APIError) {
 	items, err := listAgentSecrets(ctx, s.kube.authorityReader(), ns, name)
 	if err != nil {
-		return nil, apiutil.RequestFailed(err)
+		return nil, nil, apiutil.RequestFailed(err)
 	}
 	key := strings.TrimSpace(req.Key)
 	i := slices.IndexFunc(items, func(item agentzv1alpha1.Secret) bool {
 		return item.Spec.Key == key && item.Spec.Type == agentzv1alpha1.SecretTypeLogin && item.DeletionTimestamp.IsZero()
 	})
-	if i < 0 {
-		return nil, apiutil.NotFound("login not found", errors.New("agent has no login with that key"))
+	replace := req.Login != nil && ptr.Deref(req.Login.Replace, false)
+	switch {
+	case i >= 0 && (replace || items[i].Spec.Revision == ""):
+		secret, apiErr := s.replaceLogin(ctx, &items[i], claims.UserID, req)
+		return secret, nil, apiErr
+	case replace:
+		return nil, nil, apiutil.NotFound("login not found", errors.New("agent has no login with that key"))
+	default:
+		return s.newAgentSecret(ctx, ns, tenant, name, claims, req, updateSandbox)
 	}
-	current := &items[i]
+}
+
+// createLogin creates secret before it stores the credential, so the credential
+// always has an owner that removes it.
+func (s *Service) createLogin(ctx context.Context, secret *agentzv1alpha1.Secret, record secretstore.Record) (*agentzv1alpha1.Secret, *apiutil.APIError) {
+	metav1.SetMetaDataAnnotation(&secret.ObjectMeta, agentzv1alpha1.SecretStagedRevisionAnnotation, secret.Spec.Revision)
+	secret.Spec.Revision = ""
+	if err := s.kube.client.Create(ctx, secret); err != nil {
+		return nil, mapKubeHTTPError("create login", err)
+	}
+	created, apiErr := s.activateLogin(ctx, secret, secret.Spec.CreatedByUserID, record)
+	if apiErr != nil {
+		s.discardLogin(ctx, secret)
+		return nil, apiErr
+	}
+	return created, nil
+}
+
+// discardLogin deletes a login that was never used, unless another request has
+// taken it over. The next create finishes one that is left behind.
+func (s *Service) discardLogin(ctx context.Context, secret *agentzv1alpha1.Secret) {
+	live := &agentzv1alpha1.Secret{}
+	err := s.kube.authorityReader().Get(ctx, ctrlclient.ObjectKeyFromObject(secret), live)
+	if err != nil || !sameLogin(live, secret) {
+		return
+	}
+	preconditions := ctrlclient.Preconditions{UID: &live.UID, ResourceVersion: &live.ResourceVersion}
+	_ = s.kube.client.Delete(ctx, live, preconditions)
+}
+
+// replaceLogin stores a new username and password for current. The old ones are
+// removed once the Agent's proxy reports using the new ones.
+func (s *Service) replaceLogin(ctx context.Context, current *agentzv1alpha1.Secret, userID string, req gatewayapi.CreateSecretRequest) (*agentzv1alpha1.Secret, *apiutil.APIError) {
+	credential, apiErr := loginCredential(req.Login)
+	if apiErr != nil {
+		return nil, apiErr
+	}
 	hosts, err := sinjector.ParseSecretHosts(req.Hosts, networkpolicy.Destinations{})
 	if err != nil || !slices.Equal(hosts, current.Spec.Hosts) {
 		return nil, invalidRequest(gatewayapi.FieldError{
@@ -138,24 +183,89 @@ func (s *Service) replaceLogin(ctx context.Context, ns, name, userID string, req
 		})
 	}
 
-	secret := current.DeepCopy()
-	secret.Spec.LastModifiedByUserID = userID
-	secret.Spec.SupersededRevisions = append(secret.Spec.SupersededRevisions, current.Spec.Revision)
-	secret.Spec.Revision = uuid.NewString()
-	record := loginRecord(secret.Name, secret.Spec.Hosts, credential)
-	if err := s.putAgentSecretRuntime(ctx, secret, record); err != nil {
-		return nil, apiutil.RequestFailed(errors.New("openbao request failed"))
+	stage := func(secret *agentzv1alpha1.Secret, staged string) (*agentzv1alpha1.Secret, error) {
+		return s.updateLogin(ctx, secret, func(login *agentzv1alpha1.Secret) {
+			metav1.SetMetaDataAnnotation(&login.ObjectMeta, agentzv1alpha1.SecretStagedRevisionAnnotation, staged)
+		})
 	}
-	patch := ctrlclient.MergeFromWithOptions(current, ctrlclient.MergeFromWithOptimisticLock{})
-	if err := s.kube.client.Patch(ctx, secret, patch); err != nil {
-		// After any other error the login may already use the new password.
-		refused := apierrors.IsConflict(err) || apierrors.IsNotFound(err) || apierrors.IsInvalid(err) || apierrors.IsForbidden(err)
-		if refused {
-			_ = s.deleteAgentSecretRuntime(ctx, secret)
+	secret := current
+	if staged := current.Annotations[agentzv1alpha1.SecretStagedRevisionAnnotation]; staged != "" {
+		// An interrupted attempt may have stored its credential, or may still be
+		// running. Close its revision before removing it, so it is never in use.
+		abandoned := strings.TrimPrefix(staged, "-")
+		if secret, err = stage(secret, "-"+abandoned); err != nil {
+			return nil, mapKubeHTTPError("replace login", err)
 		}
+		if err := s.deleteAgentSecretRuntime(ctx, secret, abandoned); err != nil {
+			return nil, apiutil.RequestFailed(errors.New("openbao request failed"))
+		}
+	}
+	if secret, err = stage(secret, uuid.NewString()); err != nil {
 		return nil, mapKubeHTTPError("replace login", err)
 	}
-	return secret, nil
+	return s.activateLogin(ctx, secret, userID, loginRecord(secret.Name, secret.Spec.Hosts, credential))
+}
+
+// activateLogin stores record under the revision that secret has staged, then
+// has the Agent use it. Only the request that staged a revision may write it.
+func (s *Service) activateLogin(ctx context.Context, secret *agentzv1alpha1.Secret, userID string, record secretstore.Record) (*agentzv1alpha1.Secret, *apiutil.APIError) {
+	staged := secret.Annotations[agentzv1alpha1.SecretStagedRevisionAnnotation]
+	if err := s.putAgentSecretRuntime(ctx, secret, staged, record); err != nil {
+		_ = s.deleteAgentSecretRuntime(ctx, secret, staged)
+		return nil, apiutil.RequestFailed(errors.New("openbao request failed"))
+	}
+	active, err := s.updateLogin(ctx, secret, func(login *agentzv1alpha1.Secret) {
+		if login.Spec.Revision != "" {
+			login.Spec.SupersededRevisions = append(login.Spec.SupersededRevisions, login.Spec.Revision)
+		}
+		login.Spec.Revision = staged
+		login.Spec.LastModifiedByUserID = userID
+		delete(login.Annotations, agentzv1alpha1.SecretStagedRevisionAnnotation)
+	})
+	if err == nil {
+		return active, nil
+	}
+
+	apiErr := mapKubeHTTPError("save login", err)
+	live := &agentzv1alpha1.Secret{}
+	err = s.kube.authorityReader().Get(ctx, ctrlclient.ObjectKeyFromObject(secret), live)
+	if live.Spec.Revision == staged {
+		// The update was applied, but its reply was lost.
+		return live, nil
+	}
+	// A server error can hide an update that is still being applied.
+	if ctrlclient.IgnoreNotFound(err) == nil && apiErr.Status < http.StatusInternalServerError {
+		_ = s.deleteAgentSecretRuntime(ctx, secret, staged)
+	}
+	return nil, apiErr
+}
+
+// updateLogin applies change to the live login, unless it was deleted or
+// another request staged or used a revision since secret was read. Status
+// reports of the Agent's proxy do not count.
+func (s *Service) updateLogin(ctx context.Context, secret *agentzv1alpha1.Secret, change func(*agentzv1alpha1.Secret)) (*agentzv1alpha1.Secret, error) {
+	updated := &agentzv1alpha1.Secret{}
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		live := &agentzv1alpha1.Secret{}
+		err := s.kube.authorityReader().Get(ctx, ctrlclient.ObjectKeyFromObject(secret), live)
+		if err != nil {
+			return err
+		}
+		if !live.DeletionTimestamp.IsZero() || !sameLogin(live, secret) {
+			return apiutil.Conflict("login changed concurrently. Retry", errors.New("login was changed or deleted"))
+		}
+		updated = live.DeepCopy()
+		change(updated)
+		patch := ctrlclient.MergeFromWithOptions(live, ctrlclient.MergeFromWithOptimisticLock{})
+		return s.kube.client.Patch(ctx, updated, patch)
+	})
+	return updated, err
+}
+
+// sameLogin reports whether live uses and stages the same revisions as secret.
+func sameLogin(live, secret *agentzv1alpha1.Secret) bool {
+	const staged = agentzv1alpha1.SecretStagedRevisionAnnotation
+	return live.UID == secret.UID && live.Spec.Revision == secret.Spec.Revision && live.Annotations[staged] == secret.Annotations[staged]
 }
 
 func loginCredential(login *gatewayapi.SecretLogin) (secretstore.LoginCredential, *apiutil.APIError) {
@@ -183,16 +293,13 @@ func loginRecord(secretName string, hosts []string, credential secretstore.Login
 // revision, and removes it if the secret cannot be created.
 func (s *Service) createAgentSecret(ctx context.Context, name string, secret *agentzv1alpha1.Secret) *apiutil.APIError {
 	if err := s.kube.client.Create(ctx, secret); err != nil {
-		_ = s.deleteAgentSecretRuntime(ctx, secret)
+		_ = s.deleteAgentSecretRuntime(ctx, secret, secret.Spec.Revision)
 		return mapKubeHTTPError("create secret", err)
-	}
-	if secret.Spec.Type == agentzv1alpha1.SecretTypeLogin {
-		return nil
 	}
 	err := s.syncAgentEnv(ctx, name, secret.Spec.CreatedByUserID, []string{secret.Spec.Key}, nil)
 	if err != nil {
 		_ = s.kube.client.Delete(ctx, secret, ctrlclient.Preconditions{UID: &secret.UID})
-		_ = s.deleteAgentSecretRuntime(ctx, secret)
+		_ = s.deleteAgentSecretRuntime(ctx, secret, secret.Spec.Revision)
 		return apiutil.RequestFailed(err)
 	}
 	return nil
@@ -752,17 +859,17 @@ func secretLifecycle(secret agentzv1alpha1.Secret) (gatewayapi.SecretState, stri
 	}
 }
 
-func (s *Service) putAgentSecretRuntime(ctx context.Context, secret *agentzv1alpha1.Secret, record secretstore.Record) error {
+func (s *Service) putAgentSecretRuntime(ctx context.Context, secret *agentzv1alpha1.Secret, revision string, record secretstore.Record) error {
 	data, err := secretstore.RecordData(record)
 	if err != nil {
 		return err
 	}
-	_, err = s.baoKV.Put(ctx, secretstore.SecretPath(secret, secret.Spec.Revision), data, baoapi.WithCheckAndSet(0))
+	_, err = s.baoKV.Put(ctx, secretstore.SecretPath(secret, revision), data, baoapi.WithCheckAndSet(0))
 	return err
 }
 
-func (s *Service) deleteAgentSecretRuntime(ctx context.Context, secret *agentzv1alpha1.Secret) error {
-	err := s.baoKV.DeleteMetadata(ctx, secretstore.SecretPath(secret, secret.Spec.Revision))
+func (s *Service) deleteAgentSecretRuntime(ctx context.Context, secret *agentzv1alpha1.Secret, revision string) error {
+	err := s.baoKV.DeleteMetadata(ctx, secretstore.SecretPath(secret, revision))
 	if errors.Is(err, baoapi.ErrSecretNotFound) {
 		return nil
 	}

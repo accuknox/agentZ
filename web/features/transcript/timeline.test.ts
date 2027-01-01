@@ -11,7 +11,7 @@ import type {
   SessionStructuredError,
   GuardrailContext,
 } from "@/lib/gateway/client"
-import { projectTimeline, subAgentState } from "./timeline"
+import { projectTimeline, subAgentState, type WorkPart } from "./timeline"
 import { describeMessageError } from "@/lib/opencode/errors"
 
 const actor = { version: 1, type: "user", id: "user-a", name: "Ada" }
@@ -824,7 +824,7 @@ const browserEntries = (
   messages: SessionMessageInfo[],
   input: { isBusy: boolean; showWork?: boolean }
 ) =>
-  projectTimeline({ messages, ...input }).rows.flatMap((row) =>
+  projectTimeline({ messages, groupBrowser: true, ...input }).rows.flatMap((row) =>
     row.type === "assistant" ? row.entries.filter((entry) => entry.type === "browser") : []
   )
 
@@ -841,7 +841,11 @@ test("one browser card follows the latest browsing step and keeps a stable key",
     time: { created: 4 },
   }
   const [before] = browserEntries([user, first], { isBusy: true })
-  const { rows, activity } = projectTimeline({ messages: [user, first, second], isBusy: true })
+  const { rows, activity } = projectTimeline({
+    messages: [user, first, second],
+    isBusy: true,
+    groupBrowser: true,
+  })
   const reply = rows.at(-1)
   assert.ok(reply?.type === "assistant")
   assert.deepEqual(
@@ -858,17 +862,65 @@ test("one browser card follows the latest browsing step and keeps a stable key",
   assert.equal(activity?.workShown, true)
 })
 
-test("the agent's own progress names the browsing step", () => {
+test("a browsing step reads as a short action, apart from the agent's own progress", () => {
   const progress = tool("call-progress", "report_progress", {
     status: "completed",
     input: {},
     content: [],
     metadata: { title: "Checking evening ticket prices" },
   })
-  const label = (content: SessionMessageAssistant["content"]) =>
-    browserEntries([user, { ...assistant, content }], { isBusy: true })[0]?.label
-  assert.equal(label([progress, act("call-1")]), "Checking evening ticket prices")
-  assert.equal(label([act("call-1")]), "Click 8:00 PM")
+  const card = (content: SessionMessageAssistant["content"]) =>
+    browserEntries([user, { ...assistant, content }], { isBusy: true })[0]
+  assert.equal(card([act("call-1")])?.step, "Clicking")
+  assert.equal(card([act("call-1")])?.progress, undefined)
+  assert.equal(card([visit("call-1", "https://example.com")])?.step, "Opened page")
+  assert.equal(card([progress, act("call-1")])?.progress, "Checking evening ticket prices")
+})
+
+test("browser calls fold into the card with their details and leave other work alone", () => {
+  const read = tool("call-read", "read", {
+    status: "completed",
+    input: { path: "notes.md" },
+    content: [{ type: "text", text: "notes" }],
+  })
+  const status = tool("call-status", "preview_status", {
+    status: "completed",
+    input: {},
+    content: [],
+  })
+  const content: SessionMessageAssistant["content"] = [
+    { type: "reasoning", text: "Look it up" },
+    visit("call-1", "https://example.com/a"),
+    read,
+    status,
+    act("call-2"),
+  ]
+  const entries = (showWork: boolean, groupBrowser: boolean) => {
+    const messages = [user, { ...assistant, content }]
+    const row = projectTimeline({ messages, isBusy: true, showWork, groupBrowser }).rows[1]
+    assert.ok(row?.type === "assistant")
+    return row.entries
+  }
+  const names = (parts: WorkPart[]) =>
+    parts.map((part) => (part.type === "tool" ? part.name : part.type))
+
+  const [work, card] = entries(true, true)
+  assert.ok(work?.type === "work" && card?.type === "browser")
+  assert.deepEqual(names(work.parts), ["reasoning", "read"])
+  assert.deepEqual(names(card.parts), ["preview_open", "preview_status", "preview_act"])
+  const open = card.parts[0]
+  assert.ok(open?.type === "tool")
+  assert.equal(open.label, "Opened page")
+  assert.match(open.input, /https:\/\/example\.com\/a/)
+
+  // Work that is hidden stays hidden, and a transcript without a card keeps every call in place.
+  const hidden = entries(false, true)[0]
+  assert.ok(hidden?.type === "browser")
+  assert.deepEqual(hidden.parts, [])
+  const plain = entries(true, false)
+  assert.equal(plain.length, 1)
+  assert.ok(plain[0]?.type === "work")
+  assert.equal(plain[0].parts.length, 5)
 })
 
 test("a finished browser card says how the browsing ended", () => {

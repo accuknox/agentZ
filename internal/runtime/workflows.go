@@ -594,7 +594,7 @@ func (s LocalWorkflows) plannedRun(ctx context.Context, agt *api.Agent, req *pb.
 		}
 	}
 	// admit binds the owner once it knows the workflow is live.
-	return workflowstore.DirectRun(agt.Namespace, agt.Name, req.WorkflowName, metav1.OwnerReference{},
+	return workflowstore.DirectRun(agt.Namespace, agt.Name, req.WorkflowName,
 		req.InputsJson, req.TimeoutSeconds, req.WebhookApiKeyId, req.RequestKey, delivery), nil
 }
 

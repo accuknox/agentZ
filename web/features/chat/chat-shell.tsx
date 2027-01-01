@@ -12,7 +12,7 @@ import { usePathname, useSearchParams } from "next/navigation"
 import { useQuery } from "@tanstack/react-query"
 import { chatGoneToastId, sessionInfoQueryOptions } from "./use-opencode-chat"
 import { SidebarTrigger } from "@/components/ui/sidebar"
-import { BrowserProvider } from "./browser-session"
+import { BrowserProvider, type BrowserActivity } from "./browser-session"
 import { ChatHeaderContext } from "./chat-context"
 import { HistorySkeleton } from "./history-skeleton"
 import styles from "./composer.module.css"
@@ -208,7 +208,7 @@ export function ChatShell({
   const [presenceSlot, setPresenceSlot] = useState<HTMLDivElement | null>(null)
   const [headerActions, setHeaderActions] = useState<HTMLDivElement | null>(null)
   const [previewerOpen, setPreviewerOpen] = useState(false)
-  const [browserActivity, setBrowserActivity] = useState<{ label: string; tabId?: string }>()
+  const [browserActivity, setBrowserActivity] = useState<BrowserActivity>()
   const sessionStarter = useRef<() => Promise<string>>(null)
   const { data: actor, isPending: actorPending } = authClient.useSession()
   const [promotedSession, setPromotedSession] = useState<{

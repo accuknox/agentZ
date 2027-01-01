@@ -291,6 +291,18 @@ test("asks once with the actual destination, then acts once", async () => {
   ])
 })
 
+test("all terms of a submission are checked together on each side of approval", async () => {
+  const details = ["Total 700", "2 tickets", "19:10"]
+  answer = () => view({ accessibilityTree: details.join("\n") })
+  await use("preview_act", { ...purchase, approval: { ...purchase.approval, details } })
+  const checks = seen.filter(({ operation }) => operation === "snapshot")
+  assert.deepEqual(
+    checks.map((check) => check.values),
+    [details, details]
+  )
+  assert.equal(count("click"), 1)
+})
+
 test("a denial or changed terms prevent the action", async () => {
   let total = "Total 700"
   answer = () => view({ accessibilityTree: total })

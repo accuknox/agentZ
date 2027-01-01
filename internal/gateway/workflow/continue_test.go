@@ -19,7 +19,7 @@ type editRuns func(next, failed *agentzv1alpha1.WorkflowRun)
 func continueRun(t *testing.T, edit editRuns) (next, failed *agentzv1alpha1.WorkflowRun, err error) {
 	t.Helper()
 	failed = &agentzv1alpha1.WorkflowRun{
-		ObjectMeta: metav1.ObjectMeta{Name: "report-1", Namespace: "tenant"},
+		ObjectMeta: metav1.ObjectMeta{Name: "report-1", Namespace: "tenant", UID: "failed"},
 		Spec: agentzv1alpha1.WorkflowRunSpec{
 			AgentName:    "agent",
 			WorkflowName: "report",
@@ -34,7 +34,8 @@ func continueRun(t *testing.T, edit editRuns) (next, failed *agentzv1alpha1.Work
 	}
 	owner := metav1.OwnerReference{Kind: "Workflow", UID: "workflow", Controller: new(true)}
 	delivery := failed.Spec.Delivery.DeepCopy()
-	next = DirectRun("tenant", "agent", "report", owner, []byte("null"), 3600, "", "key", delivery)
+	next = DirectRun("tenant", "agent", "report", []byte("null"), 3600, "", "key", delivery)
+	next.OwnerReferences = []metav1.OwnerReference{owner}
 	edit(next, failed)
 	scheme := runtime.NewScheme()
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
@@ -123,6 +124,37 @@ func TestContinueRunRefusesOtherWork(t *testing.T) {
 			_, continued := next.Annotations[agentzv1alpha1.WorkflowRunAnnotationContinues]
 			if !apierrors.IsInvalid(err) || continued {
 				t.Fatalf("err %v, continued %t", err, continued)
+			}
+		})
+	}
+}
+
+// TestContinuationCanBeContinued keeps a failed run's single continuation from
+// becoming a dead end, whichever way that continuation ended short.
+func TestContinuationCanBeContinued(t *testing.T) {
+	t.Parallel()
+	// Each edit ends report-1, which itself continued report-0. The run that
+	// continues it is pointed at the latest record there is.
+	edits := map[string]editRuns{
+		"report-1": func(_, failed *agentzv1alpha1.WorkflowRun) {
+			failed.Status.Phase = agentzv1alpha1.WorkflowRunPhaseCanceled
+		},
+		"report-0": func(_, failed *agentzv1alpha1.WorkflowRun) {
+			failed.Status.SessionID = ""
+		},
+	}
+	for record, edit := range edits {
+		t.Run(record, func(t *testing.T) {
+			t.Parallel()
+			next, _, err := continueRun(t, func(next, failed *agentzv1alpha1.WorkflowRun) {
+				failed.Annotations = map[string]string{
+					agentzv1alpha1.WorkflowRunAnnotationContinues: "report-0",
+				}
+				edit(next, failed)
+			})
+			continued := next.Annotations[agentzv1alpha1.WorkflowRunAnnotationContinues]
+			if err != nil || continued != record {
+				t.Fatalf("continues %q, %v, want %q", continued, err, record)
 			}
 		})
 	}

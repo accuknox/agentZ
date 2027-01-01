@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { Control } from "./control.ts"
 import { Sites, type Browser } from "./sites.ts"
 
@@ -20,7 +21,7 @@ async function profile(t: TestContext) {
   await mkdir(join(sites.profile, "Default", "Local Storage"), {
     recursive: true,
   })
-  for (const file of ["Local State", "Default/Preferences", "Default/Cookies", "Default/History"])
+  for (const file of ["Local State", "Default/Preferences", "Default/Web Data", "Default/History"])
     await writeFile(join(sites.profile, file), "")
   return { root, sites }
 }
@@ -43,6 +44,35 @@ test("listing survives a restart without starting Chromium", async (t) => {
   ])
 })
 
+test("listing reads cookies and databases from the stopped profile", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sites-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const sites = new Sites(root)
+  await mkdir(join(sites.profile, "Default", "IndexedDB", "https_mail.test_0.indexeddb.leveldb"), {
+    recursive: true,
+  })
+  const database = new DatabaseSync(join(sites.profile, "Default", "Cookies"))
+  database.exec(
+    "CREATE TABLE cookies (host_key TEXT, name TEXT, source_scheme INTEGER, source_port INTEGER, is_persistent INTEGER, expires_utc INTEGER)"
+  )
+  const later = (Date.now() + 11644473600000 + 60000) * 1000
+  const insert = database.prepare("INSERT INTO cookies VALUES (?, ?, ?, ?, ?, ?)")
+  insert.run("www.shop.test", "cart", 2, 443, 1, later)
+  insert.run(".shop.test", "session", 2, 443, 1, later)
+  insert.run("login.idp.test", "sso", 2, 443, 1, later)
+  insert.run("localhost", "dev", 1, 3000, 1, later)
+  insert.run("old.test", "session", 2, 443, 1, 1)
+  insert.run("closed.test", "session", 2, 443, 0, later)
+  database.close()
+  await sites.visit("https://www.shop.test/")
+  assert.deepEqual(await sites.manage({ operation: "sites" }, stopped()), [
+    "https://www.shop.test",
+    "https://mail.test",
+    "https://login.idp.test",
+    "http://localhost:3000",
+  ])
+})
+
 test("clearing browsing data keeps settings and refuses while the browser is in use", async (t) => {
   const { root, sites } = await profile(t)
   await sites.visit("https://shop.test/")
@@ -51,10 +81,10 @@ test("clearing browsing data keeps settings and refuses while the browser is in 
     /in use/
   )
   assert.deepEqual((await readdir(join(sites.profile, "Default"))).sort(), [
-    "Cookies",
     "History",
     "Local Storage",
     "Preferences",
+    "Web Data",
   ])
   for (let attempt = 0; attempt < 2; attempt++)
     assert.deepEqual(await sites.manage({ operation: "clearData" }, stopped()), [])

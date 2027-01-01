@@ -12,6 +12,7 @@ import { attachDriver } from "./agent-browser"
 import {
   type Tab,
   root,
+  active,
   capacity,
   PrivateExpired,
   admit,
@@ -135,6 +136,11 @@ const server = createServer(async (req, res) => {
     const viewer = req.headers["x-browser-viewer"]
     const gateway = authorized(authorization, host, gatewayToken)
     const agent = loopback && viewer === undefined && authorized(authorization, host, agentToken)
+    if (req.url === "/activity" && gateway && !origin && viewer === undefined) {
+      res.setHeader("Content-Type", "application/json")
+      res.end(JSON.stringify({ in_flight: active() }))
+      return
+    }
     if (origin || !(agent || (gateway && viewer))) {
       res.writeHead(401).end()
       return
@@ -158,10 +164,10 @@ const server = createServer(async (req, res) => {
     const receipt =
       operationId &&
       createHash("sha256")
-        .update(JSON.stringify([session, caller, z.uuid().parse(operationId)]))
+        .update(JSON.stringify([caller, z.uuid().parse(operationId)]))
         .digest("base64url")
     if (receipt && req.method === "GET") {
-      res.writeHead(receipts.completed(receipt) ? 204 : 404).end()
+      res.writeHead(receipts.completed(session, receipt) ? 204 : 404).end()
       return
     }
     const input = req.method === "POST" ? await readAction(req) : undefined
@@ -183,7 +189,7 @@ const server = createServer(async (req, res) => {
       await pipeline(createReadStream(file.path), res)
       return
     }
-    if (receipt) receipts.begin(receipt)
+    if (receipt) receipts.begin(session, receipt)
     if (req.method === "PUT") {
       const tab = tabs.get(url.searchParams.get("tabId") ?? "")
       if (!tab || tab.session !== session || (viewer && !canView(tab, viewer)))
@@ -198,7 +204,7 @@ const server = createServer(async (req, res) => {
         Infinity,
         tab.id
       )
-      if (receipt) receipts.complete(receipt)
+      if (receipt) receipts.complete(session, receipt)
       res.writeHead(204).end()
       return
     }
@@ -208,7 +214,8 @@ const server = createServer(async (req, res) => {
       return
     }
     const response = await operate(session, input, viewer ?? null, abort.signal, caller)
-    if (receipt) receipts.complete(receipt)
+    if (receipt) receipts.complete(session, receipt)
+    if (input.operation === "closeSession" && session === caller) receipts.forget(session)
     res.setHeader("Content-Type", "application/json")
     res.end(JSON.stringify(response))
   } catch (error) {

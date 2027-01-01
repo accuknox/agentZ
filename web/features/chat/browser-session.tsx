@@ -15,6 +15,7 @@ import { z } from "zod"
 import { watchAgentsQueryOptions } from "@/components/agent-readiness"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { BrowserSurface } from "./browser-surface"
+import type { BrowserEntry } from "@/features/transcript/timeline"
 import { useBrowser, type BrowserView } from "./use-browser"
 
 const zPanel = z.object({ tab: z.string(), docked: z.boolean(), width: z.number() })
@@ -22,6 +23,9 @@ type Panel = z.infer<typeof zPanel>
 
 const compactQuery = "(width < 64rem)"
 
+// Chromium never makes a window narrower than this. A narrower page would sit
+// beside an empty band, and the stream would squeeze both into its frame.
+const minPageWidth = 500
 // The page sizes the worker accepts.
 const clamp = (size: number, max: number) => Math.round(Math.min(max, Math.max(240, size)))
 
@@ -100,7 +104,7 @@ function useBrowserState({
   // A phone-sized page is readable and tappable. The worker restores the
   // automation size on return, and the keyboard never changes the width.
   const fitPage = useEffectEvent((width: number, height: number) => {
-    if (browser.tab?.width !== width)
+    if (browser.tab?.width !== width || browser.tab.height !== height)
       void browser.action({ operation: "takeControl", viewerWidth: width, viewerHeight: height })
   })
   const fits = compact && browser.controlling && browser.canOperate && !browser.tab?.dialog
@@ -110,7 +114,8 @@ function useBrowserState({
     const observer = new ResizeObserver(() => {
       if (!panelSlot.clientWidth || panelSlot.clientWidth === width) return
       width = panelSlot.clientWidth
-      fitPage(clamp(width, 1280), clamp(panelSlot.clientHeight, 1000))
+      const scale = Math.max(1, minPageWidth / width)
+      fitPage(clamp(width * scale, 1280), clamp(panelSlot.clientHeight * scale, 1000))
     })
     observer.observe(panelSlot)
     return () => observer.disconnect()
@@ -154,13 +159,15 @@ export function useBrowserSession() {
   return session
 }
 
+export type BrowserActivity = Pick<BrowserEntry, "step" | "progress" | "tabId">
+
 type BrowserProviderProps = {
   agentName: string
   workspaceId: string
   sessionId?: string
   coding: boolean
   // The agent's current browsing step, while it works.
-  activity?: { label: string; tabId?: string }
+  activity?: BrowserActivity
   startSession: () => Promise<string>
   children: ReactNode
 }

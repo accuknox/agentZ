@@ -617,18 +617,11 @@ export default {
       details: string[],
       signal: AbortSignal
     ) {
-      const lines = []
-      let url = ""
-      for (const text of details) {
-        const view = await send(session, { operation: "snapshot", tabId, text }, signal)
-        if (!view.accessibilityTree)
-          throw new Error(
-            `"${text}" is not on the page. Quote details exactly as the page shows them.`
-          )
-        url = findTab(view, tabId)?.url ?? ""
-        lines.push(view.accessibilityTree)
-      }
-      return { url, lines }
+      const view = await send(session, { operation: "snapshot", tabId, values: details }, signal)
+      const url = findTab(view, tabId)?.url
+      if (!url || !view.accessibilityTree || view.nextOffset)
+        throw new Error("Could not verify all the details on this page. Use more specific terms.")
+      return { url, lines: view.accessibilityTree }
     }
 
     async function askApproval(
@@ -813,7 +806,7 @@ export default {
             if (!result.needsHelp) return { result: await observe(session, tabId, context) }
             if (session.workflowRun)
               throw new Error(
-                `${host(findTab(result, tabId)?.url ?? "")} needs a person to sign in or verify, and nobody is watching this run. Do not retry. Fail the node and the run with this message: what you finished and verified, what remains, and that someone must open this agent's browser, sign in to that site, then start the workflow again.`
+                `${host(findTab(result, tabId)?.url ?? "")} needs a person to sign in or verify, and nobody is watching this run. Do not retry. Fail the node and the run with this message: what you finished and verified, what remains, and that someone must open this agent's browser, sign in to that site, then continue the failed run with continue_run.`
               )
             return {
               result: await observe(session, tabId, context, true),
@@ -887,7 +880,7 @@ export default {
             async (session) => {
               if (approval && session.workflowRun)
                 throw new Error(
-                  `"${approval.effect}" needs a person's approval, and nobody is watching this run. Nothing was submitted. Fail the node and the run with this message: what you finished and verified, and that someone must either complete this step or authorize it in the workflow's instructions, then start it again.`
+                  `"${approval.effect}" needs a person's approval, and nobody is watching this run. Nothing was submitted. Fail the node and the run with this message: what you finished and verified, and that someone must either complete this step or authorize it in the workflow's instructions, then continue the failed run with continue_run.`
                 )
               if (steps) {
                 const group = steps.map(({ action, ...step }) => ({
@@ -917,12 +910,16 @@ export default {
      * and tabs someone asked to keep are left alone.
      */
     async function release(id: string, deleted: boolean) {
-      const signal = AbortSignal.timeout(10000)
       if (!deleted) {
         // After a restart, a resumed session can end without touching the browser again.
-        await send(await resolveSession(id), { operation: "finish" }, signal)
+        const session = await resolveSession(id)
+        const signal = AbortSignal.timeout(60000)
+        const { downloads = [] } = await send(session, { operation: "finish" }, signal)
+        // Files that finished after the last tool call, and recordings finish just stopped.
+        for (const artifact of downloads) await exportArtifact(session, artifact, signal)
         return
       }
+      const signal = AbortSignal.timeout(10000)
       // The ancestry of a deleted session is gone. Unless it is known, only a root has tabs to find.
       const session = sessions.get(id)
       sessions.delete(id)

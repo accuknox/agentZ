@@ -170,7 +170,7 @@ func (s *Service) workerAuth(next http.Handler) http.Handler {
 }
 
 func (s *Service) workerActivity(w http.ResponseWriter, r *http.Request, agent *api.Agent) {
-	busy, err := runtime.ActiveSessions(r.Context(), s.kube.live, agent)
+	busy, err := runtime.InFlight(r.Context(), s.kube.live, agent)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return

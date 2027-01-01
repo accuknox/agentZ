@@ -32,6 +32,7 @@ const browserToken = "browser-token"
 
 type loginFixture struct {
 	t       *testing.T
+	bao     *custodytest.OpenBao
 	kube    client.Client
 	res     *resolver
 	handler http.Handler
@@ -59,7 +60,7 @@ func loginSecret(agent, key string, hosts ...string) *agentzv1alpha1.Secret {
 // newLoginFixture stores the password "first-KEY" for every secret.
 func newLoginFixture(t *testing.T, secrets ...*agentzv1alpha1.Secret) *loginFixture {
 	t.Helper()
-	_, kv := custodytest.New(t)
+	bao, kv := custodytest.New(t)
 	scheme := runtime.NewScheme()
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -83,6 +84,7 @@ func newLoginFixture(t *testing.T, secrets ...*agentzv1alpha1.Secret) *loginFixt
 	}
 	f := &loginFixture{
 		t:       t,
+		bao:     bao,
 		kube:    kube,
 		res:     res,
 		handler: (&loginHandler{resolver: res, tokenPath: token}).routes(),
@@ -155,7 +157,7 @@ func TestLoginAccess(t *testing.T) {
 		t.Errorf("use = %d %s", status, body)
 	}
 
-	names := `[{"name":"HOME","username":"HOME@example.com"},{"name":"WORK","username":"WORK@example.com"}]`
+	names := `[{"name":"HOME"},{"name":"WORK"}]`
 	lists := map[string]string{
 		"app.example.com":           names,
 		"example.com":               `[]`,
@@ -363,20 +365,18 @@ func TestLoginChanges(t *testing.T) {
 	}
 }
 
-// TestLoginsReportOutage keeps an outage from looking like a missing login.
-func TestLoginsReportOutage(t *testing.T) {
+// TestLoginListReadsNoCredentials requires that only using a login reads its
+// credential.
+func TestLoginListReadsNoCredentials(t *testing.T) {
 	t.Parallel()
 	secret := loginSecret("researcher", "WORK", "app.example.com")
 	f := newLoginFixture(t, secret)
-	err := f.res.kv.DeleteMetadata(t.Context(), secretstore.SecretPath(secret, "first"))
-	if err != nil {
-		t.Fatal(err)
+	f.bao.Before = func(*http.Request) error { return custodytest.ErrLost }
+	status, body := f.request(http.MethodGet, "/logins?host=app.example.com", browserToken)
+	if status != http.StatusOK || body != `[{"name":"WORK"}]` {
+		t.Errorf("list = %d %s", status, body)
 	}
-	status, _ := f.request(http.MethodGet, "/logins?host=app.example.com", browserToken)
-	if status != 503 {
-		t.Errorf("list status = %d", status)
-	}
-	if status, _ := f.useWork("app.example.com"); status != 503 {
-		t.Errorf("use status = %d", status)
+	if status, _ := f.useWork("app.example.com"); status != http.StatusServiceUnavailable {
+		t.Errorf("use without OpenBao = %d", status)
 	}
 }

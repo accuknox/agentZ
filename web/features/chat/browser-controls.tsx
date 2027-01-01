@@ -98,9 +98,12 @@ export function browserStatus({
     }
   if (tab?.needsHelp)
     return { icon: LockKeyhole, title: "Sign in to continue", detail: site || paused }
+  // An untitled page reports its address, which is already shown.
+  const named = tab?.title && tab.title !== "New tab" && !tab.title.includes(site || "://")
+  const page = named ? tab.title : undefined
   return {
     icon: SquareMousePointer,
-    title: activity?.label ?? (tab?.title || "Browser"),
+    title: activity?.progress ?? page ?? activity?.step ?? "Browser",
     detail: site,
   }
 }
@@ -174,7 +177,12 @@ export function BrowserControls() {
   const session = useBrowserSession()
   const { tab, isPrivate, controlling, canOperate, busy, compact, following, agentTab } = session
   if (!tab && !isPrivate) return null
-  const { icon: Icon, title, detail } = browserStatus(session)
+  const { icon: Icon, title, ...status } = browserStatus(session)
+  const watching = !isPrivate && !controlling && !tab?.needsHelp
+  // The address bar names the site, so this line says what the agent is doing.
+  const step = session.activity?.step
+  let { detail } = status
+  if (watching) detail = step && step !== title ? step : ""
   const release = async (share?: boolean) => {
     // On a phone the page covers the chat, so handing it back returns there.
     if ((await session.returnControl(share)) && compact) session.closePanel()
@@ -227,7 +235,7 @@ export function BrowserControls() {
       <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground @max-sm:hidden" />
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-medium">{title}</p>
-        <p className="truncate text-xs text-muted-foreground">{detail}</p>
+        {detail ? <p className="truncate text-xs text-muted-foreground">{detail}</p> : null}
       </div>
       {actions}
     </footer>

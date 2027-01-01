@@ -1,9 +1,13 @@
 import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { z } from "zod"
 import type { BrowserRequest } from "../config/lib/gateway/client/types.gen"
 import type { Chromium } from "./chromium"
 import type { Control } from "./control"
+import { sentTo } from "./identity"
+
+const sqliteCannotOpen = 14
 
 export interface Browser {
   lifecycle: Control
@@ -13,7 +17,7 @@ export interface Browser {
   launch(): Promise<Chromium>
 }
 
-/** Tracks which websites keep data in the profile, so listing them never starts Chromium. */
+/** Finds the websites that keep data in the profile without starting Chromium. */
 export class Sites {
   readonly profile: string
   private readonly file: string
@@ -28,7 +32,7 @@ export class Sites {
   async manage(input: BrowserRequest, browser: Browser): Promise<string[]> {
     switch (input.operation) {
       case "sites":
-        return this.list()
+        return this.list(browser.running())
       case "clearSite": {
         const origin = input.origin && webOrigin(input.origin)
         if (!origin || origin !== input.origin) throw new Error("Choose a website origin")
@@ -60,8 +64,55 @@ export class Sites {
     }
   }
 
-  async list() {
-    return [...(await this.load())]
+  /** Pages the browser opened, plus websites that kept cookies or databases, such as sign-in redirects. */
+  async list(running?: Promise<Chromium>) {
+    const origins = new Set(await this.load())
+    const [cookies, databases] = await Promise.all([
+      running ? running.then(liveCookies).catch(() => []) : this.savedCookies(),
+      readdir(join(this.profile, "Default", "IndexedDB")).catch(() => []),
+    ])
+    for (const name of databases) {
+      const [, scheme, host, port] = /^(https?)_(.+)_(\d+)\.indexeddb\.leveldb$/.exec(name) ?? []
+      const origin = scheme && originOf(scheme, host, port)
+      if (origin) origins.add(origin)
+    }
+    for (const { domain, secure, port } of cookies) {
+      const host = domain.replace(/^\./, "")
+      if (origins.values().some((origin) => sentTo(domain, new URL(origin).hostname))) continue
+      const origin = originOf(secure ? "https" : "http", host, port)
+      if (origin) origins.add(origin)
+    }
+    return [...origins]
+  }
+
+  /** Chromium saves cookies to disk lazily, so the file is only current while it is stopped. */
+  private savedCookies() {
+    try {
+      const database = new DatabaseSync(join(this.profile, "Default", "Cookies"), {
+        readOnly: true,
+      })
+      try {
+        // Chromium counts microseconds from 1601.
+        const now = (Date.now() + 11644473600000) * 1000
+        return database
+          .prepare(
+            "SELECT DISTINCT host_key, source_scheme, source_port FROM cookies WHERE is_persistent = 1 AND expires_utc > ?"
+          )
+          .all(now)
+          .map((row) => ({
+            domain: String(row.host_key),
+            secure: row.source_scheme !== 1,
+            port: String(row.source_port),
+          }))
+      } finally {
+        database.close()
+      }
+    } catch (error) {
+      // A profile Chromium never opened has no cookie database.
+      if (!(error instanceof Error && "errcode" in error && error.errcode === sqliteCannotOpen))
+        console.error("Browser cookies could not be listed", error)
+      return []
+    }
   }
 
   private async clearSite(origin: string, browser: Browser) {
@@ -106,7 +157,7 @@ export class Sites {
     }
     const origins = await this.load()
     if (origins.delete(origin)) await this.save(origins)
-    return [...origins]
+    return this.list(browser.running())
   }
 
   private async clearProfile(browser: Browser, keep: string[]) {
@@ -163,10 +214,19 @@ function missing(error: unknown) {
   return error instanceof Error && "code" in error && error.code === "ENOENT"
 }
 
-function sentTo(domain: string, hostname: string) {
-  return domain.startsWith(".")
-    ? hostname === domain.slice(1) || hostname.endsWith(domain)
-    : hostname === domain
+async function liveCookies(chrome: Chromium) {
+  const { cookies } = await chrome.send("Storage.getCookies", {})
+  return cookies.map(({ domain, sourceScheme, sourcePort }) => ({
+    domain,
+    secure: sourceScheme !== "NonSecure",
+    port: String(sourcePort),
+  }))
+}
+
+function originOf(scheme: string, host: string, port: string) {
+  const parsed = URL.parse(`${scheme}://${host}`)
+  if (parsed && Number(port) > 0) parsed.port = port
+  return parsed?.origin
 }
 
 async function removeExcept(directory: string, keep: string[], prefix = "") {

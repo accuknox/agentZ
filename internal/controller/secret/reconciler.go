@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	baoapi "github.com/openbao/openbao/api/v2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -54,8 +55,8 @@ func (r *SecretReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	if secret.DeletionTimestamp.IsZero() {
-		// A reserved secret has nothing stored, and its name must be free as
-		// soon as the reservation is deleted.
+		// A secret reserved without a finalizer has nothing stored, and its name
+		// must be free as soon as the reservation is deleted.
 		if secret.Spec.Revision != "" {
 			err := ctrlutil.AddFinalizer(ctx, r.Client, secret, agentzv1alpha1.SecretFinalizer)
 			if err != nil {
@@ -141,10 +142,10 @@ func (r *SecretReconciler) retireSuperseded(ctx context.Context, secret *agentzv
 }
 
 func (r *SecretReconciler) deleteRuntime(ctx context.Context, secret *agentzv1alpha1.Secret) error {
-	if secret.Spec.Revision == "" {
-		return nil
-	}
-	return r.retire(ctx, secret, slices.Concat(secret.Spec.SupersededRevisions, []string{secret.Spec.Revision})...)
+	staged := strings.TrimPrefix(secret.Annotations[agentzv1alpha1.SecretStagedRevisionAnnotation], "-")
+	revisions := slices.Concat(secret.Spec.SupersededRevisions, []string{secret.Spec.Revision, staged})
+	revisions = slices.DeleteFunc(revisions, func(revision string) bool { return revision == "" })
+	return r.retire(ctx, secret, revisions...)
 }
 
 func (r *SecretReconciler) retire(ctx context.Context, secret *agentzv1alpha1.Secret, revisions ...string) error {

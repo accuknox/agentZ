@@ -18,10 +18,26 @@ import type {
   BrowserCursorHint,
 } from "../config/lib/gateway/client/types.gen"
 import { BrowserPaused, Control } from "./control"
+import { Artifacts } from "./artifacts"
 import { Capacity } from "./capacity"
-import { Login } from "./login"
+import {
+  type Entry,
+  Login,
+  LoginsUnavailable,
+  holdsSecret,
+  privateField,
+  trackEntries,
+} from "./login"
 import { Sites } from "./sites"
-import { inheritLocale, setLocale } from "./locale"
+import { Identity, readSnapshot } from "./identity"
+import {
+  clearLocation,
+  hideLocation,
+  inheritLocale,
+  setLocale,
+  shareLocation,
+  sharesLocation,
+} from "./locale"
 import {
   findText,
   prune,
@@ -37,6 +53,7 @@ const sites = new Sites(root)
 export const scratch = "/tmp/browser"
 const run = promisify(execFile)
 const lifecycle = new Control()
+const unsavedTabMs = 30 * 60 * 1000
 const idleTabMs = 5 * 60 * 1000
 const viewport = { width: 1280, height: 800 }
 export const tabs = new Map<string, Tab>()
@@ -53,15 +70,13 @@ export const capacity = new Capacity({
   },
 })
 let browser: Promise<Chromium> | undefined
-export const artifacts = new Map<
-  string,
-  { session: string; user?: string; path: string; info: BrowserArtifact }
->()
+export const artifacts = new Artifacts(join(root, "artifacts"))
+await artifacts.load()
+setInterval(() => void artifacts.prune(), 60 * 60 * 1000).unref()
 const controls = new Map<string, Control>()
 const expired = new Map<string, Set<string>>()
-const signIns = new WeakMap<Control, Map<string, string>>()
-const maxArtifactBytes = 256 * 1024 * 1024
-let artifactBytes = 0
+/** Private values entered during control, so handback can prove that no page still holds them. */
+const privateValues = new WeakMap<Control, Map<Tab, Map<string, string>>>()
 export const maxFileBytes = 90 * 1024 * 1024
 // The entrypoint holds an exclusive lock on the profile volume. Chromium's
 // hostname-based lock survives a killed pod and prevents the new pod opening it.
@@ -123,9 +138,9 @@ export interface Tab extends Owner {
   canGoForward: boolean
   metadataPending: boolean
   snapshot: number
-  /** Documents whose private fields someone used, by the session that reports them. */
+  /** Documents someone typed in, by the session that reports them. */
   privateContexts: Map<Page, Set<number>>
-  /** Frames from other websites that report their private fields, by target. */
+  /** Frames from other websites that report what is typed in them, by target. */
   privateFrames: Map<string, Promise<Page>>
   reveal: number
   cursor?: BrowserTab["cursor"]
@@ -209,7 +224,7 @@ async function prepare(chrome: Chromium) {
       for (const { received } of pending.values()) receiving += received
       if (receivedBytes > maxFileBytes)
         download.cancel("Download stopped because browser downloads are limited to 90 MiB.")
-      else if (receiving > maxArtifactBytes)
+      else if (receiving > artifacts.maxBytes)
         download.cancel(
           "Download stopped because other downloads are using the browser's 256 MiB download space. Retry once they finish."
         )
@@ -414,8 +429,38 @@ async function refreshMetadata(tab: Tab) {
   tab.metadataPending = false
 }
 
-const privateField =
-  "input[type=password], [autocomplete~='one-time-code' i], [autocomplete*='cc-' i]"
+/** A page opened to get help signing in shares its promise of privacy. */
+function helps(tab: Tab): boolean {
+  const opener = tab.opener ? tabs.get(tab.opener) : undefined
+  return !!tab.help || (!!opener && helps(opener))
+}
+
+function valuesIn(tab: Tab) {
+  const control = privateValues.get(tab.control) ?? new Map<Tab, Map<string, string>>()
+  privateValues.set(tab.control, control)
+  const values = control.get(tab) ?? new Map<string, string>()
+  control.set(tab, values)
+  return values
+}
+
+function recordEntry(tab: Tab, context: string, { id, kind, value }: Entry) {
+  if (!tab.control.viewer) return
+  tab.unsaved = true
+  const secret = kind === "private" || (kind === "unknown" && helps(tab) && /\d/.test(value))
+  const values = valuesIn(tab)
+  const key = `${context}:${id}`
+  const known = values.get(key) ?? ""
+  if (value.startsWith(known)) {
+    // Typing on can also turn what looked like a code into ordinary text.
+    if (secret && value) values.set(key, value)
+    else values.delete(key)
+  } else if (!known.startsWith(value)) {
+    // A replaced value may already have been submitted.
+    values.set(`${key}:${known}`, known)
+    values.delete(key)
+    if (secret) values.set(key, value)
+  }
+}
 
 async function setupViewer(tab: Tab, page: Page) {
   const used = new Set<number>()
@@ -426,8 +471,9 @@ async function setupViewer(tab: Tab, page: Page) {
   page.on("Runtime.executionContextsCleared", () => used.clear())
   page.on("Runtime.bindingCalled", ({ name, payload, executionContextId }) => {
     if (name !== "agentzViewer") return
-    if (payload === "private") {
+    if (payload.startsWith("{")) {
       used.add(executionContextId)
+      recordEntry(tab, `${page.sessionId}:${executionContextId}`, JSON.parse(payload))
       return
     }
     if (!tab.control.viewer) return
@@ -459,23 +505,7 @@ async function setupViewer(tab: Tab, page: Page) {
           picker + "::picker-icon { display: none; }");
         document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
       }
-      const sensitive = new Set();
-      const trackPrivateField = event => {
-        if (!event.isTrusted) return;
-        const field = event.composedPath()[0];
-        if (!(field instanceof Element) || sensitive.has(field)) return;
-        if (field.matches(${JSON.stringify(privateField)}) ||
-            getComputedStyle(field).webkitTextSecurity !== "none") {
-          sensitive.add(field);
-          agentzViewer("private");
-        }
-      };
-      addEventListener("focusin", trackPrivateField, true);
-      addEventListener("input", trackPrivateField, true);
-      globalThis.hasPrivateInput = () => [...sensitive].some(field =>
-        field.isConnected && (field.value ?? field.textContent)
-      );
-      globalThis.forgetPrivateInput = () => sensitive.clear();
+      ${trackEntries}
       let active;
       const hint = (pointer) => {
         if (active === pointer) return;
@@ -505,26 +535,12 @@ async function artifact(
     await rm(file, { force: true })
     throw new Error("Browser artifact exceeds 90 MiB")
   }
-  const id = randomUUID()
-  const info: BrowserArtifact = {
-    id,
-    fileName,
-    mimeType,
-    sizeBytes: bytes,
-    url: `?artifact=${id}`,
-  }
-  artifacts.set(id, { session: tab.session, user, path: file, info })
-  artifactBytes += bytes
-  const evicted: string[] = []
-  while (artifacts.size > 100 || artifactBytes > maxArtifactBytes) {
-    const first = artifacts.entries().next().value
-    if (!first) break
-    artifacts.delete(first[0])
-    artifactBytes -= first[1].info.sizeBytes
-    evicted.push(first[1].path)
-  }
+  const info = await artifacts.add(
+    file,
+    { session: tab.session, user },
+    { fileName, mimeType, sizeBytes: bytes }
+  )
   publishSession(tab.control)
-  await Promise.all(evicted.map((path) => rm(path, { force: true })))
   return info
 }
 
@@ -783,6 +799,7 @@ async function attach(chrome: Chromium, id: string, owner: Owner, opener?: strin
   })
   try {
     await Promise.all([
+      hideLocation(cdp),
       cdp.send("Page.enable"),
       setupViewer(tab, cdp),
       cdp.send("Network.enable"),
@@ -817,7 +834,7 @@ async function attach(chrome: Chromium, id: string, owner: Owner, opener?: strin
 function dispatchInput(tab: Tab, stream: WebSocket, input: BrowserInput) {
   const send = (message: object) => stream.send(JSON.stringify(message))
   const down = input.action === "down"
-  if (down || input.type === "text") tab.privateWork = tab.unsaved = true
+  if (down || input.type === "text") tab.privateWork = true
   tab.input = stream
   const modifiers = () =>
     ["Alt", "Control", "Meta", "Shift"].reduce(
@@ -899,12 +916,12 @@ function pagesOf(control: Control) {
   return [...tabs.values().filter((tab) => tab.control === control)]
 }
 
-async function answerWithin<T>(reply: Promise<T>) {
+async function answerWithin<T>(reply: Promise<T>, ms = 3000) {
   const timeout = Promise.withResolvers<never>()
   const timer = setTimeout(
     () =>
       timeout.reject(new Error("The page is not responding. Wait for it to load, then try again.")),
-    3000
+    ms
   )
   return Promise.race([reply, timeout.promise]).finally(() => clearTimeout(timer))
 }
@@ -963,35 +980,56 @@ function watchFrames(tab: Tab) {
     .toArray()
 }
 
-async function usedPrivateField(tab: Tab, page: Page) {
+/** Closed shadow roots hide their fields from the page's own events, so follow each one directly. */
+async function watchClosedRoots(page: Page, contextId: number) {
+  const on = (objectId: string | undefined, functionDeclaration: string) =>
+    page.send("Runtime.callFunctionOn", { objectId, functionDeclaration })
+  for (;;) {
+    const { result: host } = await page.send("Runtime.evaluate", {
+      contextId,
+      expression: "nextClosedHost()",
+    })
+    const { objectId } = host
+    if (!objectId) return
+    const { node } = await page.send("DOM.describeNode", { objectId, depth: 1, pierce: true })
+    for (const { backendNodeId, shadowRootType } of node.shadowRoots ?? []) {
+      if (shadowRootType !== "closed") continue
+      const { object } = await page.send("DOM.resolveNode", {
+        backendNodeId,
+        executionContextId: contextId,
+      })
+      await on(object.objectId, "function () { watchRoot(this) }")
+    }
+    await on(objectId, "function () { closeHost(this) }")
+  }
+}
+
+/** Asks every document someone typed in, and whether any answered true. */
+async function anyDocument(tab: Tab, page: Page, expression: string) {
   const evaluate = (expression: string, contextId?: number) =>
     answerWithin(page.send("Runtime.evaluate", { contextId, expression }))
-  // The page reports private fields as they are used. Its reply follows any report still in flight.
+  // The page reports input as it happens. Its reply follows any report still in flight.
   await evaluate("0")
   const used = tab.privateContexts.get(page) ?? new Set()
+  let found = false
   for (const contextId of used) {
     try {
-      const { result } = await evaluate("hasPrivateInput()", contextId)
-      if (result.value !== false) return true
+      await answerWithin(watchClosedRoots(page, contextId))
+      const { result } = await evaluate(expression, contextId)
+      found ||= result.value !== false
     } catch (error) {
       if (used.has(contextId)) throw error
     }
   }
-  if (page === tab.cdp) return false
-  // A frame can be filled before it starts reporting.
-  const { result } = await evaluate(filledPrivateField)
-  return result.value !== false
+  return found
 }
 
-async function hasPrivateInput(tab: Tab) {
-  // A page nobody has used cannot hold private input, and may be too busy loading to answer.
-  const reported = tab.privateContexts.values().some((used) => used.size)
-  if (!tab.input && !tab.unsaved && !reported) return false
-  await drainInput(tab)
-  if (await usedPrivateField(tab, tab.cdp)) return true
+/** Runs a check on the page and its frames from other websites. */
+async function anyFrame(tab: Tab, check: (page: Page) => Promise<boolean>) {
+  if (await check(tab.cdp)) return true
   for (const { targetId, frame } of watchFrames(tab)) {
     try {
-      if (await usedPrivateField(tab, await answerWithin(frame))) return true
+      if (await check(await answerWithin(frame))) return true
     } catch (error) {
       if (tab.cdp.chrome.targets.has(targetId)) throw error
     }
@@ -999,17 +1037,72 @@ async function hasPrivateInput(tab: Tab) {
   return false
 }
 
-// Websites keep sign-ins in cookies that page scripts cannot read.
-async function readSignIns() {
-  const found = new Map<string, string>()
-  if (!browser) return found
-  const { cookies } = await (await browser).send("Storage.getCookies")
-  for (const { domain, path, name, value, httpOnly } of cookies)
-    if (httpOnly) found.set(JSON.stringify([domain, path, name]), value)
-  return found
+/** Whether a field a person typed in still holds something private. */
+async function hasPrivateInput(tab: Tab) {
+  // A page nobody has used cannot hold private input, and may be too busy loading to answer.
+  if (!tab.input && !tab.privateWork && tab.caller) return false
+  await drainInput(tab)
+  return anyFrame(tab, async (page) => {
+    if (await anyDocument(tab, page, `holdsEntry(${helps(tab)})`)) return true
+    if (page === tab.cdp) return false
+    // A frame can be filled before it starts reporting.
+    const { result } = await answerWithin(
+      page.send("Runtime.evaluate", { expression: filledPrivateField })
+    )
+    return result.value !== false
+  })
 }
 
-async function finishPrivateWork(control: Control) {
+/** Whether the page shows a private value, wherever it was entered. */
+async function showsSecret(tab: Tab, secrets: string[], source: Tab) {
+  if (!secrets.length) return false
+  const host = (page: Tab) => URL.parse(page.cdp.chrome.targets.get(page.id)?.url ?? "")?.hostname
+  return anyFrame(tab, (page) => answerWithin(holdsSecret(page, secrets), 10000)).catch((error) => {
+    // An unrelated page that is busy cannot have received the value.
+    if (tab.privateWork || tab === source || host(tab) === host(source)) throw error
+    return false
+  })
+}
+
+/** Keeps a person's unfinished input safe from cleanup, but not a page they only clicked. */
+async function refreshUnsaved(tab: Tab, check: "keepWork()" | "holdsWork()") {
+  if (!tab.unsaved) return
+  let held = false
+  const noted = anyFrame(tab, async (page) => {
+    held = (await anyDocument(tab, page, check)) || held
+    return false
+  })
+  tab.unsaved = await noted.then(
+    () => held,
+    () => !tab.closed
+  )
+}
+
+const secretsOf = (control: Control) =>
+  [...(privateValues.get(control)?.values() ?? [])].flatMap((values) => [...values.values()])
+
+/** A page that stays private can still be shared later, so its values are kept. */
+function forgetSecrets(control: Control) {
+  const entered = privateValues.get(control)
+  for (const page of entered?.keys() ?? []) if (page.closed || page.caller) entered?.delete(page)
+}
+
+const pageUrl = (tab: Tab) => tab.cdp.chrome.targets.get(tab.id)?.url ?? ""
+const identity = new Identity<Tab>(
+  (pages) => readSnapshot(pages.map((tab) => ({ cdp: tab.cdp, url: pageUrl(tab) }))),
+  pageUrl
+)
+
+/** Makes other conversations look again before acting on a website whose sign-in changed. */
+async function noticeSignIns(session: string) {
+  const controlled = [...controls].flatMap(([id, control]) => (control.paused ? [id] : []))
+  for (const tab of await identity.enter(session, controlled, tabs.values())) {
+    tab.signInChanged = true
+    invalidateReferences(tab)
+  }
+}
+
+async function finishPrivateWork() {
   if (browser) {
     // X11 has a second clipboard that middle-click pastes from any tab.
     const env = { DISPLAY: (await browser).display }
@@ -1019,28 +1112,11 @@ async function finishPrivateWork(control: Control) {
       )
     )
   }
-  const before = signIns.get(control)
-  signIns.delete(control)
-  const after = before && (await readSignIns().catch(() => undefined))
-  if (!after) return
-  const domains = new Set<string>()
-  for (const key of new Set([...before.keys(), ...after.keys()]))
-    if (before.get(key) !== after.get(key)) domains.add(JSON.parse(key)[0].replace(/^\./, ""))
-  for (const tab of tabs.values()) {
-    if (tab.control === control) continue
-    const host = URL.parse(tab.cdp.chrome.targets.get(tab.id)?.url ?? "")?.hostname
-    if (!domains.values().some((domain) => host === domain || host?.endsWith("." + domain)))
-      continue
-    tab.signInChanged = true
-    invalidateReferences(tab)
-  }
 }
 
 async function beginControl(control: Control, session: string, viewer: string) {
   const changed = await control.begin(viewer, async () => {
-    const known = readSignIns()
-      .then((found) => signIns.set(control, found))
-      .catch(() => {})
+    const known = noticeSignIns(session).catch(() => {})
     const ready = pagesOf(control).map(async (tab) => {
       if (tab.recording)
         await stopRecording(tab, AbortSignal.timeout(5000)).catch(() => {
@@ -1055,7 +1131,7 @@ async function beginControl(control: Control, session: string, viewer: string) {
         for (const [page, used] of tab.privateContexts)
           for (const contextId of used)
             void page
-              .send("Runtime.evaluate", { contextId, expression: "forgetPrivateInput()" })
+              .send("Runtime.evaluate", { contextId, expression: "forgetEntries()" })
               .catch(() => {})
       watchFrames(tab)
     })
@@ -1085,7 +1161,11 @@ function offerSignIns(control: Control, viewer: string) {
 
 /** Ends control once its last page closed, because no page is left to return it from. */
 async function releaseWithoutPages(control: Control, viewer: string) {
-  if (!pagesOf(control).length) await control.release(viewer, () => finishPrivateWork(control))
+  if (pagesOf(control).length) return
+  await control.release(viewer, async () => {
+    await finishPrivateWork()
+    forgetSecrets(control)
+  })
 }
 
 async function signIn(tab: Tab, viewer: string | null, input: BrowserRequest) {
@@ -1101,12 +1181,24 @@ async function signIn(tab: Tab, viewer: string | null, input: BrowserRequest) {
     try {
       const status = await login.useAssigned()
       if (status === "help") tab.help = login
-    } catch {
+    } catch (error) {
+      if (error instanceof LoginsUnavailable) throw error
       await closeTab(tab)
-      throw new Error("Sign-in could not finish privately. The page was closed.")
     } finally {
-      await control.release(owner, () => finishPrivateWork(control))
+      await control.release(owner, async () => {
+        const secrets = [...login.secrets]
+        login.secrets.clear()
+        for (const page of pagesOf(control)) {
+          const exposed = await showsSecret(page, secrets, tab)
+            .then((shows) => shows || (page.privateWork && forgetHistory(page).then(() => false)))
+            .catch(() => true)
+          if (exposed) await closeTab(page)
+          else page.privateWork = false
+        }
+        await finishPrivateWork()
+      })
     }
+    if (tab.closed) throw new Error("Sign-in could not finish privately. The page was closed.")
     return
   }
 
@@ -1123,6 +1215,9 @@ async function signIn(tab: Tab, viewer: string | null, input: BrowserRequest) {
       } catch {
         await closeTab(tab)
         throw new Error("Sign-in could not finish privately. The page was closed.")
+      } finally {
+        for (const secret of login.secrets) valuesIn(tab).set(secret, secret)
+        login.secrets.clear()
       }
     },
     Infinity,
@@ -1163,6 +1258,7 @@ async function returnPage(tab: Tab, helped: boolean) {
   await resetInput(tab)
   await fit(tab, viewport)
   invalidateReferences(tab)
+  await refreshUnsaved(tab, "keepWork()")
   tab.privateWork = false
 }
 
@@ -1173,14 +1269,23 @@ async function releaseControl(tab: Tab, viewer: string, share = false) {
     for (const page of returned) {
       if (page.dialog) throw new Error("Answer the dialog before returning control.")
       if (await hasPrivateInput(page))
-        throw new Error("Finish signing in or clear private fields before returning control.")
+        throw new Error(
+          "Finish signing in or clear private fields, including any codes, before returning control."
+        )
     }
+    const secrets = secretsOf(tab.control)
+    for (const page of returned)
+      if (await showsSecret(page, secrets, tab))
+        throw new Error(
+          "A page still shows a password or code you entered. Clear it or leave that page before returning control."
+        )
     for (const page of pages) {
       if (returned.includes(page)) await returnPage(page, page === tab || page.privateWork)
       else if (!page.dialog) await resetInput(page)
     }
-    await finishPrivateWork(tab.control)
+    await finishPrivateWork()
     if (share && !tab.closed) tab.caller ??= tab.session
+    forgetSecrets(tab.control)
   })
   if (share && (tab.closed || !tab.caller))
     throw new Error(
@@ -1192,16 +1297,21 @@ async function expirePrivateWork(control: Control, session: string) {
   const pages = pagesOf(control)
   const callers = expired.get(session) ?? new Set()
   for (const { caller } of pages) if (caller) callers.add(caller)
+  const secrets = secretsOf(control)
+  const used = pages.find((page) => page.privateWork)
   for (const tab of pages) {
     // Keep a page the user opened, but take it back from the agent.
     if (tab.user && tab.privateWork) tab.caller = undefined
     const discard = tab.caller
-      ? tab.privateWork || !!tab.dialog
+      ? tab.privateWork ||
+        !!tab.dialog ||
+        (await showsSecret(tab, secrets, used ?? tab).catch(() => true))
       : await hasPrivateInput(tab).catch(() => true)
     if (!discard && tab.caller) await returnPage(tab, true).catch(() => closeTab(tab))
     if (discard) await closeTab(tab)
   }
-  await finishPrivateWork(control)
+  await finishPrivateWork()
+  forgetSecrets(control)
   if (callers.size) expired.set(session, callers)
 }
 
@@ -1259,13 +1369,19 @@ async function readPage(
     extra.accessibilityTree = renderReferences(tree.slice(start, end), refs, ids)
   }
 
-  if (input.text || input.offset || scope) {
+  const terms = input.operation === "snapshot" ? input.values : undefined
+  if (terms || input.text || input.offset || scope) {
     // Partial reads leave the revision alone, so the next action still
     // reports every change since the last read of the whole page.
     const { snapshot: tree, refs: ids }: { snapshot: string; refs: Record<string, unknown> } =
       await command("snapshot", { ...options, selector: scope })
     const content = shortenData(tree)
-    show(input.text ? findText(content, input.text) : content, ids, input.offset ?? 0)
+    if (terms) {
+      // All the terms in a confirmation must come from the same page state.
+      const matches = terms.map((term) => findText(content, term))
+      if (matches.includes("")) throw new Error("The page no longer shows all the quoted terms.")
+      show(matches.join("\n"), ids, 0)
+    } else show(input.text ? findText(content, input.text) : content, ids, input.offset ?? 0)
   } else {
     const read = async (full: boolean): Promise<Snapshot> =>
       (await command("snapshot", { ...options, delta: true, full })).snapshot
@@ -1430,7 +1546,8 @@ async function perform(
       let address = input.url
       if (input.port)
         address = `${input.protocol ?? "http"}://localhost:${input.port}${input.path ?? "/"}`
-      if (!address && input.operation === "open") break
+      const located = input.latitude !== undefined || input.longitude !== undefined
+      if (!address && input.operation === "open" && !located) break
       if (!address) throw new Error("Supply a URL or development server port")
       if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(address)) {
         const local = /^(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(address)
@@ -1445,8 +1562,14 @@ async function perform(
       }
       tab.cdp.chrome.on("Browser.downloadWillBegin", onDownload)
       try {
-        return await load("navigate", { url: url.href, waitUntil: "domcontentloaded" })
+        if (located) await shareLocation(tab.cdp, url, input)
+        const loaded = await load("navigate", { url: url.href, waitUntil: "domcontentloaded" })
+        if (located && !sharesLocation(tab.cdp))
+          tab.error ??=
+            "The website moved to a different address, so the location was not shared. Open the new address with the location."
+        return loaded
       } catch (error) {
+        if (located) await clearLocation(tab.cdp)
         // Chromium aborts a navigation that turns into a download, then announces the download.
         if (!(error instanceof Error && error.message.includes("net::ERR_ABORTED"))) throw error
         if (!(await Promise.race([download.promise, delay(500, false)]))) throw error
@@ -1631,7 +1754,6 @@ async function openManualTab(session: string, viewer: string, signal: AbortSigna
     const tab = await openTab({ session, user: userOf(viewer), control }, signal)
     awaitReturn(control, session, viewer)
     offerSignIns(control, viewer)
-    if (!signIns.get(control)?.size) signIns.set(control, await readSignIns())
     return tab
   } catch (error) {
     if (changed) await control.release(viewer, async () => {})
@@ -1653,11 +1775,39 @@ export function retained(tab: Tab) {
     !!tab.user ||
     (!!tab.help && !tab.finished) ||
     tab.kept ||
-    tab.unsaved ||
+    (tab.unsaved && Date.now() - tab.used < unsavedTabMs) ||
     !!tab.recording ||
     tab.transfers > 0 ||
     tab.control.paused
   )
+}
+
+const progress = new WeakMap<Download, { received: number; at: number }>()
+
+/**
+ * Whether sleep would cut off work. Stalled downloads and idle viewers stop counting, so neither
+ * keeps the agent awake forever.
+ */
+export function active() {
+  const since = Date.now() - idleTabMs
+  const transfers = new Map<Tab, number>()
+  let downloading = false
+  for (const download of pending.values()) {
+    const { tab, received } = download
+    transfers.set(tab, (transfers.get(tab) ?? 0) + 1)
+    let last = progress.get(download)
+    if (last?.received !== received) {
+      last = { received, at: Date.now() }
+      progress.set(download, last)
+    }
+    downloading ||= last.at > since
+  }
+  if (downloading) return true
+  return tabs.values().some((tab) => {
+    const uploading = tab.transfers > (transfers.get(tab) ?? 0)
+    const controlled = tab.control.viewer !== null && tab.used > since
+    return !!tab.recording || uploading || controlled
+  })
 }
 
 async function finish(session: string, caller: string) {
@@ -1665,6 +1815,10 @@ async function finish(session: string, caller: string) {
   const owned = [...tabs.values()].filter((tab) => tab.session === session && tab.caller === caller)
   const closing = owned.map(async (tab) => {
     tab.finished = true
+    // A finished task records nothing more. The video joins the session's downloads.
+    if (tab.recording)
+      await tab.control.run(null, () => stopRecording(tab), Infinity, tab.id).catch(() => {})
+    await refreshUnsaved(tab, "holdsWork()")
     if (retained(tab)) return
     const close = async () => {
       if (!tab.closed && !retained(tab)) await closeTab(tab)
@@ -1686,12 +1840,7 @@ async function closeSession(session: string, caller: string) {
   controls.delete(session)
   expired.delete(session)
   cancelDownloads(session)
-  for (const [id, file] of artifacts) {
-    if (file.session !== session) continue
-    artifacts.delete(id)
-    artifactBytes -= file.info.sizeBytes
-    await rm(file.path, { force: true })
-  }
+  for (const [id, file] of artifacts) if (file.session === session) await artifacts.drop(id)
 }
 
 // The user's own pages are only chosen by ID, so unrelated work cannot replace them.
@@ -1821,6 +1970,7 @@ async function interact(
     signal.throwIfAborted()
     if (tab.dialog && !["dialog", "snapshot", "close"].includes(input.operation))
       throw new Error("Answer the pending browser dialog first")
+    if (!viewer) await noticeSignIns(tab.session)
     if (["open", "navigate", "reload", "snapshot"].includes(input.operation))
       tab.signInChanged = false
     else if (!viewer && tab.signInChanged && input.operation !== "close")

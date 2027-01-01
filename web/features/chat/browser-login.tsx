@@ -93,8 +93,8 @@ export function BrowserLogin({ login, busy, action, onInspect }: BrowserLoginPro
       )}
       {manual && <p>Complete verification on the site, then return control to the agent.</p>}
       <p className="text-xs leading-relaxed text-muted-foreground">
-        The agent can’t see what you enter. Everyone who uses this agent can use the signed-in
-        account.
+        The agent is paused. Check what’s visible before you return control. Anyone who uses this
+        agent can use the signed-in account.
       </p>
       <div className="flex flex-wrap items-center justify-end gap-1">
         <Button

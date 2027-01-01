@@ -1,9 +1,10 @@
 "use client"
 
-import type { ReactNode } from "react"
+import type { ComponentProps, ReactNode } from "react"
 import { ArrowDownToLine, ChevronDown, ChevronRight, Globe, Minus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type { Activity, BrowserEntry } from "@/features/transcript/timeline"
+import { WorkGroup } from "@/features/transcript/work"
 import { formatByteSize } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import {
@@ -14,7 +15,7 @@ import {
   StopRecording,
 } from "./browser-controls"
 import { BrowserLogin } from "./browser-login"
-import { useBrowserSession } from "./browser-session"
+import { useBrowserSession, type BrowserActivity } from "./browser-session"
 
 const quietRow =
   "flex min-h-8 max-w-full items-center gap-1.5 rounded-lg text-sm text-muted-foreground"
@@ -34,8 +35,20 @@ function summary({ sites, outcome }: BrowserEntry) {
   }
 }
 
-export function BrowserCard({ entry }: { entry: BrowserEntry }) {
-  if (entry.live) return <LiveBrowser label={entry.label} />
+type Details = Pick<ComponentProps<typeof WorkGroup>, "scope" | "onAgentFileOpen">
+
+export function BrowserCard({ entry, ...details }: Details & { entry: BrowserEntry }) {
+  const { step, progress, parts, running, live } = entry
+  if (live)
+    return (
+      <LiveBrowser activity={{ step, progress }}>
+        {parts.length ? (
+          <WorkGroup parts={parts} active={running} title={step} openTitle="Steps" {...details} />
+        ) : null}
+      </LiveBrowser>
+    )
+  if (parts.length)
+    return <WorkGroup parts={parts} active={false} title={summary(entry)} {...details} />
   return (
     <p className={quietRow}>
       <Globe aria-hidden className="size-4 shrink-0" />
@@ -50,10 +63,10 @@ export function BrowserCard({ entry }: { entry: BrowserEntry }) {
 export function DelegatedBrowser({ task, since }: NonNullable<Activity["delegated"]>) {
   const { tabs } = useBrowserSession()
   const browsing = tabs.some((tab) => !tab.manual && (tab.reveal ?? 0) > since)
-  return browsing ? <LiveBrowser label={task} /> : null
+  return browsing ? <LiveBrowser activity={{ step: "Browsing", progress: task }} /> : null
 }
 
-function LiveBrowser({ label }: { label: string }) {
+function LiveBrowser({ activity, children }: { activity: BrowserActivity; children?: ReactNode }) {
   const {
     agentName,
     tab,
@@ -75,7 +88,7 @@ function LiveBrowser({ label }: { label: string }) {
     recording,
     downloadingBytes,
   } = useBrowserSession()
-  const status = browserStatus({ tab, isPrivate, controlling, agentName, activity: { label } })
+  const status = browserStatus({ tab, isPrivate, controlling, agentName, activity })
   const needsHelp = Boolean(tab?.needsHelp) && !controlling && !isPrivate
   const waiting = isPrivate || controlling || needsHelp
   // Taking control needs a connected viewer, so a page asking for help stays in view.
@@ -93,7 +106,7 @@ function LiveBrowser({ label }: { label: string }) {
       <div className="flex max-w-full items-center gap-1">
         <button
           type="button"
-          aria-label={`Show browser preview. ${label}`}
+          aria-label={`Show browser preview. ${status.title}`}
           className={cn(
             quietRow,
             "-ml-1.5 min-w-0 px-1.5 outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
@@ -101,7 +114,7 @@ function LiveBrowser({ label }: { label: string }) {
           onClick={() => setFolded(false)}
         >
           {isRecording ? <RecordingDot /> : <LiveDot />}
-          <span className="truncate">{label}</span>
+          <span className="truncate">{status.title}</span>
           <ChevronDown aria-hidden className="size-4 shrink-0" />
         </button>
         <StopRecording />
@@ -218,6 +231,7 @@ function LiveBrowser({ label }: { label: string }) {
         </Button>
       ) : null}
       {!fullscreen && <div ref={setApprovalSlot} className="not-empty:mt-2.5" />}
+      {children ? <div className={cn(framed && "-mb-1 px-1 pt-1.5")}>{children}</div> : null}
     </section>
   )
 }

@@ -274,36 +274,40 @@ func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns, ag
 	return RunSummary(existing), nil
 }
 
-// CreateDirectRun creates one workflow run outside any schedule. apiKeyID
-// names the webhook key that started it. Empty means a person started it.
-// A non-empty key names the run, so retrying with the same key, inputs and
-// timeout returns the run the first attempt created. A non-empty continues
-// names the failed run to continue.
-func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID, key string, delivery *agentzv1alpha1.WorkflowDelivery, continues string) (gatewayapi.WorkflowRunSummary, error) {
-	current, err := inputworkflow.ActiveDefinition(ctx, k8sClient, ns, agtName, wfName)
+// CreateDirectRun creates a run that DirectRun built, or returns the one that
+// already has its name. A non-empty continues names the failed run to continue.
+func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, run *agentzv1alpha1.WorkflowRun, continues string) (gatewayapi.WorkflowRunSummary, error) {
+	agent, workflow := run.Spec.AgentName, run.Spec.WorkflowName
+	current, err := inputworkflow.ActiveDefinition(ctx, k8sClient, run.Namespace, agent, workflow)
 	if err != nil {
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
 	owner := metav1.NewControllerRef(current, agentzv1alpha1.SchemeGroupVersion.WithKind("Workflow"))
-	run := DirectRun(ns, agtName, wfName, *owner, inputs, timeoutSeconds, apiKeyID, key, delivery)
+	run.OwnerReferences = []metav1.OwnerReference{*owner}
 	if continues != "" {
 		if err := ContinueRun(ctx, k8sClient, run, continues); err != nil {
 			return gatewayapi.WorkflowRunSummary{}, err
 		}
 	}
 	summary, err := createRun(ctx, k8sClient, run)
-	if key == "" || !apierrors.IsAlreadyExists(err) {
+	if !apierrors.IsAlreadyExists(err) {
 		return summary, err
 	}
-	existing, lookupErr := KeyedRun(ctx, k8sClient, ns, agtName, wfName, inputs, timeoutSeconds, key)
-	if lookupErr != nil || existing == nil {
-		return gatewayapi.WorkflowRunSummary{}, cmp.Or(lookupErr, err)
+	existing := &agentzv1alpha1.WorkflowRun{}
+	if getErr := k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(run), existing); getErr != nil {
+		return gatewayapi.WorkflowRunSummary{}, getErr
 	}
-	return *existing, nil
+	if existing.Spec.AgentName != agent || existing.Spec.WorkflowName != workflow {
+		return gatewayapi.WorkflowRunSummary{}, err
+	}
+	return RunSummary(existing), nil
 }
 
-// DirectRun builds a run outside any schedule, as CreateDirectRun creates it.
-func DirectRun(ns, agtName, wfName string, owner metav1.OwnerReference, inputs []byte, timeoutSeconds int32, apiKeyID, key string, delivery *agentzv1alpha1.WorkflowDelivery) *agentzv1alpha1.WorkflowRun {
+// DirectRun builds a run outside any schedule, which its workflow does not own
+// yet. apiKeyID names the webhook key that started it. Empty means a person
+// started it. A non-empty key names the run, so a retry with the same key,
+// inputs and timeout finds the run the first attempt created.
+func DirectRun(ns, agtName, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID, key string, delivery *agentzv1alpha1.WorkflowDelivery) *agentzv1alpha1.WorkflowRun {
 	name := runName(wfName, rand.Text())
 	if key != "" {
 		name = keyedRunName(agtName, wfName, inputs, timeoutSeconds, key)
@@ -314,9 +318,8 @@ func DirectRun(ns, agtName, wfName string, owner metav1.OwnerReference, inputs [
 			Kind:       "WorkflowRun",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            name,
-			Namespace:       ns,
-			OwnerReferences: []metav1.OwnerReference{owner},
+			Name:      name,
+			Namespace: ns,
 		},
 		Spec: agentzv1alpha1.WorkflowRunSpec{
 			Delivery:       delivery,
@@ -337,6 +340,10 @@ func DirectRun(ns, agtName, wfName string, owner metav1.OwnerReference, inputs [
 // ContinueRun makes run, which its workflow already owns, continue the failed
 // run called name with the same inputs. Both must belong to one workflow and
 // report to one conversation, so a run never reveals another chat's work.
+//
+// The failed run names its continuation, so only one can ever be created and two
+// requests cannot both repeat its effects. That continuation can be continued
+// however it ended short, or a canceled one would leave no way to go on.
 func ContinueRun(ctx context.Context, reader ctrlclient.Reader, run *agentzv1alpha1.WorkflowRun, name string) error {
 	reject := func(path, reason string) error {
 		fields := field.ErrorList{field.Invalid(field.NewPath("spec", path), name, reason)}
@@ -359,13 +366,26 @@ func ContinueRun(ctx context.Context, reader ctrlclient.Reader, run *agentzv1alp
 	if !sameWorkflow || from.SessionID != to.SessionID || from.Generation != to.Generation {
 		return reject("continue_run", "must name a run of this workflow that reported to this conversation")
 	}
-	phase := failed.Status.Phase
-	ended := phase == agentzv1alpha1.WorkflowRunPhaseFailed || phase == agentzv1alpha1.WorkflowRunPhaseUnacked
-	if !ended || failed.Status.SessionID == "" || !failed.DeletionTimestamp.IsZero() {
+	earlier := failed.Annotations[agentzv1alpha1.WorkflowRunAnnotationContinues]
+	ended := false
+	switch failed.Status.Phase {
+	case agentzv1alpha1.WorkflowRunPhaseFailed, agentzv1alpha1.WorkflowRunPhaseUnacked:
+		ended = true
+	case agentzv1alpha1.WorkflowRunPhaseCanceled:
+		ended = earlier != ""
+	}
+	record := failed.Name
+	if failed.Status.SessionID == "" {
+		// It never started, so the work is still where the earlier run left it.
+		record = earlier
+	}
+	if !ended || record == "" || !failed.DeletionTimestamp.IsZero() {
 		return reject("continue_run", "must name a run that started and then failed")
 	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "continue\n%s", failed.UID))
+	run.Name = runName(run.Spec.WorkflowName, base32.StdEncoding.EncodeToString(sum[:]))
 	run.Spec.Inputs = *failed.Spec.Inputs.DeepCopy()
-	metav1.SetMetaDataAnnotation(&run.ObjectMeta, agentzv1alpha1.WorkflowRunAnnotationContinues, failed.Name)
+	metav1.SetMetaDataAnnotation(&run.ObjectMeta, agentzv1alpha1.WorkflowRunAnnotationContinues, record)
 	return nil
 }
 

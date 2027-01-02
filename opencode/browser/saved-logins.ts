@@ -19,7 +19,7 @@ export class LoginsUnavailable extends Error {
 
 async function requestLogins(method: "GET" | "POST", path: string, host: string) {
   const { LOGINS_CA_PATH, LOGINS_TOKEN_PATH, LOGINS_URL } = process.env
-  if (!LOGINS_CA_PATH || !LOGINS_TOKEN_PATH) throw new Error("not configured")
+  if (!LOGINS_URL || !LOGINS_CA_PATH || !LOGINS_TOKEN_PATH) throw new Error("not configured")
   const url = new URL(path, LOGINS_URL)
   if (url.protocol !== "https:") throw new Error("not HTTPS")
   url.searchParams.set("host", host)
@@ -59,7 +59,6 @@ async function readLogins<T>(
 
 /** Resolves the only login assigned to a host. Throws LoginsUnavailable when that is unknown. */
 export async function assignedLogin(host: string) {
-  if (!process.env.LOGINS_URL) return
   const logins = await readLogins(zAssigned, "GET", "/logins", host)
   if (logins?.length !== 1) return
   return readLogins(zCredential, "POST", `/logins/${encodeURIComponent(logins[0].name)}`, host)

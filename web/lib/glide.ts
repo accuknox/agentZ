@@ -4,7 +4,7 @@ const nextFrame = () => new Promise(requestAnimationFrame)
 
 /** Moves between two layouts in one motion. */
 export function glide(change: () => void) {
-  if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
     change()
     return
   }

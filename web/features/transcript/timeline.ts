@@ -309,40 +309,47 @@ function renderContent(
 
 export const signInStep = "Signing in"
 
-// While it runs and once it is done. The card shows the site beside these.
-const browserSteps: Record<string, [string, string]> = {
-  open: ["Opening page", "Opened page"],
-  snapshot: ["Reading page", "Read page"],
-  screenshot: ["Looking at page", "Looked at page"],
-  wait_for: ["Waiting for page", "Waited for page"],
-  dialog: ["Answering dialog", "Answered dialog"],
-  login: [signInStep, "Signed in"],
-  close: ["Closing page", "Closed page"],
-  status: ["Checking browser", "Checked browser"],
-  recording_start: ["Starting recording", "Started recording"],
-  recording_stop: ["Saving recording", "Saved recording"],
-  back: ["Going back", "Went back"],
-  forward: ["Going forward", "Went forward"],
-  reload: ["Reloading page", "Reloaded page"],
-  click: ["Clicking", "Clicked"],
-  type: ["Typing", "Typed"],
-  hover: ["Pointing", "Pointed"],
-  select: ["Choosing an option", "Chose an option"],
-  check: ["Ticking a box", "Ticked a box"],
-  uncheck: ["Clearing a box", "Cleared a box"],
-  drag: ["Dragging", "Dragged"],
-  upload: ["Uploading files", "Uploaded files"],
-  press: ["Pressing a key", "Pressed a key"],
-  scroll: ["Scrolling", "Scrolled"],
+type BrowserLabels = [active: string, done: string]
+const browserSteps: Record<string, BrowserLabels | Record<string, BrowserLabels>> = {
+  preview_open: ["Opening page", "Opened page"],
+  preview_snapshot: ["Reading page", "Read page"],
+  preview_screenshot: ["Looking at page", "Looked at page"],
+  preview_wait_for: ["Waiting for page", "Waited for page"],
+  preview_dialog: ["Answering dialog", "Answered dialog"],
+  preview_login: [signInStep, "Signed in"],
+  preview_close: ["Closing page", "Closed page"],
+  preview_status: ["Checking browser", "Checked browser"],
+  preview_recording_start: ["Starting recording", "Started recording"],
+  preview_recording_stop: ["Saving recording", "Saved recording"],
+  preview_click: ["Clicking", "Clicked"],
+  preview_type: ["Typing", "Typed"],
+  preview_scroll: ["Scrolling", "Scrolled"],
+  preview_steps: ["Running steps", "Ran steps"],
+  preview_navigate: {
+    back: ["Going back", "Went back"],
+    forward: ["Going forward", "Went forward"],
+    reload: ["Reloading page", "Reloaded page"],
+  },
+  preview_act: {
+    hover: ["Pointing", "Pointed"],
+    select: ["Choosing an option", "Chose an option"],
+    check: ["Ticking a box", "Ticked a box"],
+    uncheck: ["Clearing a box", "Cleared a box"],
+    drag: ["Dragging", "Dragged"],
+    upload: ["Uploading files", "Uploaded files"],
+    press: ["Pressing a key", "Pressed a key"],
+  },
 }
-const browserPrefix = "preview_"
-export const isBrowserTool = (name: string) => name.startsWith(browserPrefix)
+
+export const isBrowserTool = (name: string) => Object.hasOwn(browserSteps, name)
 
 function browserStep({ name, state }: SessionMessageAssistantTool) {
-  const input = state.status === "streaming" ? {} : state.input
-  const action = toolText.safeParse(input.action ?? input.to)
-  const [active, done] = (action.success && browserSteps[action.data]) ||
-    browserSteps[name.slice(browserPrefix.length)] || ["Working on page", "Worked on page"]
+  let labels = browserSteps[name]
+  if (labels && !Array.isArray(labels) && state.status !== "streaming") {
+    const action = name === "preview_navigate" ? state.input.to : state.input.action
+    if (typeof action === "string" && Object.hasOwn(labels, action)) labels = labels[action]
+  }
+  const [active, done] = Array.isArray(labels) ? labels : ["Working on page", "Worked on page"]
   switch (state.status) {
     case "completed":
       return done
@@ -389,11 +396,7 @@ function trackBrowser(
     if (state.status !== "completed") continue
     reached = true
     if (state.metadata?.stopped) entry.outcome = "partial"
-    // Earlier chats only recorded the address the agent asked for.
-    const reported = toolText.safeParse(state.metadata?.site)
-    const url = toolText.safeParse(state.input.url)
-    const address = url.success && URL.canParse(url.data) ? new URL(url.data).host : undefined
-    const site = reported.data ?? address
+    const site = toolText.safeParse(state.metadata?.site).data
     if (site) entry.sites = [...new Set([...entry.sites, site.replace(/^www\./, "")])]
   }
   return entry

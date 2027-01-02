@@ -236,9 +236,7 @@ export function useBrowser({
     setChoice({ id, revealed })
     if (url) setNavigating((current) => ({ ...current, [id]: { url } }))
     if (!held) setSwitching("take")
-    const result = await inTurn(() =>
-      request({ operation: "open", reuseExistingTab: false, ...size })
-    )
+    const result = await inTurn(() => request({ operation: "open", ...size }))
     const opened = result?.tabId
     if (opened) {
       openedTabs.current.set(id, opened)

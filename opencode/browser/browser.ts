@@ -115,8 +115,8 @@ export async function operate(
   }
 
   let tab = findTab(session, caller, input, viewer)
-  let opens = operation === "navigate" && !tab && !input.tabId
-  if (operation === "open") opens = !!viewer || !tab || input.reuseExistingTab === false
+  const opens =
+    operation === "open" && (viewer !== null || !tab || input.reuseExistingTab === false)
   let release: (() => void) | undefined
   if (opens)
     release = await capacity.acquire(

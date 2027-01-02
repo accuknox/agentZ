@@ -12,7 +12,7 @@ const zSaved = z.object({
   expires: z.number(),
   info: zBrowserArtifact,
 })
-export type Artifact = z.infer<typeof zSaved> & { path: string }
+type Artifact = z.infer<typeof zSaved> & { path: string }
 
 /**
  * Downloads, recordings and screenshots, kept on the agent's volume so they survive a restart

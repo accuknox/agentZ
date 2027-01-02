@@ -1,5 +1,5 @@
-import { LockKeyhole } from "lucide-react"
-import { useId, useRef } from "react"
+import { useId, useLayoutEffect, useRef, useState } from "react"
+import { LoadingButton } from "@/components/interior/loading-button"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import type { BrowserRequest, BrowserTab } from "@/lib/gateway/client"
@@ -11,97 +11,105 @@ type BrowserLoginProps = {
   onInspect: () => void
 }
 
+/** Every step of a sign-in shares one form, so the next step replaces fields in place. */
 export function BrowserLogin({ login, busy, action, onInspect }: BrowserLoginProps) {
-  const secretId = useId()
+  const id = useId()
+  const form = useRef<HTMLFormElement>(null)
   const username = useRef<HTMLInputElement>(null)
   const password = useRef<HTMLInputElement>(null)
   const code = useRef<HTMLInputElement>(null)
-  const { attemptId, kind, origin } = login
+  const continued = useRef(false)
+  const [submitting, setSubmitting] = useState(false)
+  const { attemptId, kind } = login
   const manual = kind === "manual"
+
+  useLayoutEffect(() => {
+    form.current?.scrollIntoView({ block: "nearest" })
+    if (password.current) password.current.value = ""
+    if (code.current) code.current.value = ""
+    // Opening by itself must not take the person's place in chat. Their answer moves them on.
+    const next = username.current?.value ? password.current : (username.current ?? code.current)
+    if (continued.current) next?.focus({ preventScroll: true })
+    continued.current = false
+  }, [attemptId])
 
   return (
     <form
-      key={attemptId}
-      aria-label="Private sign-in"
+      ref={form}
+      aria-label="Sign in"
+      aria-busy={submitting}
       autoComplete="off"
-      className="w-full min-w-0 space-y-3 rounded-2xl border bg-background p-4 text-sm"
+      className="relative flex min-w-0 flex-col gap-3 bg-background px-3.5 py-2.5 text-sm motion-safe:animate-in motion-safe:duration-150 motion-safe:fade-in"
       onSubmit={(event) => {
         event.preventDefault()
         if (busy || manual) return
-        const request: BrowserRequest = {
+        continued.current = true
+        setSubmitting(true)
+        void action({
           operation: "submitLogin",
           attemptId,
           username: username.current?.value,
           password: password.current?.value,
           code: code.current?.value,
-        }
-        event.currentTarget.reset()
-        void action(request)
+        }).finally(() => setSubmitting(false))
       }}
     >
-      <header className="flex items-center gap-3">
-        <LockKeyhole className="size-4 shrink-0 text-muted-foreground" />
-        <div className="min-w-0 flex-1">
-          <p className="font-medium">
-            {kind === "code" ? "Verify your account" : "Sign in to continue"}
-          </p>
-          <p dir="ltr" className="text-xs break-all text-muted-foreground">
-            {origin}
-          </p>
-        </div>
-        <span className="rounded-full bg-muted px-2 py-1 text-xs font-medium">Private</span>
-      </header>
-      {kind === "password" && (
-        <>
-          <label className="block space-y-1">
-            <span>Email or username</span>
-            <Input
-              ref={username}
-              required
-              disabled={busy}
-              maxLength={1024}
-              autoCapitalize="none"
-              spellCheck={false}
-            />
-          </label>
+      <div className="my-auto space-y-3">
+        {kind === "password" && (
+          <>
+            <div className="space-y-1">
+              <label htmlFor={`${id}-username`}>Email or username</label>
+              <Input
+                id={`${id}-username`}
+                ref={username}
+                placeholder="Enter your email or username"
+                required
+                readOnly={busy}
+                maxLength={1024}
+                autoCapitalize="none"
+                spellCheck={false}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor={`${id}-password`}>Password</label>
+              <Input
+                id={`${id}-password`}
+                ref={password}
+                placeholder="Enter your password"
+                type="password"
+                required
+                readOnly={busy}
+                maxLength={4096}
+              />
+            </div>
+          </>
+        )}
+        {kind === "code" && (
           <div className="space-y-1">
-            <label htmlFor={secretId}>Password</label>
+            <label htmlFor={`${id}-code`}>Verification code</label>
             <Input
-              id={secretId}
-              ref={password}
+              id={`${id}-code`}
+              ref={code}
+              placeholder="Enter the code"
               type="password"
               required
-              disabled={busy}
-              maxLength={4096}
+              readOnly={busy}
+              maxLength={128}
+              autoComplete="one-time-code"
             />
           </div>
-        </>
-      )}
-      {kind === "code" && (
-        <div className="space-y-1">
-          <label htmlFor={secretId}>Verification code</label>
-          <Input
-            id={secretId}
-            ref={code}
-            type="password"
-            required
-            disabled={busy}
-            maxLength={128}
-            autoComplete="one-time-code"
-          />
-        </div>
-      )}
-      {manual && <p>Complete verification on the site, then return control to the agent.</p>}
-      <p className="text-xs leading-relaxed text-muted-foreground">
-        The agent is paused. Check what’s visible before you return control. Anyone who uses this
-        agent can use the signed-in account.
-      </p>
-      <div className="flex flex-wrap items-center justify-end gap-1">
+        )}
+        {manual && <p>Finish on the site, then release control.</p>}
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          Anyone who uses this agent can use the signed-in account.
+        </p>
+      </div>
+      <div className="flex items-center justify-end gap-1">
         <Button
           type="button"
           size="sm"
           variant="ghost"
-          className="mr-auto"
+          className="mr-auto -ml-2.5"
           disabled={busy}
           onClick={() => void action({ operation: "cancelLogin", attemptId })}
         >
@@ -117,9 +125,15 @@ export function BrowserLogin({ login, busy, action, onInspect }: BrowserLoginPro
           View site
         </Button>
         {!manual && (
-          <Button type="submit" size="sm" disabled={busy}>
+          <LoadingButton
+            type="submit"
+            size="sm"
+            className="disabled:opacity-100"
+            pending={submitting}
+            pendingLabel={kind === "code" ? "Verifying" : "Signing in"}
+          >
             {kind === "code" ? "Verify" : "Sign in"}
-          </Button>
+          </LoadingButton>
         )}
       </div>
     </form>

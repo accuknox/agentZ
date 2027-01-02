@@ -27,7 +27,6 @@
 !opencode/
 !opencode/browser/
 !opencode/browser/*.ts
-!opencode/browser/agent-browser.patch
 !opencode/browser/package.json
 !opencode/browser/bun.lock
 !opencode/config/

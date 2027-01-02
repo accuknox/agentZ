@@ -45,7 +45,8 @@ func continueRun(t *testing.T, edit editRuns) (next, failed *agentzv1alpha1.Work
 	return next, failed, ContinueRun(t.Context(), k8s, next, "report-1")
 }
 
-// TestContinueRunKeepsInputs reuses the inputs of the run it continues.
+// TestContinueRunKeepsInputs reuses the inputs of the run it continues, under
+// one name for every request, so its effects are never repeated twice.
 func TestContinueRunKeepsInputs(t *testing.T) {
 	t.Parallel()
 	edits := map[string]editRuns{
@@ -67,6 +68,13 @@ func TestContinueRunKeepsInputs(t *testing.T) {
 			continued := next.Annotations[agentzv1alpha1.WorkflowRunAnnotationContinues]
 			if continued != failed.Name || string(next.Spec.Inputs.Raw) != `{"cinema":"north"}` {
 				t.Fatalf("continues %q with inputs %s", continued, next.Spec.Inputs.Raw)
+			}
+			again, _, err := continueRun(t, func(next, failed *agentzv1alpha1.WorkflowRun) {
+				edit(next, failed)
+				next.Name = "another-request"
+			})
+			if err != nil || again.Name != next.Name {
+				t.Fatalf("another request = %q, %v, want %q", again.Name, err, next.Name)
 			}
 		})
 	}

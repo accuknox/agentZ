@@ -15,7 +15,6 @@ import {
   Globe,
   Files,
   PanelRight,
-  Settings2,
   Maximize2,
   Minimize2,
   PanelRightClose,
@@ -29,34 +28,18 @@ import {
   watchAgentsQueryOptions,
 } from "@/components/agent-readiness"
 import { useFileWorkspace } from "./file-workspace-store"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Button } from "@/components/ui/button"
+import { glide } from "@/lib/glide"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
-import { BrowserStatus, StopRecording } from "./browser-controls"
+import { Browser } from "./browser"
 import { useBrowserSession } from "./browser-session"
+import { BrowserTabs } from "./browser-tabs"
 
-const BrowserSites = dynamic(
-  () => import("./browser-sites").then((module) => module.BrowserSites),
-  { ssr: false }
-)
-
-const Browser = dynamic(() => import("./browser").then((module) => module.Browser), { ssr: false })
-
-const FilesWorkspace = dynamic(
-  () => import("./files-workspace").then((module) => module.FilesWorkspace),
-  {
-    ssr: false,
-    loading: () => (
-      <div
-        role="status"
-        className="flex flex-1 items-center justify-center text-sm text-muted-foreground"
-      >
-        Loading files...
-      </div>
-    ),
-  }
-)
+const loadFiles = () => import("./files-workspace")
+const FilesWorkspace = dynamic(() => loadFiles().then((module) => module.FilesWorkspace), {
+  ssr: false,
+})
 
 type WorkspaceTool = {
   id: string
@@ -101,7 +84,6 @@ export function Workspace({
   const { wake } = useWakeAgent(workspaceId, agentName)
   const [visited, setVisited] = useState(() => new Set<string>())
   const [editorOpen, setEditorOpen] = useState(false)
-  const humanControl = browser.isPrivate || browser.controlling
   const views: WorkspaceTool[] = []
   if (files)
     views.push({
@@ -132,7 +114,10 @@ export function Workspace({
   const visibleTool = docked ? tab : undefined
   const header = useContext(ChatHeaderContext)
   const overlay = docked && (compact || expanded)
+  // A small screen has no room beside the browser, so it covers the whole app.
+  const covering = docked && fullscreen && compact
   const closeButton = useRef<HTMLButtonElement>(null)
+  const expandButton = useRef<HTMLButtonElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const aside = useRef<HTMLElement>(null)
   useEffect(() => {
@@ -141,13 +126,16 @@ export function Workspace({
     const active = document.activeElement
     const previous =
       active?.closest("[role=menu]") || active === document.body ? trigger.current : active
-    const frame = requestAnimationFrame(() => closeButton.current?.focus({ preventScroll: true }))
+    const frame = requestAnimationFrame(() => {
+      const button = compact ? closeButton.current : expandButton.current
+      button?.focus({ preventScroll: true })
+    })
     return () => {
       cancelAnimationFrame(frame)
       if (previous instanceof HTMLElement && previous.isConnected)
         previous.focus({ preventScroll: true })
     }
-  }, [overlay])
+  }, [overlay, compact])
 
   // A phone keyboard covers the page instead of resizing it.
   useEffect(() => {
@@ -186,24 +174,26 @@ export function Workspace({
     setVisited(new Set(visited).add(visibleTool))
   }
 
-  const togglePanel = (id: string) => {
-    setExpanded(false)
-    const opening = visibleTool !== id
-    setPanel({ tab: id, docked: opening })
-    if (opening && id === "browser" && readiness.kind === "asleep") wake()
+  const show = (id: string) => {
+    setPanel({ tab: id, docked: true })
+    if (id === "browser" && readiness.kind === "asleep") wake()
+  }
+  const togglePanel = (id = (active ?? views[0])?.id) => {
+    if (visibleTool === id) browser.closePanel()
+    else if (docked && id) show(id)
+    else if (id) glide(() => show(id))
   }
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented) return
     if (event.key === "Escape" && overlay && !fullscreen && event.target === closeButton.current) {
-      togglePanel(tab)
+      togglePanel()
       return
     }
     if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.code !== "KeyB") return
     event.preventDefault()
     event.stopPropagation()
-    const tool = active ?? views[0]
-    if (tool) togglePanel(tool.id)
+    togglePanel()
   })
   useEffect(() => {
     const listener = (event: KeyboardEvent) => onKeyDown(event)
@@ -212,29 +202,28 @@ export function Workspace({
   }, [])
 
   if (!views.length) return null
-  let expandLabel = expanded ? "Restore panel size" : "Expand panel"
-  if (tab === "browser") expandLabel = expanded ? "Exit fullscreen" : "Fullscreen"
+  const expandLabel = expanded ? "Restore panel size" : "Expand panel"
 
   return (
     <>
       <FocusScope
         asChild
-        trapped={docked && fullscreen}
-        loop={docked && fullscreen}
+        trapped={covering}
+        loop={covering}
         onMountAutoFocus={(event) => event.preventDefault()}
         onUnmountAutoFocus={(event) => event.preventDefault()}
       >
         <aside
           ref={aside}
-          role={docked && fullscreen ? "dialog" : undefined}
-          aria-modal={(docked && fullscreen) || undefined}
+          role={covering ? "dialog" : undefined}
+          aria-modal={covering || undefined}
           aria-label="Workspace panel"
           onKeyDown={(event) => {
             // Keys meant for a controlled page never arrive here unhandled.
             if (event.key !== "Escape" || event.defaultPrevented || !docked || !fullscreen) return
             event.stopPropagation()
             if (compact) browser.closePanel()
-            else setExpanded(false)
+            else glide(() => setExpanded(false))
           }}
           data-overlay={overlay || undefined}
           className={cn(
@@ -242,10 +231,11 @@ export function Workspace({
             docked
               ? "absolute inset-0 z-30 flex lg:relative lg:inset-auto lg:z-auto lg:w-auto lg:max-w-[calc(100%-22rem)] lg:border-l"
               : "contents",
+            docked && "[view-transition-name:workspace-panel]",
             docked &&
               expanded &&
-              "lg:absolute lg:inset-y-0 lg:right-12 lg:left-0 lg:z-30 lg:w-auto lg:max-w-none",
-            docked && fullscreen && "fixed inset-0 z-50 lg:fixed lg:inset-0 lg:z-50"
+              "lg:absolute lg:inset-y-0 lg:right-12 lg:left-0 lg:w-auto lg:max-w-none lg:border-l-0",
+            docked && covering && "fixed inset-0 z-50"
           )}
           style={docked ? { flexBasis: width } : undefined}
         >
@@ -260,63 +250,34 @@ export function Workspace({
           ) : null}
           <header
             className={cn(
-              "flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 border-b px-3",
+              "flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 border-b px-2",
               !docked && "hidden"
             )}
           >
-            <span className="text-sm font-semibold">{active?.label}</span>
-            {visibleTool === "browser" && !away ? (
-              <>
-                <BrowserStatus />
-                <StopRecording />
-              </>
-            ) : null}
+            {visibleTool === "browser" && !away && browser.tab && !browser.isPrivate ? (
+              <BrowserTabs />
+            ) : (
+              <span className="px-1 text-sm font-semibold">{active?.label}</span>
+            )}
             <span className="flex-1" />
-            {visibleTool === "browser" && !away && agent?.capabilities.modify && sessionId ? (
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    title="Site data"
-                    aria-label="Manage site data"
-                  >
-                    <Settings2 />
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent
-                  align="end"
-                  className="max-h-(--radix-popover-content-available-height) w-[min(24rem,92vw)] overflow-y-auto"
-                >
-                  <BrowserSites
-                    workspaceId={workspaceId}
-                    agentName={agentName}
-                    sessionId={sessionId}
-                  />
-                </PopoverContent>
-              </Popover>
-            ) : null}
-            {active?.count !== undefined ? (
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {active.count} {active.count === 1 ? "file" : "files"}
-              </span>
-            ) : null}
             <Button
+              ref={expandButton}
               className="hidden lg:inline-flex"
               aria-label={expandLabel}
               title={expandLabel}
-              size="icon-sm"
+              size="icon"
               variant="ghost"
-              onClick={() => setExpanded(!expanded)}
+              onClick={() => glide(() => setExpanded(!expanded))}
             >
               {expanded ? <Minimize2 /> : <Maximize2 />}
             </Button>
             <Button
               ref={closeButton}
-              aria-label="Close workspace panel"
-              title="Close workspace panel"
-              size="icon-sm"
+              aria-label="Close panel"
+              title="Close panel"
+              size="icon"
               variant="ghost"
+              className="lg:hidden"
               onClick={browser.closePanel}
             >
               <PanelRightClose />
@@ -400,28 +361,28 @@ export function Workspace({
       >
         {views.map(({ id, label, icon: Icon, count }) => {
           const pressed = visibleTool === id
-          const active = pressed || (id === "browser" && humanControl)
-          const showActivity = id === "browser" && !active && !!browser.tabs.length
+          const browsing = id === "browser" && !pressed && browser.tabs.length > 0
           return (
             <Tooltip key={id}>
               <TooltipTrigger asChild>
                 <Button
                   aria-label={label}
-                  aria-description={showActivity ? "Browser active" : undefined}
+                  aria-description={browsing ? "Browser active" : undefined}
                   aria-pressed={pressed}
-                  variant={active ? "secondary" : "ghost"}
+                  variant={pressed ? "secondary" : "ghost"}
                   size="icon"
-                  className={cn("relative", active && "text-primary")}
+                  className={cn("relative", pressed && "text-primary")}
+                  onPointerEnter={id === "files" ? () => void loadFiles() : undefined}
                   onClick={() => togglePanel(id)}
                 >
                   <Icon />
-                  {showActivity && (
+                  {browsing ? (
                     <span
-                      aria-hidden="true"
+                      aria-hidden
                       className="absolute top-0.5 right-0.5 size-2 rounded-full bg-primary ring-2 ring-sidebar"
                     />
-                  )}
-                  {count !== undefined && count > 0 ? (
+                  ) : null}
+                  {count ? (
                     <span className="absolute top-0 right-0 min-w-3.5 rounded-full bg-primary px-0.5 text-[11px] leading-3.5 text-primary-foreground tabular-nums">
                       {count}
                     </span>
@@ -450,7 +411,7 @@ function WorkspaceResizeHandle({
   max: number
   onResize: (width: number) => void
 }) {
-  const drag = useRef<{ width: number; x: number }>(null)
+  const drag = useRef<{ start: number; x: number; panel: HTMLElement }>(null)
   return (
     <div
       role="separator"
@@ -460,22 +421,31 @@ function WorkspaceResizeHandle({
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={width}
-      className="absolute inset-y-0 left-0 z-30 hidden w-1 cursor-col-resize touch-none transition-colors hover:bg-border focus-visible:bg-ring lg:block"
+      className="edge-line absolute inset-y-0 -left-1.5 z-30 hidden w-3 cursor-col-resize touch-none after:left-1.25 lg:block"
       onKeyDown={(event) => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
         event.preventDefault()
         onResize(Math.min(max, Math.max(min, width + (event.key === "ArrowLeft" ? 16 : -16))))
       }}
       onPointerDown={(event) => {
+        const panel = event.currentTarget.parentElement
+        if (!panel || !event.isPrimary || event.button !== 0) return
         event.currentTarget.setPointerCapture(event.pointerId)
-        drag.current = { width, x: event.clientX }
+        drag.current = { start: panel.offsetWidth, x: event.clientX, panel }
       }}
       onPointerMove={(event) => {
-        if (!drag.current) return
-        onResize(Math.min(max, Math.max(min, drag.current.width + drag.current.x - event.clientX)))
+        if (!drag.current || !event.currentTarget.hasPointerCapture(event.pointerId)) return
+        const { start, x, panel } = drag.current
+        const next = Math.min(max, Math.max(min, start + x - event.clientX))
+        panel.style.flexBasis = `${next}px`
       }}
       onLostPointerCapture={() => {
+        if (!drag.current) return
+        // Commit the constrained width once. A drag never rerenders the chat.
+        const next = drag.current.panel.offsetWidth
+        drag.current.panel.style.flexBasis = `${next}px`
         drag.current = null
+        if (next !== width) onResize(next)
       }}
     />
   )

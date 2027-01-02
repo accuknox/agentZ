@@ -13,18 +13,13 @@ const recoveryMs = 2 * 60 * 1000
 
 export class Control {
   viewer: string | null = null
-  /** Changes when private interaction starts and ends. */
-  epoch = 0
   private readonly queues = new Map<string, { tail: Promise<void>; revision: number }>()
   private switching = false
   private interruption = new AbortController()
   private recovery?: NodeJS.Timeout
-  private readonly changed: () => void
 
   /** Calls changed after every completed or failed switch between viewer and agent. */
-  constructor(changed = () => {}) {
-    this.changed = changed
-  }
+  constructor(private readonly changed = () => {}) {}
 
   get paused() {
     return this.switching || this.viewer !== null
@@ -47,8 +42,8 @@ export class Control {
   async run<T>(
     viewer: string | null,
     action: (signal: AbortSignal) => Promise<T>,
-    deadline = Infinity,
-    tab = ""
+    tab = "",
+    deadline = Infinity
   ): Promise<T> {
     if (viewer !== this.viewer || this.switching) throw new BrowserPaused()
     const { signal } = this.interruption
@@ -90,8 +85,21 @@ export class Control {
       await settled
       await prepare?.()
       this.viewer = viewer
-      this.epoch++
       return true
+    } finally {
+      this.switching = false
+      this.changed()
+    }
+  }
+
+  /** Moves control to another window of the same person. */
+  async transfer(viewer: string) {
+    if (this.switching || !this.viewer) throw new Error("Browser is busy")
+    this.switching = true
+    try {
+      await this.settled()
+      clearTimeout(this.recovery)
+      this.viewer = viewer
     } finally {
       this.switching = false
       this.changed()
@@ -107,7 +115,6 @@ export class Control {
       await reset()
       clearTimeout(this.recovery)
       this.viewer = null
-      this.epoch++
       return true
     } finally {
       this.switching = false

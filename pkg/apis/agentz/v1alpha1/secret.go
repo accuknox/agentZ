@@ -24,11 +24,6 @@ import (
 // SecretFinalizer holds the Secret until its OpenBao record is removed.
 const SecretFinalizer = "agentz.accuknox.com/secret"
 
-// SecretStagedRevisionAnnotation names a credential that may be stored but is
-// not in use. The finalizer removes it together with the used ones. A "-"
-// before the revision closes it: it can only be removed, not used.
-const SecretStagedRevisionAnnotation = "agentz.accuknox.com/staged-revision"
-
 const (
 	// SecretTypeStatic stores a static secret value in OpenBao.
 	SecretTypeStatic SecretType = "Static"

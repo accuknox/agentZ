@@ -174,15 +174,14 @@ const (
 
 // Defines values for BrowserInputType.
 const (
-	BrowserInputTypeAck            BrowserInputType = "ack"
-	BrowserInputTypeCopy           BrowserInputType = "copy"
-	BrowserInputTypeKey            BrowserInputType = "key"
-	BrowserInputTypeMouse          BrowserInputType = "mouse"
-	BrowserInputTypeReleaseControl BrowserInputType = "releaseControl"
-	BrowserInputTypeResetInput     BrowserInputType = "resetInput"
-	BrowserInputTypeTakeControl    BrowserInputType = "takeControl"
-	BrowserInputTypeText           BrowserInputType = "text"
-	BrowserInputTypeWheel          BrowserInputType = "wheel"
+	BrowserInputTypeAck        BrowserInputType = "ack"
+	BrowserInputTypeCopy       BrowserInputType = "copy"
+	BrowserInputTypeKey        BrowserInputType = "key"
+	BrowserInputTypeMouse      BrowserInputType = "mouse"
+	BrowserInputTypeResetInput BrowserInputType = "resetInput"
+	BrowserInputTypeText       BrowserInputType = "text"
+	BrowserInputTypeView       BrowserInputType = "view"
+	BrowserInputTypeWheel      BrowserInputType = "wheel"
 )
 
 // Defines values for BrowserRequestButton.
@@ -209,8 +208,6 @@ const (
 const (
 	BrowserRequestOperationCancelLogin    BrowserRequestOperation = "cancelLogin"
 	BrowserRequestOperationCheck          BrowserRequestOperation = "check"
-	BrowserRequestOperationClearData      BrowserRequestOperation = "clearData"
-	BrowserRequestOperationClearSite      BrowserRequestOperation = "clearSite"
 	BrowserRequestOperationClick          BrowserRequestOperation = "click"
 	BrowserRequestOperationClose          BrowserRequestOperation = "close"
 	BrowserRequestOperationCloseSession   BrowserRequestOperation = "closeSession"
@@ -227,10 +224,8 @@ const (
 	BrowserRequestOperationRecordingStop  BrowserRequestOperation = "recordingStop"
 	BrowserRequestOperationReleaseControl BrowserRequestOperation = "releaseControl"
 	BrowserRequestOperationReload         BrowserRequestOperation = "reload"
-	BrowserRequestOperationResetProfile   BrowserRequestOperation = "resetProfile"
 	BrowserRequestOperationScroll         BrowserRequestOperation = "scroll"
 	BrowserRequestOperationSelect         BrowserRequestOperation = "select"
-	BrowserRequestOperationSites          BrowserRequestOperation = "sites"
 	BrowserRequestOperationSnapshot       BrowserRequestOperation = "snapshot"
 	BrowserRequestOperationStatus         BrowserRequestOperation = "status"
 	BrowserRequestOperationStopLoading    BrowserRequestOperation = "stopLoading"
@@ -513,8 +508,8 @@ const (
 
 // Defines values for CopilotStudioIntegrationInputFailureMode.
 const (
-	CopilotStudioIntegrationInputFailureModeClosed CopilotStudioIntegrationInputFailureMode = "closed"
-	CopilotStudioIntegrationInputFailureModeOpen   CopilotStudioIntegrationInputFailureMode = "open"
+	Closed CopilotStudioIntegrationInputFailureMode = "closed"
+	Open   CopilotStudioIntegrationInputFailureMode = "open"
 )
 
 // Defines values for CreateSkillImportDecisionAction.
@@ -2635,7 +2630,7 @@ const (
 
 // Defines values for OpencodeToolTextContentType.
 const (
-	OpencodeToolTextContentTypeText OpencodeToolTextContentType = "text"
+	Text OpencodeToolTextContentType = "text"
 )
 
 // Defines values for OpencodeUnauthorizedErrorEncodedTag.
@@ -4484,16 +4479,18 @@ type BrowserInput struct {
 	Action     *BrowserInputAction `json:"action,omitempty"`
 	Button     *BrowserInputButton `json:"button,omitempty"`
 	ClickCount *int                `json:"clickCount,omitempty"`
+	Code       *string             `json:"code,omitempty"`
 	DeltaX     *float32            `json:"deltaX,omitempty"`
 	DeltaY     *float32            `json:"deltaY,omitempty"`
 
-	// Fps Set to zero to suspend capture while keeping control.
-	Fps  *int             `json:"fps,omitempty"`
-	Key  *string          `json:"key,omitempty"`
-	Text *string          `json:"text,omitempty"`
-	Type BrowserInputType `json:"type"`
-	X    *float32         `json:"x,omitempty"`
-	Y    *float32         `json:"y,omitempty"`
+	// Fps Most frames per second the view needs. Zero suspends it while keeping control.
+	Fps     *int             `json:"fps,omitempty"`
+	Key     *string          `json:"key,omitempty"`
+	KeyCode *int             `json:"keyCode,omitempty"`
+	Text    *string          `json:"text,omitempty"`
+	Type    BrowserInputType `json:"type"`
+	X       *float32         `json:"x,omitempty"`
+	Y       *float32         `json:"y,omitempty"`
 }
 
 // BrowserInputAction defines model for BrowserInput.Action.
@@ -4529,7 +4526,6 @@ type BrowserRequest struct {
 	Offset           *int                       `json:"offset,omitempty"`
 	Open             *bool                      `json:"open,omitempty"`
 	Operation        BrowserRequestOperation    `json:"operation"`
-	Origin           *string                    `json:"origin,omitempty"`
 	Password         *string                    `json:"password,omitempty"`
 	Path             *string                    `json:"path,omitempty"`
 	Paths            *[]string                  `json:"paths,omitempty"`
@@ -4538,7 +4534,6 @@ type BrowserRequest struct {
 	Protocol         *BrowserRequestProtocol    `json:"protocol,omitempty"`
 	ReuseExistingTab *bool                      `json:"reuseExistingTab,omitempty"`
 	Save             *bool                      `json:"save,omitempty"`
-	ShareTab         *bool                      `json:"shareTab,omitempty"`
 	Source           *string                    `json:"source,omitempty"`
 	TabId            *string                    `json:"tabId,omitempty"`
 	Target           *string                    `json:"target,omitempty"`
@@ -4550,6 +4545,7 @@ type BrowserRequest struct {
 	Username         *string                    `json:"username,omitempty"`
 	Values           *[]string                  `json:"values,omitempty"`
 	ViewerHeight     *int                       `json:"viewerHeight,omitempty"`
+	ViewerScale      *float32                   `json:"viewerScale,omitempty"`
 	ViewerWidth      *int                       `json:"viewerWidth,omitempty"`
 	X                *float32                   `json:"x,omitempty"`
 	Y                *float32                   `json:"y,omitempty"`
@@ -4584,7 +4580,6 @@ type BrowserResult struct {
 	Private           *bool              `json:"private,omitempty"`
 	Screenshot        *string            `json:"screenshot,omitempty"`
 	Selected          *[]string          `json:"selected,omitempty"`
-	Sites             *[]string          `json:"sites,omitempty"`
 	TabId             *string            `json:"tabId,omitempty"`
 	Tabs              []BrowserTab       `json:"tabs"`
 	Value             interface{}        `json:"value,omitempty"`
@@ -4609,7 +4604,10 @@ type BrowserStreamEvent struct {
 type BrowserTab struct {
 	CanGoBack    *bool `json:"canGoBack,omitempty"`
 	CanGoForward *bool `json:"canGoForward,omitempty"`
-	Cursor       *struct {
+
+	// ControlledElsewhere This user controls the page from another window.
+	ControlledElsewhere *bool `json:"controlledElsewhere,omitempty"`
+	Cursor              *struct {
 		Click bool    `json:"click"`
 		X     float32 `json:"x"`
 		Y     float32 `json:"y"`

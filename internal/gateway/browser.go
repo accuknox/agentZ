@@ -15,7 +15,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
@@ -34,14 +33,6 @@ func (s *Service) RunBrowser(w http.ResponseWriter, r *http.Request, agent gatew
 	switch req.Operation {
 	case gatewayapi.BrowserRequestOperationStatus:
 		wake = false
-	case gatewayapi.BrowserRequestOperationSites, gatewayapi.BrowserRequestOperationClearSite,
-		gatewayapi.BrowserRequestOperationClearData, gatewayapi.BrowserRequestOperationResetProfile:
-		_, apiErr := s.resolveAgentAccess(r.Context(), agent, authorization.OperationUpdateAgent)
-		if apiErr != nil {
-			apiutil.WriteError(w, r, apiErr)
-			return
-		}
-		wake = req.Operation != gatewayapi.BrowserRequestOperationSites
 	case gatewayapi.BrowserRequestOperationFinish, gatewayapi.BrowserRequestOperationCloseSession,
 		gatewayapi.BrowserRequestOperationLogin:
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("operation requires the agent")))

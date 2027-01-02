@@ -11486,10 +11486,10 @@ components:
       additionalProperties: false
       properties:
         fps:
-          description: Set to zero to suspend capture while keeping control.
+          description: Most frames per second the view needs. Zero suspends it while keeping control.
           type: integer
           minimum: 0
-          maximum: 30
+          maximum: 60
         clickCount:
           type: integer
           minimum: 1
@@ -11502,8 +11502,7 @@ components:
           - text
           - wheel
           - ack
-          - takeControl
-          - releaseControl
+          - view
           - resetInput
           - copy
         x:
@@ -11524,6 +11523,13 @@ components:
         key:
           type: string
           maxLength: 100
+        code:
+          type: string
+          maxLength: 100
+        keyCode:
+          type: integer
+          minimum: 0
+          maximum: 255
         text:
           type: string
           maxLength: 64000
@@ -11610,8 +11616,6 @@ components:
       properties:
         keepOpen:
           type: boolean
-        shareTab:
-          type: boolean
         frame:
           type: string
           maxLength: 2048
@@ -11629,9 +11633,6 @@ components:
           type: number
           minimum: -180
           maximum: 180
-        origin:
-          type: string
-          maxLength: 2048
         attemptId:
           type: string
           maxLength: 128
@@ -11676,10 +11677,6 @@ components:
           - login
           - submitLogin
           - cancelLogin
-          - sites
-          - clearSite
-          - clearData
-          - resetProfile
         tabId:
           type: string
           maxLength: 128
@@ -11689,11 +11686,15 @@ components:
         viewerWidth:
           type: integer
           minimum: 240
-          maximum: 1280
+          maximum: 2560
         viewerHeight:
           type: integer
           minimum: 240
-          maximum: 1000
+          maximum: 1600
+        viewerScale:
+          type: number
+          minimum: 1
+          maximum: 2
         reuseExistingTab:
           type: boolean
         open:
@@ -11807,6 +11808,9 @@ components:
           type: boolean
         private:
           type: boolean
+        controlledElsewhere:
+          description: This user controls the page from another window.
+          type: boolean
         needsHelp:
           type: boolean
         login:
@@ -11907,10 +11911,6 @@ components:
           type: boolean
         needsHelp:
           type: boolean
-        sites:
-          type: array
-          items:
-            type: string
         available:
           type: boolean
         tabs:

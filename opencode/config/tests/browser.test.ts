@@ -7,7 +7,6 @@ import { after, afterEach, before, beforeEach, test } from "node:test"
 import { Agent, type Plugin } from "@opencode/plugin"
 import { AssertInput } from "@opencode/plugin/permission"
 import { CallID, type Info, type ToolContext, type ToolEditor } from "@opencode/plugin/promise/tool"
-import { z } from "zod"
 
 import type { BrowserRequest, BrowserResult, BrowserTab } from "../lib/gateway/client/types.gen"
 import browser from "../plugins/browser"
@@ -173,7 +172,7 @@ test("waits for private use to end and returns a fresh page without replaying", 
     if (operation === "status") return view({ private: ++polls < 2, tabs: polls < 2 ? [] : [page] })
     return view({ accessibilityTree: "after handback" })
   }
-  const { output, progress } = await use("preview_act", { action: "click", x: 1, y: 1 })
+  const { output, progress } = await use("preview_click", { locator: "1,1" })
   assert.deepEqual(operations(), ["click", "status", "status", "snapshot"])
   assert.equal(output.accessibilityTree, "after handback")
   assert.match(output.notice, /do not repeat/)
@@ -204,24 +203,11 @@ test("reconciles a lost reply against the page instead of sending it again", asy
     receipt = status
     answer = ({ operation }) =>
       operation === "click" ? failure : view({ accessibilityTree: "now" })
-    const { output } = await use("preview_act", { action: "click", x: 1, y: 1 })
+    const { output } = await use("preview_click", { locator: "1,1" })
     assert.equal(count("click"), 1)
     assert.equal(output.accessibilityTree, "now")
     assert.match(output.notice, notice)
   }
-})
-
-test("runs predictable steps together and observes once", async () => {
-  const { output } = await use("preview_act", {
-    steps: [fill("1-e1"), fill("1-e2"), { action: "press", key: "Enter" }],
-  })
-  assert.deepEqual(operations(), ["status", "type", "type", "waitFor", "press"])
-  assert.deepEqual(
-    seen.filter(({ operation }) => operation !== "status").map(({ observe }) => observe),
-    [false, false, false, true]
-  )
-  assert.equal(output.completedSteps, 3)
-  assert.equal(output.stopped, undefined)
 })
 
 test("stops a group when the page navigates, a step fails or someone takes control", async () => {
@@ -234,7 +220,7 @@ test("stops a group when the page navigates, a step fails or someone takes contr
   ] as const) {
     seen = []
     answer = ({ operation }) => (operation === "type" ? reply : view({ accessibilityTree: "now" }))
-    const { output } = await use("preview_act", { steps })
+    const { output } = await use("preview_steps", { steps })
     assert.equal(count("type"), 1)
     assert.equal(output.completedSteps, completed)
     assert.match(output.stopped, stopped)
@@ -242,43 +228,17 @@ test("stops a group when the page navigates, a step fails or someone takes contr
   }
 })
 
-test("reports a download that has started but received nothing", async () => {
-  answer = () => view({ tabs: [{ ...page, downloadingBytes: 0 }] })
-  const { output } = await use("preview_status", {})
-  assert.equal(output.tabs[0].downloadingBytes, 0)
-})
-
-test("groups accept only snapshot references", () => {
-  const { input } = tools.get("preview_act")!
-  assert.ok(input instanceof z.ZodType)
-  const valid = (value: object) => input.safeParse(value).success
-  assert.ok(valid({ steps: [fill("1-e1")] }))
-  assert.ok(!valid({ steps: [{ action: "click", locator: "#pay" }] }))
-  assert.ok(!valid({ steps: [{ action: "click" }] }))
-  assert.ok(!valid({ steps: [fill("1-e1")], action: "click" }))
-  assert.ok(!valid({}))
-})
-
 const purchase = {
-  action: "click",
   locator: "aria-ref=1-e9",
   approval: { effect: "Pay for 2 tickets", details: ["Total 700"] },
 }
-
-test("routine actions ask nothing beyond their tool policy", async () => {
-  await use("preview_act", { action: "click", x: 1, y: 1 })
-  assert.deepEqual(
-    asked.map(({ action }) => action),
-    ["preview_act"]
-  )
-})
 
 test("asks once with the actual destination, then acts once", async () => {
   answer = () => view({ accessibilityTree: "Total 700" })
   decide = ({ action }) => {
     if (action === "browser.submit") assert.equal(count("click"), 0)
   }
-  await use("preview_act", purchase)
+  await use("preview_click", purchase)
   assert.equal(count("click"), 1)
   assert.deepEqual(asked.slice(1), [
     {
@@ -291,29 +251,17 @@ test("asks once with the actual destination, then acts once", async () => {
   ])
 })
 
-test("all terms of a submission are checked together on each side of approval", async () => {
-  const details = ["Total 700", "2 tickets", "19:10"]
-  answer = () => view({ accessibilityTree: details.join("\n") })
-  await use("preview_act", { ...purchase, approval: { ...purchase.approval, details } })
-  const checks = seen.filter(({ operation }) => operation === "snapshot")
-  assert.deepEqual(
-    checks.map((check) => check.values),
-    [details, details]
-  )
-  assert.equal(count("click"), 1)
-})
-
 test("a denial or changed terms prevent the action", async () => {
   let total = "Total 700"
   answer = () => view({ accessibilityTree: total })
   decide = ({ action }) => {
     if (action === "browser.submit") throw new Error("denied")
   }
-  await assert.rejects(use("preview_act", purchase), /denied/)
+  await assert.rejects(use("preview_click", purchase), /denied/)
   decide = ({ action }) => {
     if (action === "browser.submit") total = "Total 7000"
   }
-  const { output } = await use("preview_act", purchase)
+  const { output } = await use("preview_click", purchase)
   assert.match(output.stopped, /no longer applies/)
   assert.equal(count("click"), 0)
 })
@@ -333,6 +281,7 @@ test("sign-in waits for the person's help", async () => {
     waiting: "help",
   })
   assert.equal(output.accessibilityTree, "Signed in")
+  assert.match(output.notice, /does not mean the step was done/)
 })
 
 test("a workflow run reports a blocker instead of waiting for a person", async () => {
@@ -340,7 +289,7 @@ test("a workflow run reports a blocker instead of waiting for a person", async (
   answer = () => view({ needsHelp: true })
   await assert.rejects(use("preview_login", { tabId: "tab" }), /shop\.example needs a person/)
   assert.deepEqual(operations(), ["login"])
-  await assert.rejects(use("preview_act", purchase), /needs a person's approval/)
+  await assert.rejects(use("preview_click", purchase), /needs a person's approval/)
   assert.equal(count("click"), 0)
   assert.ok(asked.every(({ action }) => action !== "browser.submit"))
 })

@@ -1289,21 +1289,3 @@ func TestScheduledRunPromptCarriesBaseline(t *testing.T) {
 		t.Fatalf("later scheduled run prompt:\n%s", later)
 	}
 }
-
-// TestOnlyContinuedRunNamesAnotherRun points a run at the one it continues and
-// tells every other run nothing about earlier work.
-func TestOnlyContinuedRunNamesAnotherRun(t *testing.T) {
-	t.Parallel()
-	run := &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "report-2"}}
-	for _, continues := range []string{"", "report-1"} {
-		run.Annotations = map[string]string{agentzv1alpha1.WorkflowRunAnnotationContinues: continues}
-		request, err := buildPromptRequest(run, &gatewayapi.Workflow{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		named := strings.Contains(request.Text, "This run continues run")
-		if named != (continues != "") {
-			t.Errorf("continuing %q, prompt:\n%s", continues, request.Text)
-		}
-	}
-}

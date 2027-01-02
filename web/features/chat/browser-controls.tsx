@@ -1,14 +1,13 @@
-import { useState, type ReactNode } from "react"
+import { useState } from "react"
 import {
   ClipboardPaste,
   Copy,
   Download,
   Keyboard,
-  LockKeyhole,
+  LogIn,
   MousePointer2,
+  MousePointer2Off,
   Square,
-  SquareMousePointer,
-  type LucideIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { LoadingButton } from "@/components/interior/loading-button"
@@ -16,7 +15,8 @@ import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { formatByteSize } from "@/lib/format"
 import type { BrowserArtifact } from "@/lib/gateway/client"
-import { siteName } from "./browser-navigation"
+import { cn } from "@/lib/utils"
+import { signInStep } from "@/features/transcript/timeline"
 import { useBrowserSession, type BrowserSession } from "./browser-session"
 
 export function LiveDot() {
@@ -72,68 +72,10 @@ export function DownloadFile({ file }: { file: BrowserArtifact }) {
   )
 }
 
-/** Names who has the page, the way the card and the panel both describe it. */
-export function browserStatus({
-  tab,
-  isPrivate,
-  controlling,
-  activity,
-  agentName,
-}: Pick<BrowserSession, "tab" | "isPrivate" | "controlling" | "activity" | "agentName">): {
-  icon: LucideIcon
-  title: string
-  detail: string
-} {
-  const site = siteName(tab?.url)
-  const paused = activity ? `${agentName} is paused` : ""
-  if (isPrivate)
-    return { icon: LockKeyhole, title: "Someone else is in control", detail: paused || "Private" }
-  if (controlling && tab?.login)
-    return { icon: LockKeyhole, title: "Sign in to continue", detail: siteName(tab.login.origin) }
-  if (controlling)
-    return {
-      icon: LockKeyhole,
-      title: "You’re in control",
-      detail: paused || "Your activity is private",
-    }
-  if (tab?.needsHelp)
-    return { icon: LockKeyhole, title: "Sign in to continue", detail: site || paused }
-  // An untitled page reports its address, which is already shown.
-  const named = tab?.title && tab.title !== "New tab" && !tab.title.includes(site || "://")
-  const page = named ? tab.title : undefined
-  return {
-    icon: SquareMousePointer,
-    title: activity?.progress ?? page ?? activity?.step ?? "Browser",
-    detail: site,
-  }
-}
-
-export function BrowserStatus() {
-  const { tab, isPrivate, controlling, connected, activity, isRecording } = useBrowserSession()
-  let status: ReactNode
-  if (isPrivate || controlling)
-    status = (
-      <span className="flex items-center gap-1.5 text-primary">
-        <LockKeyhole className="size-3.5" /> Private
-      </span>
-    )
-  else if (isRecording)
-    status = (
-      <>
-        <RecordingDot /> Recording
-      </>
-    )
-  else if (tab?.needsHelp) status = "Paused"
-  else if (tab && connected) status = <>{activity ? <LiveDot /> : null} Watching</>
-  if (!status) return null
-  return (
-    <span
-      role="status"
-      className="flex items-center gap-1.5 border-l pl-2.5 text-[13px] text-muted-foreground"
-    >
-      {status}
-    </span>
-  )
+export function privateStatus({ tab, activity }: Pick<BrowserSession, "tab" | "activity">) {
+  if (tab?.controlledElsewhere) return "You have control in another window"
+  // The page is also hidden while a saved login is entered for the agent.
+  return activity?.step === signInStep ? signInStep : "Someone else has control"
 }
 
 function TouchTools() {
@@ -173,71 +115,48 @@ function TouchTools() {
   )
 }
 
-export function BrowserControls() {
+/** Says who has the page, beside the one button that changes it. */
+export function BrowserControl() {
   const session = useBrowserSession()
-  const { tab, isPrivate, controlling, canOperate, busy, compact, following, agentTab } = session
-  if (!tab && !isPrivate) return null
-  const { icon: Icon, title, ...status } = browserStatus(session)
-  const watching = !isPrivate && !controlling && !tab?.needsHelp
-  // The address bar names the site, so this line says what the agent is doing.
-  const step = session.activity?.step
-  let { detail } = status
-  if (watching) detail = step && step !== title ? step : ""
-  const release = async (share?: boolean) => {
-    // On a phone the page covers the chat, so handing it back returns there.
-    if ((await session.returnControl(share)) && compact) session.closePanel()
+  const { tab, isPrivate, controlling, canOperate, switching, compact, isRecording } = session
+  if (!tab) return null
+  let status = session.activity ? "Agent has control" : "Watching"
+  if (isRecording) status = "Recording"
+  if (tab.needsHelp) status = "Sign in to continue"
+  if (controlling) status = "You have control"
+  if (isPrivate) status = privateStatus(session)
+  let [Icon, label] = [MousePointer2, "Take control"]
+  if (tab.needsHelp) [Icon, label] = [LogIn, "Sign in"]
+  if (controlling) [Icon, label] = [MousePointer2Off, "Release control"]
+  const release = async () => {
+    // On a phone the page covers the chat, so releasing it goes back there.
+    if ((await session.releaseControl()) && compact) session.closePanel()
   }
-  let actions: ReactNode = null
-  if (isPrivate) actions = null
-  else if (controlling)
-    actions = (
-      <>
-        {canOperate ? <TouchTools /> : null}
-        {tab?.login && tab.login.kind !== "manual" ? (
-          <Button variant="outline" onClick={session.closePanel}>
-            Back to sign-in
-          </Button>
-        ) : null}
-        {tab?.manual ? (
-          <Button
-            variant="outline"
-            disabled={busy}
-            title={`Keep this page to yourself and let ${session.agentName} continue`}
-            onClick={() => void release()}
-          >
-            Keep private
-          </Button>
-        ) : null}
-        <Button disabled={busy} onClick={() => void release(tab?.manual)}>
-          {tab?.manual ? "Share page" : "Return to agent"}
-        </Button>
-      </>
-    )
-  else
-    actions = (
-      <>
-        {!following && agentTab ? (
-          <Button variant="outline" onClick={session.follow}>
-            Follow agent
-          </Button>
-        ) : null}
-        <Button
-          className="bg-foreground text-background hover:bg-foreground/90"
-          disabled={!canOperate || busy}
-          onClick={() => void session.takeControl()}
-        >
-          <MousePointer2 /> {tab?.needsHelp ? "Sign in" : "Take control"}
-        </Button>
-      </>
-    )
   return (
-    <footer className="flex shrink-0 items-center gap-2 border-t px-4 py-3">
-      <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground @max-sm:hidden" />
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium">{title}</p>
-        {detail ? <p className="truncate text-xs text-muted-foreground">{detail}</p> : null}
-      </div>
-      {actions}
-    </footer>
+    <div
+      className={cn(
+        "flex shrink-0 items-center gap-1.5 bg-background px-3",
+        compact ? "border-t py-2" : "border-b pb-2"
+      )}
+    >
+      <span
+        role="status"
+        className="mr-auto flex items-center gap-1.5 text-xs text-muted-foreground"
+      >
+        {isRecording && !controlling ? <RecordingDot /> : null}
+        {status}
+      </span>
+      {controlling ? null : <StopRecording />}
+      {controlling && canOperate ? <TouchTools /> : null}
+      <Button
+        size={compact ? "default" : "sm"}
+        // The other button takes this place at once. Ignore a second press meant for the first.
+        disabled={Boolean(switching) || (!controlling && !canOperate && !tab.controlledElsewhere)}
+        className={cn("disabled:opacity-100", isPrivate && !tab.controlledElsewhere && "invisible")}
+        onClick={() => void (controlling ? release() : session.takeControl())}
+      >
+        <Icon /> {label}
+      </Button>
+    </div>
   )
 }

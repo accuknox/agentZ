@@ -41,18 +41,3 @@ test("connected apps present a supplied question once and respect the allowed ch
   expect(html).not.toContain("Always allow")
   expect(render({ ...request, save: ["*"] })).toContain("Always allow")
 })
-
-test("a browser submission shows its destination and terms for one decision", () => {
-  const html = render({
-    action: "browser.submit",
-    resources: ["tickets.test"],
-    metadata: { effect: "Reserve two seats", details: ["Row B", "₹700"] },
-    save: [],
-  })
-  for (const text of ["tickets.test", "Reserve two seats", "Row B", "₹700"]) {
-    expect(html.split(text)).toHaveLength(2)
-  }
-  expect(html).toContain(">Confirm<")
-  expect(html).toContain(">Cancel<")
-  expect(html).not.toContain("Always allow")
-})

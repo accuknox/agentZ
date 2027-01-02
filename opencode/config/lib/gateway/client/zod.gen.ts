@@ -15,24 +15,16 @@ export const zBrowserDevTarget = z.object({
 })
 
 export const zBrowserInput = z.object({
-  fps: z.int().gte(0).lte(30).optional(),
+  fps: z.int().gte(0).lte(60).optional(),
   clickCount: z.int().gte(1).lte(3).optional(),
-  type: z.enum([
-    "mouse",
-    "key",
-    "text",
-    "wheel",
-    "ack",
-    "takeControl",
-    "releaseControl",
-    "resetInput",
-    "copy",
-  ]),
+  type: z.enum(["mouse", "key", "text", "wheel", "ack", "view", "resetInput", "copy"]),
   x: z.number().optional(),
   y: z.number().optional(),
   action: z.enum(["move", "down", "up"]).optional(),
   button: z.enum(["left", "right"]).optional(),
   key: z.string().max(100).optional(),
+  code: z.string().max(100).optional(),
+  keyCode: z.int().gte(0).lte(255).optional(),
   text: z.string().max(64000).optional(),
   deltaX: z.number().optional(),
   deltaY: z.number().optional(),
@@ -40,13 +32,11 @@ export const zBrowserInput = z.object({
 
 export const zBrowserRequest = z.object({
   keepOpen: z.boolean().optional(),
-  shareTab: z.boolean().optional(),
   frame: z.string().max(2048).optional(),
   language: z.string().max(64).optional(),
   timezone: z.string().max(128).optional(),
   latitude: z.number().gte(-90).lte(90).optional(),
   longitude: z.number().gte(-180).lte(180).optional(),
-  origin: z.string().max(2048).optional(),
   attemptId: z.string().max(128).optional(),
   username: z.string().max(1024).optional(),
   password: z.string().max(4096).optional(),
@@ -81,15 +71,12 @@ export const zBrowserRequest = z.object({
     "login",
     "submitLogin",
     "cancelLogin",
-    "sites",
-    "clearSite",
-    "clearData",
-    "resetProfile",
   ]),
   tabId: z.string().max(128).optional(),
   url: z.string().max(2048).optional(),
-  viewerWidth: z.int().gte(240).lte(1280).optional(),
-  viewerHeight: z.int().gte(240).lte(1000).optional(),
+  viewerWidth: z.int().gte(240).lte(2560).optional(),
+  viewerHeight: z.int().gte(240).lte(1600).optional(),
+  viewerScale: z.number().gte(1).lte(2).optional(),
   reuseExistingTab: z.boolean().optional(),
   open: z.boolean().optional(),
   observe: z.boolean().optional(),
@@ -157,6 +144,7 @@ export const zBrowserTab = z.object({
   manual: z.boolean().optional(),
   kept: z.boolean().optional(),
   private: z.boolean().optional(),
+  controlledElsewhere: z.boolean().optional(),
   needsHelp: z.boolean().optional(),
   login: z
     .object({
@@ -202,7 +190,6 @@ export const zBrowserArtifact = z.object({
 export const zBrowserResult = z.object({
   private: z.boolean().optional(),
   needsHelp: z.boolean().optional(),
-  sites: z.array(z.string()).optional(),
   available: z.boolean(),
   tabs: z.array(zBrowserTab),
   tabId: z.string().optional(),
@@ -982,12 +969,9 @@ export const zDashboardWidgetError = z.object({
   code: z.string(),
   message: z.string(),
   issue_paths: z.array(z.string()).max(5),
-  invalid_record_count: z.coerce
-    .bigint()
-    .gte(BigInt(0))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
+  invalid_record_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
+    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+  }),
   remediation: z.string(),
 })
 

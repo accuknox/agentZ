@@ -112,12 +112,10 @@ const chatBodySkeleton = (
     className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden"
   >
     <div className="min-h-0 flex-1 overflow-hidden in-data-draft:hidden">
-      <div className="w-[calc(100%-var(--browser-preview-right,0px))]">
-        <HistorySkeleton />
-      </div>
+      <HistorySkeleton />
     </div>
-    <div className="@container/chat absolute right-[var(--browser-preview-right,0px)] bottom-0 left-0 flex max-h-full min-h-0 flex-col bg-background pb-4 in-data-draft:top-1/2 in-data-draft:bottom-auto in-data-draft:-translate-y-1/2 in-data-draft:pb-0">
-      <div className="mx-auto flex min-h-0 w-[calc(100%-1.5rem)] max-w-3xl flex-col gap-6 in-data-browser-beside:mr-3 sm:w-[calc(100%-2.5rem)] sm:in-data-browser-beside:mr-5 @xl/chat:gap-8">
+    <div className="@container/chat absolute inset-x-0 bottom-0 flex max-h-full min-h-0 flex-col bg-background pb-4 in-data-draft:top-1/2 in-data-draft:bottom-auto in-data-draft:-translate-y-1/2 in-data-draft:pb-0">
+      <div className="mx-auto flex min-h-0 w-[calc(100%-1.5rem)] max-w-3xl flex-col gap-6 sm:w-[calc(100%-2.5rem)] @xl/chat:gap-8">
         <div className="hidden h-16 items-center justify-center px-4 in-data-draft:flex @xl/chat:h-9 [@media(max-height:30rem)]:hidden!">
           <Skeleton className="h-6 w-2/3 @xl/chat:h-8" />
         </div>
@@ -398,7 +396,6 @@ export function ChatShell({
                 </span>
                 <h1 className="min-w-0 truncate text-sm font-semibold">{chatTitle}</h1>
                 <div className="ml-auto flex shrink-0 items-center gap-1">
-                  <div ref={setHeaderActions} className="flex empty:hidden" />
                   {codingThread ? (
                     <GitActions
                       key={codingThread.worktree.id}
@@ -406,14 +403,15 @@ export function ChatShell({
                       workspaceId={workspaceId}
                     />
                   ) : null}
+                  <div ref={setHeaderActions} className="flex empty:hidden" />
                 </div>
               </ChatTopBar>
               <div
                 data-chat-canvas
                 data-draft={!activeSessionId || undefined}
-                className="relative min-h-0 min-w-0 flex-1"
+                className="relative min-h-0 min-w-0 flex-1 [view-transition-name:chat]"
               >
-                <div className="absolute inset-x-0 top-0 bottom-[var(--browser-preview-bottom,0px)]">
+                <div className="absolute inset-0">
                   {restoring ? (
                     chatBodySkeleton
                   ) : (

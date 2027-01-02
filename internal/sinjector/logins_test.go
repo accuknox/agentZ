@@ -1,14 +1,7 @@
 package sinjector
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"io"
-	"math/big"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,7 +25,6 @@ const browserToken = "browser-token"
 
 type loginFixture struct {
 	t       *testing.T
-	bao     *custodytest.OpenBao
 	kube    client.Client
 	res     *resolver
 	handler http.Handler
@@ -60,7 +52,7 @@ func loginSecret(agent, key string, hosts ...string) *agentzv1alpha1.Secret {
 // newLoginFixture stores the password "first-KEY" for every secret.
 func newLoginFixture(t *testing.T, secrets ...*agentzv1alpha1.Secret) *loginFixture {
 	t.Helper()
-	bao, kv := custodytest.New(t)
+	_, kv := custodytest.New(t)
 	scheme := runtime.NewScheme()
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -84,7 +76,6 @@ func newLoginFixture(t *testing.T, secrets ...*agentzv1alpha1.Secret) *loginFixt
 	}
 	f := &loginFixture{
 		t:       t,
-		bao:     bao,
 		kube:    kube,
 		res:     res,
 		handler: (&loginHandler{resolver: res, tokenPath: token}).routes(),
@@ -209,95 +200,6 @@ func TestLoginAccess(t *testing.T) {
 	}
 }
 
-// TestLoginTransport requires TLS with a certificate for the service itself,
-// trusted through the cluster's root as browsers see it.
-func TestLoginTransport(t *testing.T) {
-	t.Parallel()
-	const host = "helper-sinjector.ws-1.svc.cluster.local"
-	root := newCA(t, nil)
-	f := newLoginFixture(t, loginSecret("researcher", "WORK", "app.example.com"))
-	server, err := newLoginServer(&loginHandler{resolver: f.res, tokenPath: f.token}, host, newCA(t, &root))
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() { _ = server.ServeTLS(listener, "", "") }()
-	t.Cleanup(func() { _ = server.Close() })
-
-	use := func(url, serverName string, trusted tls.Certificate) (int, error) {
-		roots := x509.NewCertPool()
-		roots.AddCert(trusted.Leaf)
-		config := &tls.Config{RootCAs: roots, ServerName: serverName, MinVersion: tls.VersionTLS12}
-		transport := &http.Transport{TLSClientConfig: config}
-		defer transport.CloseIdleConnections()
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url+"/logins/WORK?host=app.example.com", http.NoBody)
-		if err != nil {
-			return 0, err
-		}
-		req.Header.Set("Authorization", "Bearer "+browserToken)
-		resp, err := (&http.Client{Transport: transport}).Do(req)
-		if err != nil {
-			return 0, err
-		}
-		return resp.StatusCode, resp.Body.Close()
-	}
-	address := listener.Addr().String()
-	if status, err := use("https://"+address, host, root); err != nil || status != http.StatusOK {
-		t.Fatalf("verified connection = %d, %v", status, err)
-	}
-	if _, err := use("https://"+address, "other-sinjector.ws-1.svc.cluster.local", root); err == nil {
-		t.Error("the certificate is valid for another agent")
-	}
-	if _, err := use("https://"+address, host, newCA(t, nil)); err == nil {
-		t.Error("the certificate is trusted by another root")
-	}
-	if status, err := use("http://"+address, "", root); err == nil && status != http.StatusBadRequest {
-		t.Errorf("plain HTTP status = %d", status)
-	}
-
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/logins/WORK?host=app.example.com", http.NoBody)
-	req.Header.Set("Authorization", "Bearer "+browserToken)
-	rec := httptest.NewRecorder()
-	(&proxy{}).ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("the plain proxy port answered with status %d", rec.Code)
-	}
-}
-
-// newCA returns a self-signed CA, or one signed by parent.
-func newCA(t *testing.T, parent *tls.Certificate) tls.Certificate {
-	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	template := &x509.Certificate{
-		SerialNumber:          big.NewInt(time.Now().UnixNano()),
-		Subject:               pkix.Name{CommonName: rand.Text()},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign,
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-	}
-	signer := tls.Certificate{Leaf: template, PrivateKey: key}
-	if parent != nil {
-		signer = *parent
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, signer.Leaf, &key.PublicKey, signer.PrivateKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
-}
-
 // TestLoginHasNoPlaceholder requires that requests of the Agent cannot name a
 // login, and that trying leaves its status alone.
 func TestLoginHasNoPlaceholder(t *testing.T) {
@@ -362,21 +264,5 @@ func TestLoginChanges(t *testing.T) {
 	}
 	if status, body := f.useWork("app.example.com"); status != 404 {
 		t.Fatalf("a revoked login was used: %d %s", status, body)
-	}
-}
-
-// TestLoginListReadsNoCredentials requires that only using a login reads its
-// credential.
-func TestLoginListReadsNoCredentials(t *testing.T) {
-	t.Parallel()
-	secret := loginSecret("researcher", "WORK", "app.example.com")
-	f := newLoginFixture(t, secret)
-	f.bao.Before = func(*http.Request) error { return custodytest.ErrLost }
-	status, body := f.request(http.MethodGet, "/logins?host=app.example.com", browserToken)
-	if status != http.StatusOK || body != `[{"name":"WORK"}]` {
-		t.Errorf("list = %d %s", status, body)
-	}
-	if status, _ := f.useWork("app.example.com"); status != http.StatusServiceUnavailable {
-		t.Errorf("use without OpenBao = %d", status)
 	}
 }

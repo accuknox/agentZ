@@ -1,3 +1,4 @@
+import { useLayoutEffect } from "react"
 import { createPortal } from "react-dom"
 import { useBrowserSession } from "./browser-session"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
@@ -20,6 +21,10 @@ export function ApprovalRequests({
   formRequest?: FormInfo
 }) {
   const { approvalSlot } = useBrowserSession()
+  const target = permissionRequest?.action === "browser.submit" ? approvalSlot : null
+  useLayoutEffect(() => {
+    target?.scrollIntoView({ block: "nearest" })
+  }, [target, permissionRequest?.id])
   const { agentName, workspaceId, userID } = useChatContext()
   const { isPending: isQuestionPending, mutateAsync: answerQuestion } = useMutation({
     mutationFn: async (answer: SessionFormReplyInput["answer"]) => {
@@ -76,9 +81,7 @@ export function ApprovalRequests({
   )
   return (
     <div data-chat-request="" className="flex min-h-0 flex-col overflow-y-auto overscroll-contain">
-      {permissionRequest?.action === "browser.submit" && approvalSlot
-        ? createPortal(permission, approvalSlot)
-        : permission}
+      {target ? createPortal(permission, target) : permission}
       {formRequest && userID ? (
         <QuestionDock
           key={`${userID}:${formRequest.id}`}

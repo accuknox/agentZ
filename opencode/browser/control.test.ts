@@ -90,29 +90,19 @@ test("failed private cleanup keeps the agent out until a retry succeeds", async 
   assert.equal(attempts, 2)
 })
 
-test("returning control cancels pending expiry", async () => {
+test("a person can move control to another window once its work settles", async () => {
   const control = new Control()
-  await control.begin("viewer")
-  control.recover(
-    "viewer",
-    () => false,
-    async () => assert.fail("expired after handback"),
-    50
-  )
-  assert.ok(await control.release("viewer", async () => {}))
-  assert.equal(await control.release("viewer", async () => {}), false)
-  await control.begin("second")
-  await wait(60)
-  assert.equal(control.viewer, "second")
-})
-
-test("privacy epochs separate frames on both sides of a takeover", async () => {
-  const control = new Control()
-  const before = control.epoch
-  await control.begin("viewer")
-  const during = control.epoch
-  await control.release("viewer", async () => assert.equal(control.epoch, during))
-  assert.equal(new Set([before, during, control.epoch]).size, 3)
+  await control.begin("user:laptop")
+  const working = Promise.withResolvers<void>()
+  const action = control.run("user:laptop", () => working.promise)
+  const moved = control.transfer("user:phone")
+  assert.equal(control.viewer, "user:laptop")
+  working.resolve()
+  await Promise.all([action, moved])
+  assert.equal(control.viewer, "user:phone")
+  await assert.rejects(control.run("user:laptop", async () => {}))
+  await control.release("user:phone", async () => {})
+  await assert.rejects(control.transfer("user:laptop"))
 })
 
 test("Returning control waits for the current browser action and key reset", async () => {
@@ -143,8 +133,8 @@ test("Returning control waits for the current browser action and key reset", asy
 test("a blocked tab does not delay another tab or invalidate its queued actions", async () => {
   const control = new Control()
   const finish = Promise.withResolvers<void>()
-  const slow = control.run(null, () => finish.promise, Infinity, "slow")
-  const stale = control.run(null, async () => assert.fail("stale action ran"), Infinity, "slow")
+  const slow = control.run(null, () => finish.promise, "slow")
+  const stale = control.run(null, async () => assert.fail("stale action ran"), "slow")
   const events: number[] = []
   const first = control.run(
     null,
@@ -152,32 +142,12 @@ test("a blocked tab does not delay another tab or invalidate its queued actions"
       control.interrupt("slow")
       events.push(1)
     },
-    Infinity,
     "other"
   )
-  const second = control.run(null, async () => events.push(2), Infinity, "other")
+  const second = control.run(null, async () => events.push(2), "other")
   await Promise.all([first, second])
   assert.deepEqual(events, [1, 2])
   finish.resolve()
   await slow
   await assert.rejects(stale, /interrupted/)
-})
-
-test("takeover waits for recording to finish before accepting input", async () => {
-  const control = new Control()
-  const finish = Promise.withResolvers<void>()
-  const takeover = control.begin("viewer", () => finish.promise)
-  assert.equal(control.ready("viewer"), false)
-  await assert.rejects(
-    control.run("viewer", async () => {}),
-    BrowserPaused
-  )
-  await assert.rejects(
-    control.run(null, async () => {}),
-    BrowserPaused
-  )
-  finish.reject(new Error("recording failed"))
-  await assert.rejects(takeover, /recording failed/)
-  assert.equal(control.viewer, null)
-  assert.ok(await control.begin("viewer"))
 })

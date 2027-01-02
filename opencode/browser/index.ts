@@ -1,5 +1,6 @@
 import { getMultipartBoundary, parseMultipartStream } from "@remix-run/multipart-parser/future"
 import { createReadStream } from "node:fs"
+import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import { createServer, type IncomingMessage } from "node:http"
 import { timingSafeEqual, randomUUID, createHash } from "node:crypto"
@@ -9,27 +10,24 @@ import { WebSocketServer } from "ws"
 import { z } from "zod"
 import { zBrowserRequest } from "../config/lib/gateway/client/zod.gen"
 import { attachDriver } from "./agent-browser"
+import { upload } from "./actions"
+import { active, operate, shutdown } from "./browser"
+import { BrowserPaused } from "./control"
+import { admit } from "./handoff"
+import { capacity } from "./pages"
+import { Receipts } from "./receipts"
 import {
-  type Tab,
-  root,
-  active,
-  capacity,
-  PrivateExpired,
-  admit,
+  artifacts,
   canRead,
   canView,
-  tabs,
-  artifacts,
   maxFileBytes,
-  scratch,
-  operate,
   result,
-  upload,
-  connectViewer,
-  shutdown,
-} from "./browser"
-import { Receipts } from "./receipts"
-import { BrowserPaused } from "./control"
+  root,
+  scratch,
+  tabs,
+  type Tab,
+} from "./tabs"
+import { connectViewer } from "./viewer"
 
 const port = 4098
 const agentTokenPath = process.env.BROWSER_TOKEN_PATH ?? "/var/run/agentz/browser/token"
@@ -78,13 +76,13 @@ async function transferFiles(req: IncomingMessage, url: URL, tab: Tab, signal: A
     await writeFile(path, bounded(), { flag: "wx", signal })
     paths.push(path)
   }
-  tab.transfers++
+  tab.uploading++
   try {
     const contentType = req.headers["content-type"] ?? ""
     if (contentType.startsWith("multipart/form-data")) {
       const boundary = getMultipartBoundary(contentType)
       if (!boundary) throw new Error("Missing multipart boundary")
-      const parts = parseMultipartStream(ReadableStream.from(req), {
+      const parts = parseMultipartStream(Readable.toWeb(req) as ReadableStream<Uint8Array>, {
         boundary,
         maxParts: 20,
         maxFileSize: maxFileBytes,
@@ -103,7 +101,7 @@ async function transferFiles(req: IncomingMessage, url: URL, tab: Tab, signal: A
     await rm(directory, { force: true, recursive: true })
     throw error
   } finally {
-    tab.transfers--
+    tab.uploading--
   }
 }
 
@@ -192,16 +190,13 @@ const server = createServer(async (req, res) => {
     if (receipt) receipts.begin(session, receipt)
     if (req.method === "PUT") {
       const tab = tabs.get(url.searchParams.get("tabId") ?? "")
-      if (!tab || tab.session !== session || (viewer && !canView(tab, viewer)))
-        throw new Error("Tab not found")
-      if (!viewer && tab.caller !== caller)
-        throw new Error("This tab belongs to another caller session")
+      const reachable = viewer ? tab && canView(tab, viewer) : !tab?.user
+      if (!tab || tab.session !== session || !reachable) throw new Error("Tab not found")
       if (viewer && tab.control.viewer !== viewer) throw new Error("Take control before uploading")
       if (viewer) tab.privateWork = tab.unsaved = true
       await tab.control.run(
         viewer ?? null,
         (interrupted) => transferFiles(req, url, tab, AbortSignal.any([abort.signal, interrupted])),
-        Infinity,
         tab.id
       )
       if (receipt) receipts.complete(session, receipt)
@@ -221,13 +216,10 @@ const server = createServer(async (req, res) => {
   } catch (error) {
     if (res.destroyed || res.headersSent) return
     const paused = error instanceof BrowserPaused
-    let code = "browser_error"
-    if (paused) code = "browser_paused"
-    else if (error instanceof PrivateExpired) code = "private_expired"
     res.writeHead(paused ? 423 : 409, { "Content-Type": "application/json" })
     res.end(
       JSON.stringify({
-        code,
+        code: "browser_error",
         message: error instanceof Error ? error.message : "Browser operation failed",
       })
     )
@@ -252,12 +244,7 @@ server.on("upgrade", async (req, socket, head) => {
     socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
     return
   }
-  sockets.handleUpgrade(
-    req,
-    socket,
-    head,
-    (ws) => void connectViewer(tab, viewer, ws).catch(() => ws.close())
-  )
+  sockets.handleUpgrade(req, socket, head, (ws) => connectViewer(tab, viewer, ws))
 })
 
 for (const signal of ["SIGINT", "SIGTERM"] as const)

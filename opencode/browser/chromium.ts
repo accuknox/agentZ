@@ -21,6 +21,17 @@ type Reply = {
   error?: { message: string }
 }
 
+/** Fails when a page is too busy to reply. */
+export function answerWithin<T>(reply: Promise<T>, ms = 3000) {
+  const timeout = Promise.withResolvers<never>()
+  const error = new Error("The page is not responding. Wait for it to load, then try again.")
+  const timer = setTimeout(timeout.reject, ms, error)
+  return Promise.race([reply, timeout.promise]).finally(() => clearTimeout(timer))
+}
+
+const replyStart = '{"id":'
+const exited = (id: number) => JSON.stringify({ id, error: { message: "Chromium exited" } })
+
 // Both X11 selections are shared across conversations. Paste from the viewer
 // arrives separately as Input.insertText and never reads the display clipboard.
 function pastesFromDisplay({ method, params }: Command) {
@@ -41,7 +52,7 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
   private readonly exited: Promise<void>
   private readonly pipe: Writable
   private sequence = 0
-  private readonly replies = new Map<number, (reply: Reply) => void>()
+  private readonly replies = new Map<number, (text: string) => void>()
   private readonly pages = new Map<string, Page>()
   private readonly routes = new Map<string, WebSocket>()
   private readonly attached = new Map<string, string>()
@@ -103,7 +114,7 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
       for (let end = chunk.indexOf("\0"); end !== -1; end = chunk.indexOf("\0", start)) {
         const text = partial + chunk.slice(start, end)
         partial = ""
-        this.receive(JSON.parse(text), text)
+        this.receive(text)
         start = end + 1
       }
       partial += chunk.slice(start)
@@ -112,7 +123,7 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
     this.child.once("error", (error) => console.error("Chromium startup failed", error))
     this.exited = new Promise((resolve) =>
       this.child.once("close", () => {
-        for (const [id, reply] of this.replies) reply({ id, error: { message: "Chromium exited" } })
+        for (const [id, reply] of this.replies) reply(exited(id))
         this.replies.clear()
         const finish = () => {
           this.emit("closed")
@@ -137,13 +148,15 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
     this.on("Target.targetDestroyed", ({ targetId }) => this.targets.delete(targetId))
   }
 
-  private receive(message: Notification | Reply, text: string) {
-    if ("id" in message) {
-      this.replies.get(message.id)?.(message)
-      this.replies.delete(message.id)
+  private receive(text: string) {
+    // Replies can hold megabytes. Parsing one meant for a driver would stall every live view.
+    if (text.startsWith(replyStart)) {
+      const id = parseInt(text.slice(replyStart.length), 10)
+      this.replies.get(id)?.(text)
+      this.replies.delete(id)
       return
     }
-    const { sessionId, method, params } = message
+    const { sessionId, method, params }: Notification = JSON.parse(text)
     const emitter: EventEmitter | undefined = sessionId ? this.pages.get(sessionId) : this
     emitter?.emit(method, params)
     if (!sessionId) return
@@ -169,9 +182,9 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
       if (this.routes.get(sessionId) === socket) socket.send(text)
   }
 
-  private request(message: object, reply: (response: Reply) => void) {
+  private request(message: object, reply: (text: string) => void) {
     const id = ++this.sequence
-    if (this.pipe.destroyed) return reply({ id, error: { message: "Chromium exited" } })
+    if (this.pipe.destroyed) return reply(exited(id))
     this.replies.set(id, reply)
     this.pipe.write(JSON.stringify({ ...message, id }) + "\0")
   }
@@ -197,9 +210,11 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
     params?: Commands[M]["paramsType"][0]
   ): Promise<Commands[M]["returnType"]> {
     return new Promise((resolve, reject) =>
-      this.request({ sessionId, method, params }, ({ result, error }) =>
-        error ? reject(new Error(error.message)) : resolve(result as Commands[M]["returnType"])
-      )
+      this.request({ sessionId, method, params }, (text) => {
+        const { result, error }: Reply = JSON.parse(text)
+        if (error) reject(new Error(error.message))
+        else resolve(result as Commands[M]["returnType"])
+      })
     )
   }
 
@@ -208,12 +223,14 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
     targetId: string,
     onInput: (command: Command, handled: Promise<void>) => void
   ) {
-    const respond = (message: Reply) => {
-      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message))
+    const send = (text: string) => {
+      if (socket.readyState === WebSocket.OPEN) socket.send(text)
     }
+    const respond = (message: Reply) => send(JSON.stringify(message))
     socket.on("message", (raw) => {
       const command: Command = JSON.parse(raw.toString())
       const { id, method, params, sessionId } = command
+      const forward = (text: string) => send(replyStart + id + text.slice(text.indexOf(",")))
       const fail = () => respond({ id, sessionId, error: { message: "Target unavailable" } })
       if (sessionId && this.routes.get(sessionId) !== socket) return fail()
       if (method === "Target.getTargets") {
@@ -240,13 +257,13 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
         })
       const { promise: handled, resolve } = Promise.withResolvers<void>()
       if (method.startsWith("Input.")) onInput(command, handled)
-      this.request(command, (reply) => {
+      this.request(command, (text) => {
         resolve()
-        if (method === "Target.attachToTarget" && reply.result) {
-          const attached = reply.result as Commands["Target.attachToTarget"]["returnType"]
-          this.routes.set(attached.sessionId, socket)
+        if (method === "Target.attachToTarget") {
+          const { result } = JSON.parse(text)
+          if (result) this.routes.set(result.sessionId, socket)
         }
-        respond({ ...reply, id })
+        forward(text)
       })
     })
     socket.once("close", () => {
@@ -267,6 +284,8 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
   }
 }
 
+export type Viewport = { width: number; height: number; deviceScaleFactor: number }
+
 export class Page extends EventEmitter<Events & { closed: [] }> {
   constructor(
     readonly chrome: Chromium,
@@ -274,6 +293,28 @@ export class Page extends EventEmitter<Events & { closed: [] }> {
   ) {
     super()
   }
+
+  /** Lays the page out in CSS pixels, in a window that holds every physical one. */
+  async resize(targetId: string, { width, height, deviceScaleFactor }: Viewport) {
+    const size = {
+      width: Math.round(width * deviceScaleFactor),
+      height: Math.round(height * deviceScaleFactor),
+    }
+    const { windowId } = await this.chrome.send("Browser.getWindowForTarget", { targetId })
+    await Promise.all([
+      this.send("Emulation.setVisibleSize", size),
+      this.send("Emulation.setDeviceMetricsOverride", {
+        width,
+        height,
+        deviceScaleFactor,
+        scale: deviceScaleFactor,
+        dontSetVisibleSize: true,
+        mobile: false,
+      }),
+      this.chrome.send("Browser.setContentsSize", { windowId, ...size }),
+    ])
+  }
+
   send<M extends keyof Commands>(method: M, ...[params]: Commands[M]["paramsType"]) {
     return this.chrome.call(this.sessionId, method, params)
   }

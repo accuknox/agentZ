@@ -2014,18 +2014,25 @@ components:
           maximum: 3
           minimum: 1
           type: integer
+        code:
+          maxLength: 100
+          type: string
         deltaX:
           type: number
         deltaY:
           type: number
         fps:
-          description: Set to zero to suspend capture while keeping control.
-          maximum: 30
+          description: Most frames per second the view needs. Zero suspends it while keeping control.
+          maximum: 60
           minimum: 0
           type: integer
         key:
           maxLength: 100
           type: string
+        keyCode:
+          maximum: 255
+          minimum: 0
+          type: integer
         text:
           maxLength: 64000
           type: string
@@ -2036,8 +2043,7 @@ components:
           - text
           - wheel
           - ack
-          - takeControl
-          - releaseControl
+          - view
           - resetInput
           - copy
           type: string
@@ -2148,13 +2154,6 @@ components:
           - login
           - submitLogin
           - cancelLogin
-          - sites
-          - clearSite
-          - clearData
-          - resetProfile
-          type: string
-        origin:
-          maxLength: 2048
           type: string
         password:
           maxLength: 4096
@@ -2180,8 +2179,6 @@ components:
         reuseExistingTab:
           type: boolean
         save:
-          type: boolean
-        shareTab:
           type: boolean
         source:
           type: string
@@ -2213,11 +2210,15 @@ components:
             type: string
           type: array
         viewerHeight:
-          maximum: 1000
+          maximum: 1600
           minimum: 240
           type: integer
+        viewerScale:
+          maximum: 2
+          minimum: 1
+          type: number
         viewerWidth:
-          maximum: 1280
+          maximum: 2560
           minimum: 240
           type: integer
         x:
@@ -2255,10 +2256,6 @@ components:
         screenshot:
           type: string
         selected:
-          items:
-            type: string
-          type: array
-        sites:
           items:
             type: string
           type: array
@@ -2300,6 +2297,9 @@ components:
         canGoBack:
           type: boolean
         canGoForward:
+          type: boolean
+        controlledElsewhere:
+          description: This user controls the page from another window.
           type: boolean
         cursor:
           additionalProperties: false

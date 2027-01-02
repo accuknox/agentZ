@@ -29,7 +29,6 @@ export class AgentBrowser {
   constructor(
     chrome: Chromium,
     targetId: string,
-    viewport: { width: number; height: number },
     onInput: (command: Command, handled: Promise<void>) => void,
     onClose: () => void
   ) {
@@ -61,26 +60,30 @@ export class AgentBrowser {
       socket.on("error", () => socket.terminate())
       chrome.connect(socket, targetId, onInput)
     })
-    this.ready = this.launch(chrome, viewport)
+    this.ready = this.launch(chrome)
     // Closing lets the next command start a new process instead of failing forever.
     this.ready.catch(() => this.close())
   }
 
-  private async launch(chrome: Chromium, viewport: { width: number; height: number }) {
-    for (let i = 0; i < 200 && !this.stopped; i++) {
-      // The agent shares localhost. Upstream writes a TCP port here, so only the
-      // patched driver, which streams over this private socket, gets a page.
-      const stream = await stat(this.directory + "/default.stream").catch(() => undefined)
-      if (stream?.isSocket()) {
+  private async launch(chrome: Chromium) {
+    for (let i = 0; i < 600 && !this.stopped; i++) {
+      const socket = await stat(this.directory + "/default.sock").catch(() => undefined)
+      if (socket) {
+        const signal = AbortSignal.timeout(10000)
+        // agent-browser always starts by serving frames, input and commands over TCP, which the
+        // agent's container shares. This ends every connection to it before a page is attached.
+        await this.send({ action: "stream_disable" }, signal)
         await this.send(
           { action: "launch", cdpUrl: "ws://127.0.0.1:4098" + this.endpoint, pinTab: true },
-          AbortSignal.timeout(10000)
+          signal
         )
+        // A command sent in that first moment could have started it again.
+        const { enabled } = await this.send({ action: "stream_status" }, signal)
+        if (enabled) throw new Error("agent-browser serves the page over TCP")
         if (this.socket) chrome.replayAttached(this.socket)
-        await this.send({ action: "viewport", ...viewport }, AbortSignal.timeout(10000))
         return
       }
-      await delay(15)
+      await delay(5)
     }
     throw new Error("agent-browser failed to start")
   }
@@ -114,17 +117,6 @@ export class AgentBrowser {
     await this.ready
     signal?.throwIfAborted()
     return this.send({ action, ...params }, signal)
-  }
-
-  async view(maxFps: number, signal: AbortSignal) {
-    await this.ready
-    signal.throwIfAborted()
-    const stream = new WebSocket(
-      `ws+unix:${this.directory}/default.stream:/?pacing=ack&maxFps=${maxFps}`
-    )
-    stream.on("error", () => stream.terminate())
-    signal.addEventListener("abort", () => stream.terminate(), { once: true })
-    return stream
   }
 
   close() {

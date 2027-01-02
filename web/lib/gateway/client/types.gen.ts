@@ -1308,25 +1308,18 @@ export type BrowserDevTarget = {
 
 export type BrowserInput = {
   /**
-   * Set to zero to suspend capture while keeping control.
+   * Most frames per second the view needs. Zero suspends it while keeping control.
    */
   fps?: number
   clickCount?: number
-  type:
-    | "mouse"
-    | "key"
-    | "text"
-    | "wheel"
-    | "ack"
-    | "takeControl"
-    | "releaseControl"
-    | "resetInput"
-    | "copy"
+  type: "mouse" | "key" | "text" | "wheel" | "ack" | "view" | "resetInput" | "copy"
   x?: number
   y?: number
   action?: "move" | "down" | "up"
   button?: "left" | "right"
   key?: string
+  code?: string
+  keyCode?: number
   text?: string
   deltaX?: number
   deltaY?: number
@@ -1360,13 +1353,11 @@ export type BrowserStreamEvent =
 
 export type BrowserRequest = {
   keepOpen?: boolean
-  shareTab?: boolean
   frame?: string
   language?: string
   timezone?: string
   latitude?: number
   longitude?: number
-  origin?: string
   attemptId?: string
   username?: string
   password?: string
@@ -1401,14 +1392,11 @@ export type BrowserRequest = {
     | "login"
     | "submitLogin"
     | "cancelLogin"
-    | "sites"
-    | "clearSite"
-    | "clearData"
-    | "resetProfile"
   tabId?: string
   url?: string
   viewerWidth?: number
   viewerHeight?: number
+  viewerScale?: number
   reuseExistingTab?: boolean
   open?: boolean
   observe?: boolean
@@ -1450,6 +1438,10 @@ export type BrowserTab = {
   manual?: boolean
   kept?: boolean
   private?: boolean
+  /**
+   * This user controls the page from another window.
+   */
+  controlledElsewhere?: boolean
   needsHelp?: boolean
   login?: {
     attemptId: string
@@ -1491,7 +1483,6 @@ export type BrowserArtifact = {
 export type BrowserResult = {
   private?: boolean
   needsHelp?: boolean
-  sites?: Array<string>
   available: boolean
   tabs: Array<BrowserTab>
   tabId?: string

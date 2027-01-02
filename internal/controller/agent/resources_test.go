@@ -261,22 +261,6 @@ func TestLoginTokenReachesOnlyBrowserAndProxy(t *testing.T) {
 		if got := holders(proxy); !slices.Equal(got, wantProxy) {
 			t.Errorf("browser %t: proxy containers with the token = %v, want %v", enabled, got, wantProxy)
 		}
-		var served string
-		for _, env := range proxy.Containers[0].Env {
-			if env.Name == "AGENTZ_LOGIN_HOST" {
-				served = env.Value
-			}
-		}
-		if (served != "") != enabled {
-			t.Errorf("browser %t: proxy serves logins as %q", enabled, served)
-		}
-		for _, container := range pod.Containers {
-			for _, env := range container.Env {
-				if env.Name == "LOGINS_URL" && env.Value != "https://"+served+":4097" {
-					t.Errorf("browser connects to %q, but the proxy serves %q", env.Value, served)
-				}
-			}
-		}
 	}
 }
 

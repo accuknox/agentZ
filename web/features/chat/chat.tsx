@@ -5,7 +5,7 @@ import { useUnsupported } from "@/components/cluster-features"
 import { type PromptInputMessage } from "@/components/ai-elements/prompt-input"
 import { type ChatSessionPreference, type CodingTextRequest } from "@/lib/gateway/client"
 import type { SessionInfo } from "@opencode/client"
-import { useContext, useEffect, useImperativeHandle, useState, type ReactNode } from "react"
+import { useContext, useImperativeHandle, useLayoutEffect, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import { AgentPresence } from "@/components/interior/agent-presence"
 import { turnPresence } from "./session-activity"
@@ -184,7 +184,8 @@ export default function Chat(props: ChatProps) {
   const step = browsing?.step ?? (activity?.delegated && "Browsing")
   const progress = browsing ? browsing.progress : activity?.delegated?.task
   const stepTab = browsing?.tabId
-  useEffect(() => {
+  // Before paint, so the card never shows a step late.
+  useLayoutEffect(() => {
     onBrowserActivity(step === undefined ? undefined : { step, progress, tabId: stepTab })
     return () => onBrowserActivity(undefined)
   }, [onBrowserActivity, step, progress, stepTab])
@@ -279,7 +280,7 @@ export default function Chat(props: ChatProps) {
           activity={
             live && !browsing && activity?.delegated ? (
               <>
-                <DelegatedBrowser {...activity.delegated} />
+                <DelegatedBrowser since={activity.delegated.since} />
                 {activityRow}
               </>
             ) : (

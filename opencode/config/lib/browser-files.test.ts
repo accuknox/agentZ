@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
 import { link, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -112,30 +111,17 @@ test("an export interrupted after choosing its name finishes without a duplicate
   assert.deepEqual(await readdir(staging), ["a1"])
 })
 
-test("a name claimed by someone else before publishing moves to a free one", async () => {
-  await mkdir(directory, { recursive: true })
-  await mkdir(staging, { recursive: true })
-  const claimed = join(directory, "showtimes.csv")
-  await writeFile(join(staging, "a1.partial"), bytes)
-  await writeFile(join(staging, "a1"), claimed)
-  await writeFile(claimed, "theirs")
-  const path = await saveOnce(file(), async () => chunks(), AbortSignal.timeout(5000))
-  assert.equal(path, join(directory, "showtimes (1).csv"))
-  assert.equal(await readFile(claimed, "utf8"), "theirs")
-  assert.deepEqual(await readFile(path), bytes)
-})
-
 test("uploads open only allowed regular files and stream them as multipart", async () => {
   const allowed = join(root, "checkout")
   await mkdir(allowed)
   await writeFile(join(allowed, "receipt march.txt"), bytes)
   await writeFile(join(root, "secret"), "token")
   await symlink(join(root, "secret"), join(allowed, "link"))
-  execFileSync("mkfifo", [join(allowed, "pipe")])
+  await mkdir(join(allowed, "folder"))
   const limit = 90 * 1024 * 1024
   await assert.rejects(openUploads(["link"], allowed, [allowed], limit), /outside/)
   await assert.rejects(openUploads(["../secret"], allowed, [allowed], limit), /outside/)
-  await assert.rejects(openUploads(["pipe"], allowed, [allowed], limit), /regular files/)
+  await assert.rejects(openUploads(["folder"], allowed, [allowed], limit), /regular files/)
   await assert.rejects(openUploads(["receipt march.txt"], allowed, [allowed], 4), /at most/)
 
   const files = await openUploads(["receipt march.txt"], allowed, [allowed], limit)

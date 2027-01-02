@@ -77,7 +77,7 @@ function changes(before: Snapshot, after: Snapshot) {
   }
 }
 
-export function sentTo(domain: string, hostname: string) {
+function sentTo(domain: string, hostname: string) {
   return domain.startsWith(".")
     ? hostname === domain.slice(1) || hostname.endsWith(domain)
     : hostname === domain

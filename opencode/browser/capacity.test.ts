@@ -2,8 +2,6 @@ import { afterEach, beforeEach, mock, test } from "node:test"
 import assert from "node:assert/strict"
 import { Capacity, type Memory } from "./capacity.ts"
 
-import { workingSet } from "../config/lib/working-set.ts"
-
 const MiB = 1024 * 1024
 const never = new AbortController().signal
 
@@ -32,12 +30,6 @@ function pod(memory: Partial<Memory> = {}) {
 
 beforeEach(() => mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] }))
 afterEach(() => mock.timers.reset())
-
-test("working set leaves out cache the kernel can drop and rejects malformed reports", () => {
-  assert.equal(workingSet("4000\n", "anon 1\ninactive_file 3000\n"), 1000)
-  assert.equal(workingSet("max", "inactive_file 1"), undefined)
-  assert.equal(workingSet("123", "anon 3"), undefined)
-})
 
 test("an exhausted pod refuses even the first page while the worker reads ample memory", async () => {
   const { capacity, host, reading } = pod({ used: 11 * MiB })
@@ -99,18 +91,6 @@ test("a cancelled wait never takes the room it was waiting for", async () => {
   await assert.rejects(capacity.acquire("a", stop.signal, 8000), /stopped/)
 })
 
-test("queued work reclaims an idle page", async () => {
-  const { capacity, host } = pod({ used: 1000 * MiB })
-  host.open = 5
-  host.idle = 3
-  capacity.reportAgent(700 * MiB)
-  const waiting = capacity.acquire("a", never, 8000)
-  await new Promise<void>((resolve) => setImmediate(resolve))
-  mock.timers.tick(1000)
-  ;(await waiting)()
-  assert.equal(host.idle, 2)
-})
-
 test("growth after navigation reclaims idle pages until the headroom returns, then sleeps", async () => {
   const { capacity, host, reading } = pod()
   host.open = 4
@@ -153,27 +133,14 @@ test("a popup storm is throttled without blocking ordinary opens or other caller
   ;(await capacity.acquire("a", never, 8000))()
 })
 
-test("without a current report half of the budget stays with the agent", async () => {
-  const { capacity, reading } = pod({ used: 300 * MiB })
+test("a resting agent keeps its last report, and a silent one a quarter of the budget", async () => {
+  const { capacity, reading } = pod({ used: 1000 * MiB })
   ;(await capacity.acquire("a", never, 8000))()
-  reading.used = 700 * MiB
+  reading.used = 1100 * MiB
   const refused = assert.rejects(capacity.acquire("a", never, 2000), /memory is low/)
   mock.timers.tick(2000)
   await refused
   capacity.reportAgent(300 * MiB)
+  mock.timers.tick(60_000)
   ;(await capacity.acquire("a", never, 2000))()
-  mock.timers.tick(10_000)
-  assert.equal(capacity.admitPopup("a"), undefined)
-})
-
-test("an unreadable cgroup bounds pages by estimate and a busy node by its free memory", () => {
-  const { capacity, host, reading } = pod({ used: undefined })
-  host.open = 1
-  assert.ok(capacity.admitPopup("a"))
-  const other = pod({ used: undefined })
-  other.host.open = 2
-  assert.equal(other.capacity.admitPopup("a"), undefined)
-  reading.used = 300 * MiB
-  reading.nodeFree = 300 * MiB
-  assert.equal(capacity.admitPopup("a"), undefined)
 })

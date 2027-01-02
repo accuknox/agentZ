@@ -11,35 +11,13 @@ import {
   type ReactNode,
 } from "react"
 import { createPortal } from "react-dom"
-import { z } from "zod"
 import { watchAgentsQueryOptions } from "@/components/agent-readiness"
-import { useMediaQuery } from "@/hooks/use-media-query"
 import { BrowserSurface } from "./browser-surface"
+import { viewport } from "./browser-viewport"
 import type { BrowserEntry } from "@/features/transcript/timeline"
-import { useBrowser, type BrowserView } from "./use-browser"
-
-const zPanel = z.object({ tab: z.string(), docked: z.boolean(), width: z.number() })
-type Panel = z.infer<typeof zPanel>
-
-const compactQuery = "(width < 64rem)"
-
-// Chromium never makes a window narrower than this. A narrower page would sit
-// beside an empty band, and the stream would squeeze both into its frame.
-const minPageWidth = 500
-// The page sizes the worker accepts.
-const clamp = (size: number, max: number) => Math.round(Math.min(max, Math.max(240, size)))
-
-function readPanel(key: string, tab: string): Panel {
-  const initial = { tab, docked: false, width: 560 }
-  if (typeof window === "undefined") return initial
-  try {
-    const saved = zPanel.parse(JSON.parse(localStorage.getItem(key) ?? "null"))
-    // A narrow screen opens the panel over the chat, so it waits to be asked.
-    return { ...saved, docked: saved.docked && !matchMedia(compactQuery).matches }
-  } catch {
-    return initial
-  }
-}
+import { useBrowser } from "./use-browser"
+import { useBrowserLayout } from "./use-browser-layout"
+import { useFitPage } from "./use-fit-page"
 
 /**
  * useBrowserState owns the chat's one live browser view. The page is drawn into
@@ -58,28 +36,8 @@ function useBrowserState({
     ...watchAgentsQueryOptions(workspaceId),
     select: (agents) => agents.find((agent) => agent.name === agentName),
   })
-  const compact = useMediaQuery(compactQuery)
-  const panelKey = `agentz.workspace.panel.${coding ? "coding" : "general"}`
-  const [panel, setPanelState] = useState(() => readPanel(panelKey, coding ? "changes" : "files"))
-  const [expanded, setExpanded] = useState(false)
-  const [folded, setFolded] = useState(false)
-  const [approvalSlot, setApprovalSlot] = useState<HTMLDivElement | null>(null)
-  const [cardSlot, setCardSlot] = useState<HTMLDivElement | null>(null)
-  const [panelSlot, setPanelSlot] = useState<HTMLDivElement | null>(null)
-  const open = panel.docked && panel.tab === "browser"
-  const fullscreen = open && (compact || expanded)
-  // The page moves between layouts a moment after one closes. Wait that out
-  // before treating it as hidden, so the live connection carries over.
-  const [lingering, setLingering] = useState(false)
-  const displayed = open || cardSlot !== null
-  if (displayed && !lingering) setLingering(true)
-  useEffect(() => {
-    if (displayed) return
-    const timer = setTimeout(() => setLingering(false), 300)
-    return () => clearTimeout(timer)
-  }, [displayed])
-  let view: BrowserView = displayed || lingering ? "card" : "hidden"
-  if (open) view = fullscreen ? "fullscreen" : "panel"
+  const layout = useBrowserLayout(coding)
+  const { compact, view, panel, expanded, panelSlot, closePanel } = layout
   const browser = useBrowser({
     agentName,
     workspaceId,
@@ -91,61 +49,78 @@ function useBrowserState({
     startSession,
   })
 
-  const setPanel = (next: Partial<Panel>) => {
-    const value = { ...panel, ...next }
-    setPanelState(value)
-    try {
-      localStorage.setItem(panelKey, JSON.stringify(value))
-    } catch {
-      // Storage can be unavailable. The layout still applies to this chat.
-    }
+  // What the agent says it is doing holds until it moves on to another page.
+  const progress = activity?.progress
+  const page = browser.tab?.url.match(/^https?:[^?#]+/)?.[0]
+  const [claim, setClaim] = useState({ progress, page, outdated: false })
+  if (claim.progress !== progress) setClaim({ progress, page, outdated: false })
+  else if (page && page !== claim.page)
+    setClaim({ progress, page, outdated: claim.outdated || claim.page !== undefined })
+
+  const [offered, setOffered] = useState<string>()
+  if (offered && !browser.tabs.some((tab) => tab.id === offered && tab.needsHelp))
+    setOffered(undefined)
+
+  const viewerSize = () =>
+    panelSlot ? viewport(panelSlot.clientWidth, panelSlot.clientHeight) : undefined
+
+  async function takeControl() {
+    if (browser.tab?.needsHelp) setOffered(browser.tab.id)
+    const fitted = !browser.tab?.needsHelp && !browser.tab?.dialog
+    const result = await browser.takeControl(fitted ? viewerSize() : undefined)
+    if (panel.docked && (compact || expanded) && result?.tabs.some((tab) => tab.login)) closePanel()
   }
 
-  // A phone-sized page is readable and tappable. The worker restores the
-  // automation size on return, and the keyboard never changes the width.
-  const fitPage = useEffectEvent((width: number, height: number) => {
-    if (browser.tab?.width !== width || browser.tab.height !== height)
-      void browser.action({ operation: "takeControl", viewerWidth: width, viewerHeight: height })
-  })
-  const fits = compact && browser.controlling && browser.canOperate && !browser.tab?.dialog
+  // Only the active window should claim a private request in a shared chat.
+  const helpTab =
+    activity &&
+    browser.tab?.needsHelp &&
+    browser.tab.id !== offered &&
+    !browser.controlling &&
+    !browser.isPrivate &&
+    browser.ready
+      ? browser.tab.id
+      : undefined
+  // Another window has the person's attention, so this one asks before it takes the page.
+  const [unfocused, setUnfocused] = useState(false)
+  const showLogin = useEffectEvent(takeControl)
   useEffect(() => {
-    if (!fits || !panelSlot) return
-    let width = 0
-    const observer = new ResizeObserver(() => {
-      if (!panelSlot.clientWidth || panelSlot.clientWidth === width) return
-      width = panelSlot.clientWidth
-      const scale = Math.max(1, minPageWidth / width)
-      fitPage(clamp(width * scale, 1280), clamp(panelSlot.clientHeight * scale, 1000))
+    if (!helpTab) return
+    const focus = () => void showLogin()
+    const frame = requestAnimationFrame(() => {
+      if (document.hasFocus()) return focus()
+      setUnfocused(true)
+      window.addEventListener("focus", focus, { once: true })
     })
-    observer.observe(panelSlot)
-    return () => observer.disconnect()
-  }, [fits, panelSlot])
+    return () => {
+      cancelAnimationFrame(frame)
+      setUnfocused(false)
+      window.removeEventListener("focus", focus)
+    }
+  }, [helpTab])
+
+  // The prompt holds its place while the site checks an answer, until the next step replaces it.
+  const { tab, switching } = browser
+  const answering = browser.busy || switching === "take"
+  const signingIn =
+    browser.controlling && Boolean(tab?.needsHelp) && (Boolean(tab?.login) || answering)
+  const [prompted, setPrompted] = useState(tab?.login)
+  const login = signingIn ? (tab?.login ?? prompted) : undefined
+  if (login !== prompted) setPrompted(login)
+
+  const filling = useFitPage(browser, panelSlot, compact)
 
   return {
     ...browser,
-    agentName,
-    activity,
-    compact,
-    view,
-    panel,
-    setPanel,
-    open,
-    openPanel: () => setPanel({ tab: "browser", docked: true }),
-    closePanel: () => {
-      setExpanded(false)
-      setPanel({ docked: false })
-    },
-    expanded,
-    setExpanded,
-    fullscreen,
-    folded,
-    setFolded,
-    cardSlot,
-    setCardSlot,
-    approvalSlot,
-    setApprovalSlot,
-    panelSlot,
-    setPanelSlot,
+    ...layout,
+    takeControl,
+    openPage: (url?: string) => browser.openPage(viewerSize(), url),
+    signingIn,
+    login,
+    // Nobody has answered the agent's request, and this window will not do so by itself.
+    unclaimed: Boolean(tab?.needsHelp) && !browser.controlling && (!helpTab || unfocused),
+    filling,
+    activity: activity && claim.outdated ? { ...activity, progress: undefined } : activity,
   }
 }
 

@@ -307,17 +307,20 @@ function renderContent(
   return entries
 }
 
+export const signInStep = "Signing in"
+
 // While it runs and once it is done. The card shows the site beside these.
 const browserSteps: Record<string, [string, string]> = {
-  preview_open: ["Opening page", "Opened page"],
-  preview_snapshot: ["Reading page", "Read page"],
-  preview_wait_for: ["Waiting for page", "Waited for page"],
-  preview_dialog: ["Answering dialog", "Answered dialog"],
-  preview_login: ["Signing in", "Signed in"],
-  preview_close: ["Closing page", "Closed page"],
-  preview_status: ["Checking browser", "Checked browser"],
-  preview_recording_start: ["Starting recording", "Started recording"],
-  preview_recording_stop: ["Saving recording", "Saved recording"],
+  open: ["Opening page", "Opened page"],
+  snapshot: ["Reading page", "Read page"],
+  screenshot: ["Looking at page", "Looked at page"],
+  wait_for: ["Waiting for page", "Waited for page"],
+  dialog: ["Answering dialog", "Answered dialog"],
+  login: [signInStep, "Signed in"],
+  close: ["Closing page", "Closed page"],
+  status: ["Checking browser", "Checked browser"],
+  recording_start: ["Starting recording", "Started recording"],
+  recording_stop: ["Saving recording", "Saved recording"],
   back: ["Going back", "Went back"],
   forward: ["Going forward", "Went forward"],
   reload: ["Reloading page", "Reloaded page"],
@@ -332,13 +335,14 @@ const browserSteps: Record<string, [string, string]> = {
   press: ["Pressing a key", "Pressed a key"],
   scroll: ["Scrolling", "Scrolled"],
 }
-export const isBrowserTool = (name: string) => name.startsWith("preview_")
+const browserPrefix = "preview_"
+export const isBrowserTool = (name: string) => name.startsWith(browserPrefix)
 
 function browserStep({ name, state }: SessionMessageAssistantTool) {
   const input = state.status === "streaming" ? {} : state.input
   const action = toolText.safeParse(input.action ?? input.to)
   const [active, done] = (action.success && browserSteps[action.data]) ||
-    browserSteps[name] || ["Working on page", "Worked on page"]
+    browserSteps[name.slice(browserPrefix.length)] || ["Working on page", "Worked on page"]
   switch (state.status) {
     case "completed":
       return done
@@ -358,16 +362,15 @@ function trackBrowser(
     item.type === "tool" && isBrowserTool(item.name) ? [{ item, key: `${id}:${index}` }] : []
   )
   if (!calls.length) return previous
-  const entry: BrowserEntry = {
+  const entry: BrowserEntry = previous ?? {
     type: "browser",
     key: `browser:${id}`,
     step: "Browsing",
     running: false,
     live: true,
     outcome: "completed",
-    ...previous,
-    sites: [...(previous?.sites ?? [])],
-    parts: [...(previous?.parts ?? [])],
+    sites: [],
+    parts: [],
   }
   let reached = previous !== undefined && previous.outcome !== "failed"
   for (const { item, key } of calls) {
@@ -386,8 +389,11 @@ function trackBrowser(
     if (state.status !== "completed") continue
     reached = true
     if (state.metadata?.stopped) entry.outcome = "partial"
+    // Earlier chats only recorded the address the agent asked for.
+    const reported = toolText.safeParse(state.metadata?.site)
     const url = toolText.safeParse(state.input.url)
-    const site = url.success && URL.canParse(url.data) ? new URL(url.data).host : ""
+    const address = url.success && URL.canParse(url.data) ? new URL(url.data).host : undefined
+    const site = reported.data ?? address
     if (site) entry.sites = [...new Set([...entry.sites, site.replace(/^www\./, "")])]
   }
   return entry
@@ -689,8 +695,8 @@ export function projectTimeline(input: ProjectInput): {
       }
       entries.push(...next)
       const tracked = browsing ? trackBrowser(message, browser, showWork) : undefined
-      if (tracked && tracked !== browser) {
-        entries = [...entries.filter((entry) => entry !== browser), tracked]
+      if (tracked && !browser) {
+        entries.push(tracked)
         browser = tracked
       }
       if (message.error?.type !== "aborted") error ??= message.error
@@ -712,7 +718,7 @@ export function projectTimeline(input: ProjectInput): {
       response.isStreaming = isActive && !error && !retrying
       if (response.isStreaming && activity && activity.phase !== "responding") {
         const shown = response.entries.some((entry) => entry.type === "work")
-        activity.workShown = shown || response.entries.at(-1) === activity.browser
+        activity.workShown = shown || !!activity.browser
       }
       if (background?.workflow_run && background.outcome !== "failed")
         response.run = background.workflow_run

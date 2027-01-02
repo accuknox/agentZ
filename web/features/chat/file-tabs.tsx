@@ -163,7 +163,7 @@ export function FileTabs({
             <div
               ref={tabsRef}
               aria-label="Open files"
-              className="flex min-w-0 flex-1 scrollbar-none items-stretch overflow-x-auto overflow-y-hidden"
+              className="flex min-w-0 flex-1 scrollbar-none items-center gap-1 overflow-x-auto overflow-y-hidden px-2"
               onWheel={(event) => {
                 if (event.ctrlKey || event.deltaY === 0) return
                 if (Math.abs(event.deltaX) >= Math.abs(event.deltaY)) {
@@ -188,14 +188,14 @@ export function FileTabs({
             >
               {tabs.map((tab) => (
                 <div
-                  className="group relative flex max-w-56 min-w-32 shrink-0 items-center text-sm text-muted-foreground transition-colors after:absolute after:inset-x-0 after:bottom-0 after:h-[3px] after:rounded-t-sm after:bg-primary after:opacity-0 after:content-[''] hover:text-foreground data-[active=true]:text-foreground data-[active=true]:after:opacity-100"
+                  className="group relative flex h-7 max-w-56 min-w-32 shrink-0 items-center rounded-md text-sm text-muted-foreground hover:bg-muted hover:text-foreground data-[active=true]:bg-accent data-[active=true]:text-accent-foreground"
                   data-active={selected === tab.path}
                   data-file-tab={tab.path}
                   key={tab.path}
                 >
                   <button
                     aria-selected={selected === tab.path}
-                    className="flex h-full min-w-0 flex-1 items-center gap-1.5 px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                    className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                     onClick={() => setSelected(workspaceKey, tab.path)}
                     role="tab"
                     type="button"
@@ -213,7 +213,7 @@ export function FileTabs({
                   </button>
                   <Button
                     aria-label={`Close ${tab.name}`}
-                    className="absolute left-1.5 z-10 size-7 shrink-0 text-muted-foreground opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100"
+                    className="absolute left-0.5 z-10 size-7 shrink-0 text-muted-foreground opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100"
                     onClick={() => {
                       const close = () => {
                         setDrafts((current) => {

@@ -424,6 +424,12 @@ func TestAgentActivity(t *testing.T) {
 			status:  http.StatusOK,
 			dialed:  true,
 		},
+		"browser that cannot answer": {
+			agent:   ready,
+			browser: "ok",
+			status:  http.StatusInternalServerError,
+			dialed:  true,
+		},
 		"browser of an idle coding Agent": {
 			agent:         ready,
 			workspaceType: agentzv1alpha1.WorkspaceTypeCoding,

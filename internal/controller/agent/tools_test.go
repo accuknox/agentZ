@@ -73,7 +73,8 @@ func TestToolPermissions(t *testing.T) {
 			cfg := render(t, agt, sandboxConfig{WorkspaceType: kind})
 			plan := slices.Concat(cfg.Permissions, cfg.Agents["plan"].Permissions)
 			mutations := []string{
-				"trusted_script", "preview_act", "preview_login", "preview_dialog",
+				"trusted_script", "preview_click", "preview_type", "preview_scroll", "preview_steps",
+				"preview_act", "preview_login", "preview_dialog",
 				"preview_recording_start", "preview_recording_stop",
 			}
 			for _, tool := range mutations {

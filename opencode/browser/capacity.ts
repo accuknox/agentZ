@@ -14,7 +14,6 @@ const headroom = 256 * MiB
 const checkInterval = 250
 const reclaimInterval = 1_000
 const assumedLimit = 2048 * MiB
-const reportLifetime = 10_000
 const popupBurst = 10
 const popupInterval = 5_000
 
@@ -52,23 +51,21 @@ function readMemory(): Memory {
  */
 export class Capacity {
   private reserved = 0
-  private report?: { used: number; at: number }
+  private agent?: number
   // Callers take turns, so one opening many pages cannot starve another.
   private readonly queue = new Map<string, Set<Waiter>>()
   private readonly popups = new Map<string, number>()
   private timer?: NodeJS.Timeout
   private reclaiming = false
   private settled = 0
-  private readonly host: Host
-  private readonly read: () => Memory
 
-  constructor(host: Host, read = readMemory) {
-    this.host = host
-    this.read = read
-  }
+  constructor(
+    private readonly host: Host,
+    private readonly read = readMemory
+  ) {}
 
   reportAgent(used: number) {
-    this.report = { used, at: Date.now() }
+    this.agent = used
     this.admit()
   }
 
@@ -129,10 +126,9 @@ export class Capacity {
     const { limit, used, nodeFree } = this.read()
     const pages = this.host.pages()
     const browser = used ?? (pages && launchCost + pages * pageCost)
-    const fresh = this.report && Date.now() - this.report.at < reportLifetime
-    // Without a current report, leave half of the budget to the agent.
-    const agent = fresh && this.report ? this.report.used : limit / 2
-    return Math.min(limit - browser - agent, nodeFree)
+    // The agent reports while it works. Its last reading holds while it rests,
+    // and until its first one a fresh agent needs about 250 MiB.
+    return Math.min(limit - browser - (this.agent ?? limit / 4), nodeFree)
   }
 
   private fits(cost: number) {

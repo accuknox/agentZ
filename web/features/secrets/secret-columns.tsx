@@ -3,6 +3,7 @@
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog"
 
 import * as React from "react"
+import dynamic from "next/dynamic"
 import { type ColumnDef, type OnChangeFn, type SortingState, useTable } from "@tanstack/react-table"
 import {
   type AdminColumnLayout,
@@ -27,9 +28,10 @@ import { UserAvatar } from "@/components/ui/avatar"
 import type { FormState, PutSecretFormState } from "@/data/types"
 import { CredentialProgress } from "@/features/credentials/credential-progress"
 import type { SaveLoginInput } from "./actions"
-import { LoginSheet } from "./login-sheet"
 import { ReplaceSecretSheet } from "./replace-secret-sheet"
 import type { SecretSealing } from "./sealing"
+
+const LoginSheet = dynamic(() => import("./login-sheet").then((m) => m.LoginSheet))
 
 const secretColumnLayout = {
   key: { minWidth: 224, contentMaxWidth: 288 },

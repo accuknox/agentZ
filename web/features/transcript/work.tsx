@@ -74,11 +74,14 @@ export function WorkGroup({
   onAgentFileOpen,
   title,
   openTitle = title,
+  showThought = true,
 }: WorkProps & {
   parts: WorkPart[]
   // Replaces the count of tools where the group already has a meaning.
   title?: string
   openTitle?: string
+  // The thought grows and shrinks as it streams, which would shake a live browser below it.
+  showThought?: boolean
 }) {
   const queryClient = useQueryClient()
   const listRef = useRef<LegendListRef>(null)
@@ -106,7 +109,8 @@ export function WorkGroup({
     ? parts.findLast((part) => (part.type === "tool" ? part.status === "running" : !part.done))
     : undefined
   const latest = running ?? parts.at(-1)
-  const failed = tools.some((part) => part.status === "error")
+  // A titled group already says how it ended. One retried step inside it is not a failure.
+  const failed = !title && tools.some((part) => part.status === "error")
   const kinds = tools.map((tool) => toolKinds[tool.name])
   const first = kinds[0]
   const same =
@@ -214,7 +218,7 @@ export function WorkGroup({
       data-selected={marked || undefined}
       className={cn("py-1 text-sm", marked && selectedClass)}
     >
-      {!expanded && active && thought?.type === "reasoning" ? (
+      {showThought && !expanded && active && thought?.type === "reasoning" ? (
         <div className="mb-0.5 flex gap-1.5 text-muted-foreground">
           <BrainIcon aria-hidden="true" className="mt-1 size-4 shrink-0" />
           <p className="line-clamp-4">{lastParagraph(thought.text)}</p>

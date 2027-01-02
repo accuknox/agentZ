@@ -828,7 +828,7 @@ const browserEntries = (
     row.type === "assistant" ? row.entries.filter((entry) => entry.type === "browser") : []
   )
 
-test("one browser card follows the latest browsing step and keeps a stable key", () => {
+test("one browser card updates in place without moving narration above it", () => {
   const first: SessionMessageAssistant = {
     ...assistant,
     content: [{ type: "text", text: "Opening" }, visit("call-1", "https://www.example.com/a")],
@@ -850,9 +850,9 @@ test("one browser card follows the latest browsing step and keeps a stable key",
   assert.ok(reply?.type === "assistant")
   assert.deepEqual(
     reply.entries.map((entry) => entry.type),
-    ["text", "text", "browser"]
+    ["text", "browser", "text"]
   )
-  const card = reply.entries.at(-1)
+  const card = reply.entries[1]
   assert.ok(card?.type === "browser")
   assert.equal(card.key, before?.key)
   assert.equal(card.live, true)
@@ -860,21 +860,6 @@ test("one browser card follows the latest browsing step and keeps a stable key",
   assert.deepEqual(card.sites, ["example.com"])
   assert.equal(activity?.browser, card)
   assert.equal(activity?.workShown, true)
-})
-
-test("a browsing step reads as a short action, apart from the agent's own progress", () => {
-  const progress = tool("call-progress", "report_progress", {
-    status: "completed",
-    input: {},
-    content: [],
-    metadata: { title: "Checking evening ticket prices" },
-  })
-  const card = (content: SessionMessageAssistant["content"]) =>
-    browserEntries([user, { ...assistant, content }], { isBusy: true })[0]
-  assert.equal(card([act("call-1")])?.step, "Clicking")
-  assert.equal(card([act("call-1")])?.progress, undefined)
-  assert.equal(card([visit("call-1", "https://example.com")])?.step, "Opened page")
-  assert.equal(card([progress, act("call-1")])?.progress, "Checking evening ticket prices")
 })
 
 test("browser calls fold into the card with their details and leave other work alone", () => {

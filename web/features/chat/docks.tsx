@@ -507,6 +507,8 @@ export function PermissionDock({
   const showTargets =
     request.resources.length > 1 || (!confirm && request.resources.some((value) => value !== "*"))
 
+  const destroys = confirm && request.action !== "browser.submit"
+  const accept = destroys ? "destructive" : "default"
   function decisionButton(value: PermissionReply, label: string) {
     return (
       <LoadingButton
@@ -516,13 +518,7 @@ export function PermissionDock({
         onClick={() => onDecide(value)}
         type="button"
         size="sm"
-        variant={
-          value === "once"
-            ? confirm && request.action !== "browser.submit"
-              ? "destructive"
-              : "default"
-            : "ghost"
-        }
+        variant={value === "once" ? accept : "ghost"}
       >
         {label}
       </LoadingButton>

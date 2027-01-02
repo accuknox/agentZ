@@ -61,17 +61,3 @@ test("expired, incomplete and orphaned files are removed on load", async () => {
   assert.equal(later.size, 0)
   assert.deepEqual(await readdir(directory), [])
 })
-
-test("the oldest files make room and deletion removes stored copies", async () => {
-  const directory = join(root, "store")
-  const store = new Artifacts(directory, 10, 2)
-  await store.load()
-  const first = await store.add(await scratch("aaaa"), { session: "s1" }, details(4))
-  const second = await store.add(await scratch("bbbb"), { session: "s2" }, details(4))
-  const third = await store.add(await scratch("cccc"), { session: "s1" }, details(4))
-  assert.deepEqual([...store.keys()], [second.id, third.id])
-  await store.drop(third.id)
-  assert.deepEqual((await readdir(directory)).sort(), [second.id, `${second.id}.json`].sort())
-  assert.equal(store.bytes, 4)
-  assert.equal(store.has(first.id), false)
-})

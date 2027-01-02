@@ -179,9 +179,8 @@ export function TranscriptRow({
         .filter((entry) => entry.type === "text")
         .map((entry) => entry.content)
         .join("\n\n")
-      const browsing = row.entries.some(
-        (entry) => entry.type === "browser" && entry.live && entry.running
-      )
+      const liveBrowser = row.entries.find((entry) => entry.type === "browser" && entry.live)
+      const browsing = liveBrowser?.type === "browser" && liveBrowser.running
       const lastStep = row.entries.findLast((entry) => entry.type !== "browser")
       return (
         <ChatMessage
@@ -237,6 +236,7 @@ export function TranscriptRow({
                   key={entry.key}
                   parts={entry.parts}
                   active={active && row.isStreaming && !browsing && lastStep === entry}
+                  showThought={!liveBrowser}
                   scope={`${scope}:${row.key}`}
                   selected={selected}
                   onAgentFileOpen={agent?.openFile}

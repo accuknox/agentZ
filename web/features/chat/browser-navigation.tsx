@@ -1,9 +1,11 @@
 import { useState } from "react"
-import { ArrowLeft, ArrowRight, Globe, LockKeyhole, RefreshCw, X } from "lucide-react"
+import { ArrowLeft, ArrowRight, RefreshCw } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { cn } from "@/lib/utils"
 import { useBrowserSession } from "./browser-session"
+import progress from "./browser-progress.module.css"
 
 export const siteName = (url = "") =>
   URL.canParse(url) ? new URL(url).host.replace(/^www\./, "") : ""
@@ -17,103 +19,113 @@ function webAddress(text: string) {
 }
 
 export function BrowserNavigation() {
-  const { tab, controlling, busy, action } = useBrowserSession()
-  const [draft, setDraft] = useState<string>()
-  if (!tab || tab.private) return null
-  const url = URL.canParse(tab.url) ? new URL(tab.url) : undefined
-  const blank = !url?.host
-  const secure = url?.protocol === "https:"
-  const Icon = secure ? LockKeyhole : Globe
-  const icon = (
-    <Icon
-      className="size-3.5 shrink-0 text-muted-foreground"
-      aria-label={secure ? "Secure connection" : "Website"}
-    />
-  )
+  const { tab, tabKey, isPrivate, controlling, hasFrame, action, openPage } = useBrowserSession()
+  const url = tab && !isPrivate && URL.canParse(tab.url) ? new URL(tab.url) : undefined
+  const stoppable = controlling && tab?.loading
   return (
     <nav
       aria-label="Browser navigation"
-      className="flex shrink-0 items-center gap-1 border-b px-3 py-2"
+      className={cn("relative flex h-11 shrink-0 items-center gap-0.5 px-2", !tab && "border-b")}
     >
-      {controlling ? (
-        <>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Back"
-            title="Back"
-            disabled={busy || !tab.canGoBack}
-            onClick={() => void action({ operation: "history", delta: -1 })}
-          >
-            <ArrowLeft />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Forward"
-            title="Forward"
-            disabled={busy || !tab.canGoForward}
-            onClick={() => void action({ operation: "history", delta: 1 })}
-          >
-            <ArrowRight />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={tab.loading ? "Stop loading" : "Reload"}
-            title={tab.loading ? "Stop loading" : "Reload"}
-            disabled={(busy && !tab.loading) || blank}
-            onClick={() => void action({ operation: tab.loading ? "stopLoading" : "reload" })}
-          >
-            {tab.loading ? <X /> : <RefreshCw />}
-          </Button>
-          <form
-            className="relative min-w-0 flex-1"
-            onSubmit={(event) => {
-              event.preventDefault()
-              const address = webAddress(draft ?? tab.url)
-              if (!address) {
-                toast.error("Enter a web address")
-                return
-              }
-              setDraft(undefined)
-              if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-              void action({ operation: "navigate", url: address })
-            }}
-          >
-            <span className="pointer-events-none absolute inset-y-0 left-2.5 flex items-center">
-              {icon}
-            </span>
-            <Input
-              key={tab.id}
-              aria-label="Address"
-              placeholder="Enter a web address"
-              inputMode="url"
-              autoCapitalize="none"
-              autoComplete="off"
-              autoCorrect="off"
-              spellCheck={false}
-              className="pl-8"
-              autoFocus={blank}
-              value={draft ?? (blank ? "" : tab.url)}
-              onFocus={(event) => event.currentTarget.select()}
-              onChange={(event) => setDraft(event.currentTarget.value)}
-              onBlur={() => setDraft(undefined)}
-            />
-          </form>
-        </>
-      ) : (
-        <p
-          title={tab.url}
-          className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg bg-muted px-2.5 text-[13px] text-muted-foreground"
-        >
-          {icon}
-          <span className="truncate">
-            <span className="font-medium text-foreground">{url?.host || "New tab"}</span>
-            {url?.host ? `${url.pathname}${url.search}`.replace(/^\/$/, "") : null}
-          </span>
-        </p>
-      )}
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Back"
+        title="Back"
+        disabled={!controlling || !tab?.canGoBack}
+        onClick={() => void action({ operation: "history", delta: -1 })}
+      >
+        <ArrowLeft />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Forward"
+        title="Forward"
+        disabled={!controlling || !tab?.canGoForward}
+        onClick={() => void action({ operation: "history", delta: 1 })}
+      >
+        <ArrowRight />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label={stoppable ? "Stop loading" : "Reload"}
+        title={stoppable ? "Stop loading" : "Reload"}
+        disabled={!controlling || !url?.host}
+        onClick={() => void action({ operation: stoppable ? "stopLoading" : "reload" })}
+      >
+        <RefreshCw className={cn(stoppable && "motion-safe:animate-spin")} />
+      </Button>
+      <AddressBar
+        key={tab ? tabKey(tab.id) : "new"}
+        url={url}
+        readOnly={(Boolean(tab) || isPrivate) && !controlling}
+        autoFocus={controlling && Boolean(tab) && !url?.host}
+        onSubmit={(url) => void (tab ? action({ operation: "navigate", url }) : openPage(url))}
+      />
+      <span
+        aria-hidden
+        data-loading={Boolean(url?.host) && (tab?.loading || !hasFrame)}
+        className={cn(progress.line, "absolute inset-x-0 bottom-0 z-10 h-0.5 bg-primary")}
+      />
     </nav>
+  )
+}
+
+function AddressBar({
+  url,
+  readOnly,
+  autoFocus,
+  onSubmit,
+}: {
+  url?: URL
+  readOnly: boolean
+  autoFocus: boolean
+  onSubmit: (url: string) => void
+}) {
+  const { addressInput } = useBrowserSession()
+  const [draft, setDraft] = useState<string>()
+  const current = url?.host ? url.href : ""
+  return (
+    <form
+      className="min-w-24 flex-1"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (readOnly) return
+        const address = webAddress(draft ?? current)
+        if (!address) {
+          toast.error("Enter a web address")
+          return
+        }
+        setDraft(undefined)
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+        onSubmit(address)
+      }}
+    >
+      <Input
+        ref={addressInput}
+        aria-label="Address"
+        placeholder="Enter a web address"
+        inputMode="url"
+        autoCapitalize="none"
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
+        readOnly={readOnly}
+        className="text-ellipsis"
+        autoFocus={autoFocus}
+        value={draft ?? current}
+        onFocus={(event) => event.currentTarget.select()}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape") return
+          event.preventDefault()
+          event.stopPropagation()
+          event.currentTarget.blur()
+        }}
+        onChange={(event) => setDraft(event.currentTarget.value)}
+        onBlur={() => setDraft(undefined)}
+      />
+    </form>
   )
 }

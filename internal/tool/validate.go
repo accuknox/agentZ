@@ -29,7 +29,8 @@ const BrowserSubmit = "browser.submit"
 // BrowserMutations lists browser actions that require execution mode.
 func BrowserMutations() []string {
 	return []string{
-		"preview_act", "preview_login", "preview_dialog",
+		"preview_click", "preview_type", "preview_scroll", "preview_steps", "preview_act",
+		"preview_login", "preview_dialog",
 		"preview_recording_start", "preview_recording_stop",
 	}
 }
@@ -37,7 +38,7 @@ func BrowserMutations() []string {
 // BrowserNames returns every name reserved by the built-in browser plugin.
 func BrowserNames() []string {
 	return append(BrowserMutations(),
-		"preview_status", "preview_open", "preview_navigate", "preview_snapshot",
+		"preview_status", "preview_open", "preview_navigate", "preview_snapshot", "preview_screenshot",
 		"preview_wait_for", "preview_close",
 	)
 }

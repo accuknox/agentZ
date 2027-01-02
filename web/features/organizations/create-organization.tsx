@@ -1,7 +1,7 @@
 "use client"
 
 import { useActionState } from "react"
-import { CircleAlert } from "lucide-react"
+import { BuildingComplexPlus, CircleAlert } from "lucide-react"
 import { LoadingButton } from "@/components/interior/loading-button"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { createOrganizationAction } from "@/features/organizations/actions"
@@ -25,6 +25,7 @@ export function CreateOrganization() {
       ) : null}
       <form action={action}>
         <LoadingButton type="submit" pending={pending} pendingLabel="Creating…">
+          <BuildingComplexPlus aria-hidden="true" data-icon="inline-start" />
           Create Organization
         </LoadingButton>
       </form>

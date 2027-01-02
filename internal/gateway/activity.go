@@ -16,6 +16,7 @@ import (
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/native"
+	"github.com/accuknox/agentz/internal/runtime"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -170,10 +171,11 @@ func (s *Service) GetAgentActivity(w http.ResponseWriter, r *http.Request, agent
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.AgentActivity{InFlight: inFlight})
 }
 
-// agentInFlight reports a queued or sending prompt, or a turn the Agent
-// reports not idle. The Agent is the authority on turns: the mirror marks
-// every turn the gateway starts busy but can see it end a minute late. An
-// Agent that cannot answer is an error, so its controller keeps it awake.
+// agentInFlight reports a queued or sending prompt, a turn the Agent reports
+// not idle, or a browser in use. The Agent is the authority on turns: the
+// mirror marks every turn the gateway starts busy but can see it end a minute
+// late. An Agent that cannot answer is an error, so its controller keeps it
+// awake.
 func (s *Service) agentInFlight(ctx context.Context, access resourceAccess, agent string, coding bool) (bool, error) {
 	activity, err := s.db.queries.GatewayAgentActivity(ctx, gatewaydb.GatewayAgentActivityParams{
 		WorkspaceID: access.workspaceID,
@@ -187,7 +189,7 @@ func (s *Service) agentInFlight(ctx context.Context, access resourceAccess, agen
 	}
 	// A Coding Agent runs turns only in checkouts the mirror shows busy.
 	if coding && len(activity.BusyCheckouts) == 0 {
-		return false, nil
+		return s.browserInFlight(ctx, access.namespace, agent)
 	}
 	client, err := s.agentClient(ctx, access.namespace, agent, s.agents.http)
 	if err != nil {
@@ -200,5 +202,19 @@ func (s *Service) agentInFlight(ctx context.Context, access resourceAccess, agen
 	if active.JSON200 == nil {
 		return false, fmt.Errorf("read active sessions: %s", active.Status())
 	}
-	return len(active.JSON200.Data) > 0, nil
+	if len(active.JSON200.Data) > 0 {
+		return true, nil
+	}
+	return s.browserInFlight(ctx, access.namespace, agent)
+}
+
+func (s *Service) browserInFlight(ctx context.Context, namespace, agent string) (bool, error) {
+	agt, err := s.kube.resolver.getAgent(ctx, namespace, agent)
+	if err != nil || !agt.Spec.Browser.Enabled {
+		return false, err
+	}
+	if agentStatus(agt) != gatewayapi.IDLE {
+		return false, agentNotReadyError()
+	}
+	return runtime.BrowserInFlight(ctx, s.kube.client, agt, s.agents.http.Transport, s.cfg.BrowserTargetOverride)
 }

@@ -5,12 +5,14 @@ import { useUnsupported } from "@/components/cluster-features"
 import { type PromptInputMessage } from "@/components/ai-elements/prompt-input"
 import { type ChatSessionPreference, type CodingTextRequest } from "@/lib/gateway/client"
 import type { SessionInfo } from "@opencode/client"
-import { useContext, useState, type ReactNode } from "react"
+import { useContext, useImperativeHandle, useLayoutEffect, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import { AgentPresence } from "@/components/interior/agent-presence"
 import { turnPresence } from "./session-activity"
 import { AgentStatusRow } from "./agent-wake"
 import { ApprovalRequests } from "./approval-requests"
+import { DelegatedBrowser } from "./browser-card"
+import type { BrowserActivity } from "./browser-session"
 import { AgentPicker, type ChatAgent } from "./agent-picker"
 import { ChatComposer, ChatControls } from "./chat-composer"
 import { ChatContext } from "./chat-context"
@@ -35,7 +37,7 @@ import {
   useChatHistory,
   useRememberAgent,
 } from "./use-chat-session"
-import { useOpencodeSend, type CreateSession } from "./use-opencode-send"
+import { useOpencodeSend, type CreateSession, type SessionStarter } from "./use-opencode-send"
 import { useTimelineRows } from "./use-timeline-rows"
 import { useTimelineScroll } from "./use-timeline-scroll"
 
@@ -63,6 +65,8 @@ export type ChatProps = {
   workspaceId: string
   onAgentChange: (agentName: string) => void
   onSessionCreated: (sessionId: string) => void
+  sessionStarter: SessionStarter
+  onBrowserActivity: (activity: BrowserActivity | undefined) => void
 }
 
 export default function Chat(props: ChatProps) {
@@ -97,6 +101,7 @@ export default function Chat(props: ChatProps) {
     sendState,
     pending: pendingMessages,
   } = send
+  useImperativeHandle(props.sessionStarter, () => send.startSession)
   const unsupported = useUnsupported("Conversations", "Interactive", "AgentLifecycle")
   const offline =
     unsupported !== undefined || send.remote?.connected === false || Boolean(agent?.observed_at)
@@ -174,6 +179,16 @@ export default function Chat(props: ChatProps) {
     },
     { user, queue, pendingMessages, setPending: send.setPending, hasSession, isStopping, isPending }
   )
+  const { onBrowserActivity } = props
+  const browsing = activity?.browser
+  const step = browsing?.step ?? (activity?.delegated && "Browsing")
+  const progress = browsing ? browsing.progress : activity?.delegated?.task
+  const stepTab = browsing?.tabId
+  // Before paint, so the card never shows a step late.
+  useLayoutEffect(() => {
+    onBrowserActivity(step === undefined ? undefined : { step, progress, tabId: stepTab })
+    return () => onBrowserActivity(undefined)
+  }, [onBrowserActivity, step, progress, stepTab])
   const presence = turnPresence(
     live ? (chat.activity ?? (steering ? "Working" : null)) : null,
     activity?.phase
@@ -262,7 +277,16 @@ export default function Chat(props: ChatProps) {
           showHistorySkeleton={!offline && (pane === "hold" || showHistorySkeleton)}
           rows={rows}
           timelineRows={timelineRows}
-          activity={activityRow}
+          activity={
+            live && !browsing && activity?.delegated ? (
+              <>
+                <DelegatedBrowser since={activity.delegated.since} />
+                {activityRow}
+              </>
+            ) : (
+              activityRow
+            )
+          }
           actorProfiles={actorProfiles}
           live={live}
           isBusy={isBusy}

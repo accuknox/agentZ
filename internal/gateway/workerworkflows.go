@@ -106,6 +106,7 @@ func (s workerWorkflows) StartWorkflowRun(w http.ResponseWriter, r *http.Request
 		RequestKey:     auth.actorID + "\n" + params.IdempotencyKey,
 		InputsJson:     inputs,
 		TimeoutSeconds: ptr.Deref(req.TimeoutSeconds, defaultRunTimeoutSeconds),
+		ContinueRun:    ptr.Deref(req.ContinueRun, ""),
 	}
 	if req.Delivery != nil {
 		if params.XAgentZInputID == nil {

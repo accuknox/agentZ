@@ -509,5 +509,5 @@ func agentRequests(agents []agentzv1alpha1.Agent) []reconcile.Request {
 }
 
 func (r *Reconciler) proxyAddress(agt *agentzv1alpha1.Agent) string {
-	return fmt.Sprintf("http://%s.%s.svc.cluster.local:4096", sinjectorName(agt), agt.Namespace)
+	return fmt.Sprintf("http://%s:4096", sinjectorHost(agt))
 }

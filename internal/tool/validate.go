@@ -22,10 +22,15 @@ func DestructiveActions() []string {
 	return []string{"delete_workflows", "delete_workflow_schedule", "dashboard.delete", "dashboard.update"}
 }
 
+// BrowserSubmit names the permission check for a browser action that commits to
+// something the person has not authorized yet.
+const BrowserSubmit = "browser.submit"
+
 // BrowserMutations lists browser actions that require execution mode.
 func BrowserMutations() []string {
 	return []string{
-		"preview_act", "preview_evaluate", "preview_dialog",
+		"preview_click", "preview_type", "preview_scroll", "preview_steps", "preview_act",
+		"preview_login", "preview_dialog",
 		"preview_recording_start", "preview_recording_stop",
 	}
 }
@@ -33,8 +38,8 @@ func BrowserMutations() []string {
 // BrowserNames returns every name reserved by the built-in browser plugin.
 func BrowserNames() []string {
 	return append(BrowserMutations(),
-		"preview_status", "preview_open", "preview_navigate", "preview_snapshot",
-		"preview_wait_for", "preview_close", "preview_back", "preview_forward", "preview_reload",
+		"preview_status", "preview_open", "preview_navigate", "preview_snapshot", "preview_screenshot",
+		"preview_wait_for", "preview_close",
 	)
 }
 

@@ -36,6 +36,8 @@ import (
 const (
 	// DefaultListenAddr is the default SIP listen address.
 	DefaultListenAddr = "0.0.0.0:4096"
+	// LoginPort serves website logins to the Agent's browser over TLS.
+	LoginPort = 4097
 	// DefaultSecretProbeInterval bounds how often Secret runtime status is refreshed.
 	DefaultSecretProbeInterval = 2 * time.Minute
 	defaultHeaderBytes         = 1 << 20
@@ -57,7 +59,12 @@ type Config struct {
 	AgentName               string
 	CACertPath              string
 	CAKeyPath               string
-	AllowedHosts            []string
+	// LoginTokenPath holds the token of the Agent's browser. Website logins are
+	// not served without it.
+	LoginTokenPath string
+	// LoginHost is the name the browser verifies in the login certificate.
+	LoginHost    string
+	AllowedHosts []string
 	// Private lets AllowedHosts name private destinations.
 	Private networkpolicy.Destinations
 }
@@ -206,6 +213,20 @@ func Serve(ctx context.Context, cfg Config) error {
 		MaxHeaderBytes:    defaultHeaderBytes,
 	}
 
+	if cfg.LoginTokenPath != "" {
+		logins, err := newLoginServer(&loginHandler{resolver: res, tokenPath: cfg.LoginTokenPath}, cfg.LoginHost, ca)
+		if err != nil {
+			return err
+		}
+		go func() {
+			if err := logins.ListenAndServeTLS("", ""); !errors.Is(err, http.ErrServerClosed) {
+				slog.ErrorContext(ctx, "serve website logins", slog.Any("err", err))
+				cancel()
+			}
+		}()
+		defer logins.Close()
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
 		slog.InfoContext(ctx, "starting secret injection proxy", slog.String("addr", cfg.Addr), slog.String("agent_name", cfg.AgentName))
@@ -259,6 +280,9 @@ func validate(cfg Config) error {
 	}
 	if cfg.CAKeyPath == "" {
 		return errors.New("ca key path is required")
+	}
+	if cfg.LoginTokenPath != "" && cfg.LoginHost == "" {
+		return errors.New("login host is required to serve logins")
 	}
 	return nil
 }

@@ -83,7 +83,10 @@ func workflowError(err error) error {
 	case apierrors.IsNotFound(err):
 		return status.Error(codes.NotFound, "The workflow or run no longer exists")
 	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
-		if fields := inputErrors(err); len(fields) > 0 {
+		if fields := causes(err, "spec.continue_run"); len(fields) > 0 {
+			return invalidWorkflow("The run cannot be continued", fields)
+		}
+		if fields := causes(err, "spec.inputs"); len(fields) > 0 {
 			return invalidWorkflow("The inputs do not match the workflow", fields)
 		}
 		return status.Error(codes.InvalidArgument, "The cluster did not accept the workflow: "+err.Error())
@@ -93,15 +96,16 @@ func workflowError(err error) error {
 	return err
 }
 
-// Admission validates against the exact revision it pins, including on a concurrent publish.
-func inputErrors(err error) []gatewayapi.FieldError {
+// causes returns what an invalid run reports under prefix. Admission validates
+// inputs against the exact revision it pins, including on a concurrent publish.
+func causes(err error, prefix string) []gatewayapi.FieldError {
 	var invalid *apierrors.StatusError
 	if !errors.As(err, &invalid) || invalid.ErrStatus.Details == nil {
 		return nil
 	}
 	var fields []gatewayapi.FieldError
 	for _, cause := range invalid.ErrStatus.Details.Causes {
-		if !strings.HasPrefix(cause.Field, "spec.inputs") {
+		if !strings.HasPrefix(cause.Field, prefix) {
 			continue
 		}
 		fields = append(fields, gatewayapi.FieldError{
@@ -545,6 +549,11 @@ func (s LocalWorkflows) Start(ctx context.Context, agt *api.Agent, req *pb.Start
 		if err := s.admit(ctx, agt, run); err != nil {
 			return nil, err
 		}
+		if req.ContinueRun != "" {
+			if err := workflowstore.ContinueRun(ctx, s.Reader, run, req.ContinueRun); err != nil {
+				return nil, workflowError(err)
+			}
+		}
 		err = s.Create(ctx, run)
 		if apierrors.IsAlreadyExists(err) {
 			err = s.Get(ctx, client.ObjectKeyFromObject(run), run)
@@ -585,7 +594,7 @@ func (s LocalWorkflows) plannedRun(ctx context.Context, agt *api.Agent, req *pb.
 		}
 	}
 	// admit binds the owner once it knows the workflow is live.
-	return workflowstore.DirectRun(agt.Namespace, agt.Name, req.WorkflowName, metav1.OwnerReference{},
+	return workflowstore.DirectRun(agt.Namespace, agt.Name, req.WorkflowName,
 		req.InputsJson, req.TimeoutSeconds, req.WebhookApiKeyId, req.RequestKey, delivery), nil
 }
 

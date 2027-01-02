@@ -259,10 +259,10 @@ export function CodingTerminal({
   }, [visible])
   return (
     <Tabs value={active?.id ?? ""} onValueChange={setSelected} className="h-full min-h-0 gap-0">
-      <div className="flex h-9 shrink-0 items-center gap-1 border-b bg-muted/20 pr-1">
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b pr-1">
         <TabsPrimitive.List
           aria-label="Terminals"
-          className="flex h-full min-w-0 flex-1 scrollbar-none items-stretch overflow-x-auto overflow-y-hidden"
+          className="flex min-w-0 flex-1 scrollbar-none items-center gap-1 overflow-x-auto overflow-y-hidden px-2"
         >
           {sessions.map((pty, index) => {
             const label =
@@ -271,11 +271,11 @@ export function CodingTerminal({
               <div
                 key={pty.id}
                 data-active={active?.id === pty.id}
-                className="group/terminal relative flex max-w-48 min-w-32 shrink-0 items-center border-r border-border/60 pr-1 text-muted-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary after:opacity-0 hover:text-foreground data-[active=true]:bg-background data-[active=true]:text-foreground data-[active=true]:after:opacity-100"
+                className="group/terminal relative flex h-7 max-w-48 min-w-28 shrink-0 items-center rounded-md pr-1 text-muted-foreground hover:bg-muted hover:text-foreground data-[active=true]:bg-accent data-[active=true]:text-accent-foreground"
               >
                 <TabsPrimitive.Trigger
                   value={pty.id}
-                  className="flex h-full min-w-0 flex-1 items-center gap-2 px-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                  className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                   onFocus={(event) =>
                     event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })
                   }

@@ -183,9 +183,8 @@ func TestRetriedRunSkipsEditedInputContract(t *testing.T) {
 	}
 	inputs := []byte(`{"what":"wf"}`)
 	for _, route := range routes {
-		first, err := workflow.CreateDirectRun(
-			t.Context(), g.k8s, testWorkspaceNS, "helper", "triage", inputs, route.timeout, "", route.key, nil,
-		)
+		direct := workflow.DirectRun(testWorkspaceNS, "helper", "triage", inputs, route.timeout, "", route.key, nil)
+		first, err := workflow.CreateDirectRun(t.Context(), g.k8s, direct, "")
 		if err != nil {
 			t.Fatal(err)
 		}

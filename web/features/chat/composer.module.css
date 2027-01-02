@@ -33,10 +33,6 @@
 }
 /* The native field owns wrapping, selection and undo. Marks share its grid cell
    without contributing any intrinsic size to the auto-growing row. */
-.body textarea,
-.skillMarks {
-  word-spacing: 0.175em;
-}
 .skillMarks {
   --skill-padding: 3px;
   grid-area: 1 / 1 / 2 / -1;

@@ -313,8 +313,31 @@ function WorkspaceBody({
         )}
         style={{ width: explorerWidth }}
       >
-        <div className="flex h-9 shrink-0 items-center gap-1 px-2">
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">Explorer</span>
+        <div className="flex h-11 shrink-0 items-center gap-0.5 border-b px-2">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute inset-y-0 left-2.5 my-auto size-3.5 text-muted-foreground" />
+            <Input
+              aria-label="Find a file"
+              placeholder="Find a file"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setSearch("")
+              }}
+              className="pr-7 pl-8"
+            />
+            {search ? (
+              <Button
+                aria-label="Clear file search"
+                size="icon-xs"
+                variant="ghost"
+                className="absolute inset-y-0 right-0.5 my-auto"
+                onClick={() => setSearch("")}
+              >
+                <X />
+              </Button>
+            ) : null}
+          </div>
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -380,30 +403,6 @@ function WorkspaceBody({
             </span>
           </div>
         ) : null}
-        <div className="relative h-10 shrink-0 border-b px-2">
-          <Search className="pointer-events-none absolute top-2.5 left-4.5 size-3.5 text-muted-foreground" />
-          <Input
-            aria-label="Find a file"
-            placeholder="Find a file..."
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") setSearch("")
-            }}
-            className="h-8 pr-7 pl-8 text-xs"
-          />
-          {search ? (
-            <Button
-              aria-label="Clear file search"
-              size="icon-xs"
-              variant="ghost"
-              className="absolute top-1 right-3"
-              onClick={() => setSearch("")}
-            >
-              <X />
-            </Button>
-          ) : null}
-        </div>
         <div className="min-h-0 flex-1 overflow-auto px-1 py-1">
           {search.trim() ? (
             <div aria-label="File search results">

@@ -1307,22 +1307,19 @@ export type BrowserDevTarget = {
 }
 
 export type BrowserInput = {
+  /**
+   * Most frames per second the view needs. Zero suspends it while keeping control.
+   */
+  fps?: number
   clickCount?: number
-  type:
-    | "mouse"
-    | "key"
-    | "text"
-    | "wheel"
-    | "ack"
-    | "takeControl"
-    | "releaseControl"
-    | "resetInput"
-    | "copy"
+  type: "mouse" | "key" | "text" | "wheel" | "ack" | "view" | "resetInput" | "copy"
   x?: number
   y?: number
   action?: "move" | "down" | "up"
-  button?: "left" | "right" | "middle"
+  button?: "left" | "right"
   key?: string
+  code?: string
+  keyCode?: number
   text?: string
   deltaX?: number
   deltaY?: number
@@ -1355,6 +1352,16 @@ export type BrowserStreamEvent =
   BrowserViewerState | BrowserStreamError | BrowserCursorHint | BrowserClipboard
 
 export type BrowserRequest = {
+  keepOpen?: boolean
+  frame?: string
+  language?: string
+  timezone?: string
+  latitude?: number
+  longitude?: number
+  attemptId?: string
+  username?: string
+  password?: string
+  code?: string
   operation:
     | "status"
     | "open"
@@ -1371,7 +1378,6 @@ export type BrowserRequest = {
     | "upload"
     | "press"
     | "scroll"
-    | "evaluate"
     | "waitFor"
     | "dialog"
     | "recordingStart"
@@ -1382,10 +1388,15 @@ export type BrowserRequest = {
     | "reload"
     | "stopLoading"
     | "closeSession"
+    | "finish"
+    | "login"
+    | "submitLogin"
+    | "cancelLogin"
   tabId?: string
   url?: string
   viewerWidth?: number
   viewerHeight?: number
+  viewerScale?: number
   reuseExistingTab?: boolean
   open?: boolean
   observe?: boolean
@@ -1393,7 +1404,7 @@ export type BrowserRequest = {
   locator?: string
   x?: number
   y?: number
-  button?: "left" | "middle" | "right"
+  button?: "left" | "right"
   clickCount?: number
   text?: string
   clear?: boolean
@@ -1405,7 +1416,6 @@ export type BrowserRequest = {
   source?: string
   target?: string
   paths?: Array<string>
-  expression?: string
   urlIncludes?: string
   timeoutMs?: number
   accept?: boolean
@@ -1425,6 +1435,19 @@ export type BrowserDialog = {
 }
 
 export type BrowserTab = {
+  manual?: boolean
+  kept?: boolean
+  private?: boolean
+  /**
+   * This user controls the page from another window.
+   */
+  controlledElsewhere?: boolean
+  needsHelp?: boolean
+  login?: {
+    attemptId: string
+    origin: string
+    kind: "password" | "code" | "manual"
+  }
   reveal?: number
   cursor?: {
     x: number
@@ -1445,6 +1468,7 @@ export type BrowserTab = {
   dialog?: BrowserDialog
   fileChooser: boolean
   recording?: boolean
+  downloadingBytes?: number
   error?: string
 }
 
@@ -1457,6 +1481,8 @@ export type BrowserArtifact = {
 }
 
 export type BrowserResult = {
+  private?: boolean
+  needsHelp?: boolean
   available: boolean
   tabs: Array<BrowserTab>
   tabId?: string
@@ -2676,6 +2702,7 @@ export type WorkflowWebhookTrigger = {
 }
 
 export type StartWorkflowRunRequest = {
+  continue_run?: WorkflowRunName
   delivery?: WorkflowDelivery
   inputs?: JsonValue
   /**
@@ -3154,7 +3181,7 @@ export type SecretValue = string
  */
 export type SecretHost = string
 
-export type SecretType = "static" | "oauth"
+export type SecretType = "static" | "oauth" | "login"
 
 export type SecretState = "accepted" | "ready" | "degraded"
 
@@ -3188,6 +3215,20 @@ export type CreateSecretRequest = {
   oauth?: SecretOAuthConfig & {
     credentials: SecretOAuthCredentials
   }
+  login?: SecretLogin
+}
+
+/**
+ * A website login. Only the agent's browser receives it, and only on the secret's hosts, which must be exact.
+ *
+ */
+export type SecretLogin = {
+  username: string
+  password: string
+  /**
+   * Replace an existing login instead of creating one. Its hosts cannot change.
+   */
+  replace?: boolean
 }
 
 export type PrepareSecretCredentialRequest = {
@@ -3201,6 +3242,10 @@ export type PrepareSecretCredentialRequest = {
    * Required for a new secret. A new value keeps the existing hosts.
    */
   hosts?: Array<SecretHost>
+  /**
+   * The encrypted value is a website login. Only for a new secret.
+   */
+  login?: boolean
   /**
    * Required for a new value. ID of the credential to replace, from the secret's credential. The request is refused if another one is in use by now.
    *

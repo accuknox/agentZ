@@ -12,7 +12,7 @@ option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
 // Workflows publishes workflow revisions and runs them on the cluster that
 // hosts their agent.
 service Workflows {
-  option (contract) = 2;
+  option (contract) = 3;
 
   // Stage reserves the name of a new workflow. No run can use it yet.
   rpc Stage(WorkflowWrite) returns (WorkflowRecord);
@@ -83,6 +83,8 @@ message StartRunRequest {
   // A schedule supplies the inputs, timeout and delivery of its own runs.
   string schedule_name = 8;
   string schedule_uid = 9;
+  // The failed run this one continues, which supplies its inputs.
+  string continue_run = 10;
 }
 
 // WorkflowRunRef names one run. A later run with the same name never matches.

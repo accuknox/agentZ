@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"slices"
 	"sync"
 	"time"
@@ -510,8 +511,9 @@ func (s *agents) Wake(ctx context.Context, req *pb.WakeAgentRequest) (*pb.WakeAg
 	return &pb.WakeAgentResponse{}, nil
 }
 
-// ActiveSessions reports whether an agent on this cluster runs a turn.
-func ActiveSessions(ctx context.Context, reader client.Reader, agt *api.Agent) (bool, error) {
+// InFlight reports whether an agent on this cluster runs a turn or its browser
+// is in use.
+func InFlight(ctx context.Context, reader client.Reader, agt *api.Agent) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	native, err := OpenAgent(ctx, reader, agentexec.Target{
@@ -529,7 +531,37 @@ func ActiveSessions(ctx context.Context, reader client.Reader, agt *api.Agent) (
 	if active.JSON200 == nil {
 		return false, fmt.Errorf("read active sessions: %s", active.Status())
 	}
-	return len(active.JSON200.Data) > 0, nil
+	if len(active.JSON200.Data) > 0 || !agt.Spec.Browser.Enabled {
+		return len(active.JSON200.Data) > 0, nil
+	}
+	return BrowserInFlight(ctx, reader, agt, nativeTransport, "")
+}
+
+// BrowserInFlight asks a ready agent's browser whether sleep would cut off a
+// transfer, a recording or a person in control.
+func BrowserInFlight(ctx context.Context, reader client.Reader, agt *api.Agent, transport http.RoundTripper, override string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://browser/activity", nil)
+	if err != nil {
+		return false, err
+	}
+	if err := AuthorizeBrowser(ctx, reader, agt, req, override); err != nil {
+		return false, err
+	}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return false, fmt.Errorf("read browser activity: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("read browser activity: %s", resp.Status)
+	}
+	var activity gatewayapi.AgentActivity
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&activity); err != nil {
+		return false, fmt.Errorf("read browser activity: %w", err)
+	}
+	return activity.InFlight, nil
 }
 
 // Models lists what an agent on this worker can use.

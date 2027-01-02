@@ -54,6 +54,9 @@ Go only as deep as the question needs, and say which evidence is missing or expi
   problem and ask before changing it or its scripts, skills or configuration. Scheduling or
   subscribing to a workflow grants no permission to repair it.
 - Check for side effects before retrying an interrupted action, because it may have gone through.
+- To finish what a failed run left, resolve what blocked it, for example by having the person sign
+  in or approve the action in your browser. Then give `start_workflow_run` its name as
+  `continue_run`, once, in the conversation that received its result.
 - A finished run's steps cannot be redone. Repair the logic they ran: a prompt schedule's prompt
   with `update_workflow_schedule`, or a workflow with several stages through the `workflow-creator`
   skill. Then test it with a new run when a run is safe to repeat.

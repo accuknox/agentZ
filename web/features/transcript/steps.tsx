@@ -255,7 +255,7 @@ function StepSheet({
             onValueChange={setTab}
             className="min-h-0 flex-1 gap-0 overflow-y-auto"
           >
-            <TabsList variant="line" className="h-10 shrink-0 px-4">
+            <TabsList variant="plain" className="h-10 shrink-0 px-4">
               {tabs.map((name) => (
                 <TabsTrigger key={name} value={name}>
                   {stepTabLabels[name]}

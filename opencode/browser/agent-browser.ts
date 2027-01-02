@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { readFile, rm } from "node:fs/promises"
+import { rm, stat } from "node:fs/promises"
 import type { IncomingMessage } from "node:http"
 import { connect } from "node:net"
 import type { Duplex } from "node:stream"
 import { setTimeout as delay } from "node:timers/promises"
 import { WebSocket, WebSocketServer } from "ws"
-import type { Chromium } from "./chromium"
+import type { Chromium, Command } from "./chromium"
 
 const connections = new Map<string, (socket: WebSocket) => void>()
 const relay = new WebSocketServer({ noServer: true })
@@ -22,15 +22,14 @@ export class AgentBrowser {
   private readonly child
   private readonly endpoint = "/devtools/browser/" + randomUUID()
   private readonly directory = "/tmp/browser/" + randomUUID()
-  private port = 0
-  private readonly ready
+  readonly ready
   private socket?: WebSocket
   private stopped = false
 
   constructor(
     chrome: Chromium,
     targetId: string,
-    onInput: (x: number, y: number, click: boolean) => void,
+    onInput: (command: Command, handled: Promise<void>) => void,
     onClose: () => void
   ) {
     this.child = spawn("agent-browser", [], {
@@ -61,21 +60,30 @@ export class AgentBrowser {
       socket.on("error", () => socket.terminate())
       chrome.connect(socket, targetId, onInput)
     })
-    this.ready = this.launch()
+    this.ready = this.launch(chrome)
+    // Closing lets the next command start a new process instead of failing forever.
+    this.ready.catch(() => this.close())
   }
 
-  private async launch() {
-    for (let i = 0; i < 200 && !this.stopped; i++) {
-      const port = await readFile(this.directory + "/default.stream", "utf8").catch(() => "")
-      if (port) {
-        this.port = Number(port)
+  private async launch(chrome: Chromium) {
+    for (let i = 0; i < 600 && !this.stopped; i++) {
+      const socket = await stat(this.directory + "/default.sock").catch(() => undefined)
+      if (socket) {
+        const signal = AbortSignal.timeout(10000)
+        // agent-browser always starts by serving frames, input and commands over TCP, which the
+        // agent's container shares. This ends every connection to it before a page is attached.
+        await this.send({ action: "stream_disable" }, signal)
         await this.send(
           { action: "launch", cdpUrl: "ws://127.0.0.1:4098" + this.endpoint, pinTab: true },
-          AbortSignal.timeout(10000)
+          signal
         )
+        // A command sent in that first moment could have started it again.
+        const { enabled } = await this.send({ action: "stream_status" }, signal)
+        if (enabled) throw new Error("agent-browser serves the page over TCP")
+        if (this.socket) chrome.replayAttached(this.socket)
         return
       }
-      await delay(15)
+      await delay(5)
     }
     throw new Error("agent-browser failed to start")
   }
@@ -111,18 +119,12 @@ export class AgentBrowser {
     return this.send({ action, ...params }, signal)
   }
 
-  async view() {
-    await this.ready
-    const stream = new WebSocket(`ws://127.0.0.1:${this.port}/?pacing=ack&maxFps=30`)
-    stream.on("error", () => stream.terminate())
-    return stream
-  }
-
   close() {
     if (this.stopped) return
     this.stopped = true
     connections.delete(this.endpoint)
     this.socket?.terminate()
-    this.child.kill()
+    // SIGTERM waits for the current command and leaves a recording unreadable.
+    this.child.kill("SIGKILL")
   }
 }

@@ -74,6 +74,7 @@ export function useTimelineRows(
         background,
         classifyBackground: !coding,
         showWork,
+        groupBrowser: true,
         isBusy,
         messages,
         pending: undelivered,

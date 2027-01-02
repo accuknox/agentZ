@@ -278,6 +278,14 @@ type readinessUpstream struct {
 	titles         []string
 	// active answers GET /api/session/active with the sessions it maps.
 	active string
+	// browser answers the gateway's GET /activity.
+	browser string
+}
+
+func (u *readinessUpstream) setBrowser(activity string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.browser = activity
 }
 
 func (u *readinessUpstream) setActive(sessions string) {
@@ -308,6 +316,15 @@ func newReadinessUpstream(t *testing.T) *readinessUpstream {
 		active := upstream.active
 		upstream.mu.Unlock()
 		io.WriteString(w, `{"data":`+active+`}`)
+	})
+	mux.HandleFunc("GET /activity", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer browser-token" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		upstream.mu.Lock()
+		defer upstream.mu.Unlock()
+		io.WriteString(w, upstream.browser)
 	})
 	static := map[string]string{
 		"GET /api/session/{id}/permission": `{"data":[]}`,

@@ -1228,23 +1228,16 @@ export const zBrowserDevTarget = z.object({
 })
 
 export const zBrowserInput = z.object({
+  fps: z.int().gte(0).lte(60).optional(),
   clickCount: z.int().gte(1).lte(3).optional(),
-  type: z.enum([
-    "mouse",
-    "key",
-    "text",
-    "wheel",
-    "ack",
-    "takeControl",
-    "releaseControl",
-    "resetInput",
-    "copy",
-  ]),
+  type: z.enum(["mouse", "key", "text", "wheel", "ack", "view", "resetInput", "copy"]),
   x: z.number().optional(),
   y: z.number().optional(),
   action: z.enum(["move", "down", "up"]).optional(),
-  button: z.enum(["left", "right", "middle"]).optional(),
+  button: z.enum(["left", "right"]).optional(),
   key: z.string().max(100).optional(),
+  code: z.string().max(100).optional(),
+  keyCode: z.int().gte(0).lte(255).optional(),
   text: z.string().max(64000).optional(),
   deltaX: z.number().optional(),
   deltaY: z.number().optional(),
@@ -1266,6 +1259,16 @@ export const zBrowserClipboard = z.object({
 })
 
 export const zBrowserRequest = z.object({
+  keepOpen: z.boolean().optional(),
+  frame: z.string().max(2048).optional(),
+  language: z.string().max(64).optional(),
+  timezone: z.string().max(128).optional(),
+  latitude: z.number().gte(-90).lte(90).optional(),
+  longitude: z.number().gte(-180).lte(180).optional(),
+  attemptId: z.string().max(128).optional(),
+  username: z.string().max(1024).optional(),
+  password: z.string().max(4096).optional(),
+  code: z.string().max(128).optional(),
   operation: z.enum([
     "status",
     "open",
@@ -1282,7 +1285,6 @@ export const zBrowserRequest = z.object({
     "upload",
     "press",
     "scroll",
-    "evaluate",
     "waitFor",
     "dialog",
     "recordingStart",
@@ -1293,11 +1295,16 @@ export const zBrowserRequest = z.object({
     "reload",
     "stopLoading",
     "closeSession",
+    "finish",
+    "login",
+    "submitLogin",
+    "cancelLogin",
   ]),
   tabId: z.string().max(128).optional(),
   url: z.string().max(2048).optional(),
-  viewerWidth: z.int().gte(240).lte(1280).optional(),
-  viewerHeight: z.int().gte(240).lte(1000).optional(),
+  viewerWidth: z.int().gte(240).lte(2560).optional(),
+  viewerHeight: z.int().gte(240).lte(1600).optional(),
+  viewerScale: z.number().gte(1).lte(2).optional(),
   reuseExistingTab: z.boolean().optional(),
   open: z.boolean().optional(),
   observe: z.boolean().optional(),
@@ -1305,7 +1312,7 @@ export const zBrowserRequest = z.object({
   locator: z.string().optional(),
   x: z.number().optional(),
   y: z.number().optional(),
-  button: z.enum(["left", "middle", "right"]).optional(),
+  button: z.enum(["left", "right"]).optional(),
   clickCount: z.int().gte(1).lte(3).optional(),
   text: z.string().max(64000).optional(),
   clear: z.boolean().optional(),
@@ -1317,7 +1324,6 @@ export const zBrowserRequest = z.object({
   source: z.string().optional(),
   target: z.string().optional(),
   paths: z.array(z.string()).max(20).optional(),
-  expression: z.string().max(64000).optional(),
   urlIncludes: z.string().optional(),
   timeoutMs: z.int().gte(1).lte(60000).optional(),
   accept: z.boolean().optional(),
@@ -1337,6 +1343,18 @@ export const zBrowserDialog = z.object({
 })
 
 export const zBrowserTab = z.object({
+  manual: z.boolean().optional(),
+  kept: z.boolean().optional(),
+  private: z.boolean().optional(),
+  controlledElsewhere: z.boolean().optional(),
+  needsHelp: z.boolean().optional(),
+  login: z
+    .object({
+      attemptId: z.string(),
+      origin: z.string(),
+      kind: z.enum(["password", "code", "manual"]),
+    })
+    .optional(),
   reveal: z.int().optional(),
   cursor: z
     .object({
@@ -1359,6 +1377,7 @@ export const zBrowserTab = z.object({
   dialog: zBrowserDialog.optional(),
   fileChooser: z.boolean(),
   recording: z.boolean().optional(),
+  downloadingBytes: z.int().gte(0).optional(),
   error: z.string().optional(),
 })
 
@@ -1386,6 +1405,8 @@ export const zBrowserStreamEvent = z.union([
 ])
 
 export const zBrowserResult = z.object({
+  private: z.boolean().optional(),
+  needsHelp: z.boolean().optional(),
   available: z.boolean(),
   tabs: z.array(zBrowserTab),
   tabId: z.string().optional(),
@@ -2931,6 +2952,7 @@ export const zWatchWorkflowRunEvent = z.object({
 })
 
 export const zStartWorkflowRunRequest = z.object({
+  continue_run: zWorkflowRunName.optional(),
   delivery: zWorkflowDelivery.optional(),
   inputs: zJsonValue.optional(),
   timeout_seconds: z.int().gte(0).lte(604800).optional().default(3600),
@@ -3039,7 +3061,7 @@ export const zSecretValue = z.string().max(49152)
  */
 export const zSecretHost = z.string().min(1).max(253)
 
-export const zSecretType = z.enum(["static", "oauth"])
+export const zSecretType = z.enum(["static", "oauth", "login"])
 
 export const zSecretState = z.enum(["accepted", "ready", "degraded"])
 
@@ -3065,6 +3087,16 @@ export const zSecretOAuthCredentials = z.object({
   revocation: zJsonObject.optional(),
 })
 
+/**
+ * A website login. Only the agent's browser receives it, and only on the secret's hosts, which must be exact.
+ *
+ */
+export const zSecretLogin = z.object({
+  username: z.string().min(1).max(1024),
+  password: z.string().min(1).max(4096),
+  replace: z.boolean().optional(),
+})
+
 export const zCreateSecretRequest = z.object({
   type: zSecretType,
   key: zSecretKey,
@@ -3077,6 +3109,7 @@ export const zCreateSecretRequest = z.object({
       })
     )
     .optional(),
+  login: zSecretLogin.optional(),
 })
 
 export const zCredentialPurpose = z.enum(["create", "replace"])
@@ -3086,6 +3119,7 @@ export const zPrepareSecretCredentialRequest = z.object({
   purpose: zCredentialPurpose,
   key: zSecretKey,
   hosts: z.array(zSecretHost).min(1).max(100).optional(),
+  login: z.boolean().optional(),
   expected_revision: z.uuid().optional(),
   update_sandbox: z.boolean().optional(),
 })

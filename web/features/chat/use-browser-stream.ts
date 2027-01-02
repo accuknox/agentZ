@@ -5,7 +5,13 @@ import { wakeAgent, type BrowserResult, type BrowserInput } from "@/lib/gateway/
 import { zBrowserStreamEvent } from "@/lib/gateway/client/zod.gen"
 import { getGatewayBaseURL, getGatewayToken } from "@/lib/gateway/browser-runtime"
 import type { browserQueryOptions } from "./browser-query"
+import { BrowserPicture, type PageSize } from "./browser-picture"
 import type { BrowserProps } from "./use-browser"
+
+const maxPictures = 4
+/** How long a page may be private before its last picture is taken down. */
+export const maskDelay = 300
+const acknowledgment = JSON.stringify({ type: "ack" } satisfies BrowserInput)
 
 export function useBrowserStream({
   workspaceId,
@@ -15,21 +21,26 @@ export function useBrowserStream({
   visible,
   tabId,
   endpoint,
+  fps,
 }: Pick<BrowserProps, "workspaceId" | "visible" | "agentName"> & {
   key: ReturnType<typeof browserQueryOptions>["queryKey"]
   viewer: string
   tabId?: string
   endpoint: string
+  fps: number
 }) {
   const queryClient = useQueryClient()
 
-  const [phase, setPhase] = useState<"disconnected" | "connected" | "streaming">("disconnected")
+  const [hasFrame, setHasFrame] = useState(false)
   const [streamError, setStreamError] = useState<{ message: string; retrying: boolean }>()
   const [reconnect, setReconnect] = useState(0)
   const [ready, setReady] = useState(false)
 
   const socket = useRef<WebSocket>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
+  const picture = useRef<BrowserPicture>(null)
+  // The last picture of each tab, shown while its connection opens again.
+  const [pictures] = useState(() => new Map<string, { image: ImageBitmap; page: PageSize }>())
 
   const [lastView, setLastView] = useState({ tabId, visible, reconnect })
   if (
@@ -38,7 +49,7 @@ export function useBrowserStream({
     lastView.reconnect !== reconnect
   ) {
     setLastView({ tabId, visible, reconnect })
-    setPhase("disconnected")
+    setHasFrame(visible && Boolean(tabId && pictures.has(tabId)))
     setReady(false)
     setStreamError(undefined)
   }
@@ -81,11 +92,32 @@ export function useBrowserStream({
     if (!message.canOperate) canvas.current?.removeAttribute("data-page-pointer")
     queryClient.setQueryData<BrowserResult>(
       key,
-      (previous) => previous && { ...previous, tabs: message.tabs, downloads: message.downloads }
+      (previous) =>
+        previous && {
+          ...previous,
+          private: message.state.private,
+          tabs: message.tabs,
+          downloads: message.downloads,
+        }
     )
     setReady(message.canOperate)
     return message.state
   })
+
+  const suspended = useEffectEvent(() => document.hidden || fps === 0)
+  const setRate = useEffectEvent(() => {
+    if (socket.current?.readyState !== WebSocket.OPEN) return
+    const input: BrowserInput = { type: "view", fps: suspended() ? 0 : fps }
+    socket.current.send(JSON.stringify(input))
+  })
+
+  useEffect(() => {
+    if (!visible) return
+    const update = () => setRate()
+    update()
+    document.addEventListener("visibilitychange", update)
+    return () => document.removeEventListener("visibilitychange", update)
+  }, [visible, fps])
 
   const refreshTabs = useEffectEvent(() =>
     queryClient.invalidateQueries({ queryKey: key, exact: true })
@@ -95,10 +127,18 @@ export function useBrowserStream({
     const pageCanvas = canvas.current
     const renderer = pageCanvas?.getContext("bitmaprenderer")
     if (!visible || !tabId || !pageCanvas || !renderer) return
-    const params = new URLSearchParams({ tabId, viewer })
+    const shown = new BrowserPicture(pageCanvas, renderer)
+    picture.current = shown
+    const last = pictures.get(tabId)
+    if (last) {
+      pictures.delete(tabId)
+      shown.draw(last.image)
+      shown.report(last.page)
+    }
     let disposed = false
     let retry: ReturnType<typeof setTimeout> | undefined
     let watchdog: ReturnType<typeof setInterval> | undefined
+    let takeDown: ReturnType<typeof setTimeout> | undefined
     let attempts = 0
     function scheduleRetry() {
       if (disposed) return
@@ -112,32 +152,38 @@ export function useBrowserStream({
         if (disposed) return
         const url = new URL(endpoint, base)
         url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
-        url.search = params.toString()
+        url.search = new URLSearchParams({ tabId, viewer }).toString()
         const connection = new WebSocket(url, ["agentz.pty", `agentz.bearer.${token}`])
         socket.current = connection
         const started = Date.now()
         let lastMessage = started
+        let awaitingFrame = started
         let lastState = ""
         let dialog = false
+        let masked = false
+        let received = 0
+        let drawn = 0
         let rendered = false
-        const ack = JSON.stringify({ type: "ack" })
         const isCurrent = () =>
           socket.current === connection && connection.readyState === WebSocket.OPEN
 
         const drawFrame = async (frame: Blob) => {
+          const order = ++received
           let image: ImageBitmap | undefined
           try {
             image = await createImageBitmap(frame)
             if (!isCurrent()) return
-            if (pageCanvas.width !== image.width) pageCanvas.width = image.width
-            if (pageCanvas.height !== image.height) pageCanvas.height = image.height
-            renderer.transferFromImageBitmap(image)
+            // The worker measures the connection by when each frame is ready to show.
+            connection.send(acknowledgment)
+            // Decodes can finish out of order, and the page may have become private.
+            if (order < drawn || masked || suspended()) return
+            drawn = order
+            shown.draw(image)
             if (!rendered) {
               rendered = true
-              setPhase("streaming")
+              setHasFrame(true)
               setStreamError(undefined)
             }
-            connection.send(ack)
           } catch {
             if (isCurrent()) connection.close()
           } finally {
@@ -147,14 +193,14 @@ export function useBrowserStream({
         // State heartbeats distinguish a static page from a silent connection.
         // Receiving bytes alone does not mean the first frame was displayed.
         watchdog = setInterval(() => {
-          if (Date.now() - (rendered || dialog ? lastMessage : started) < 10000) return
+          if (suspended()) awaitingFrame = Date.now()
+          const since = rendered || dialog || masked ? lastMessage : awaitingFrame
+          if (Date.now() - since < 10000) return
           // A broken link may never finish the WebSocket close handshake.
           // Replacing the effect reconnects without waiting for onclose.
           setReconnect((value) => value + 1)
         }, 2000)
-        connection.onopen = () => {
-          if (connection === socket.current) setPhase("connected")
-        }
+        connection.onopen = () => setRate()
         connection.onmessage = (event: MessageEvent<string | Blob>) => {
           if (!isCurrent()) return
           lastMessage = Date.now()
@@ -164,6 +210,21 @@ export function useBrowserStream({
               const state = receiveEvent(event.data)
               if (!state) return
               dialog = !!state.dialog
+              shown.report(state)
+              if (masked && !state.private) awaitingFrame = Date.now()
+              masked = !!state.private
+              if (masked) {
+                drawn = received + 1
+                rendered = false
+                pictures.clear()
+                takeDown ??= setTimeout(() => {
+                  shown.clear()
+                  setHasFrame(false)
+                }, maskDelay)
+              } else {
+                clearTimeout(takeDown)
+                takeDown = undefined
+              }
               lastState = event.data
             } catch {
               connection.close()
@@ -176,17 +237,17 @@ export function useBrowserStream({
           if (disposed || connection !== socket.current) return
           clearInterval(watchdog)
           pageCanvas.removeAttribute("data-page-pointer")
-          setPhase("disconnected")
           setReady(false)
+          // A dropped connection keeps the last picture on screen while it recovers.
+          if (event.code === 4409) shown.clear()
+          if (!shown.showing) setHasFrame(false)
           if (event.code === 4409) {
             setStreamError({ message: "This page is open in another window.", retrying: false })
             return
           }
           void refreshTabs()
-          if (event.code === 4404) {
-            setStreamError({ message: "This tab closed.", retrying: false })
-            return
-          }
+          // The tab closed, and leaves the list as soon as that refreshes.
+          if (event.code === 4404) return
           if (rendered && Date.now() - started > 10000) attempts = 0
           setStreamError({ message: "Reconnecting...", retrying: true })
           scheduleRetry()
@@ -204,21 +265,32 @@ export function useBrowserStream({
     void connect()
     return () => {
       disposed = true
+      shown.close()
       clearTimeout(retry)
+      clearTimeout(takeDown)
       clearInterval(watchdog)
       pageCanvas.removeAttribute("data-page-pointer")
+      const { page, showing } = shown
+      if (showing && page) {
+        void createImageBitmap(pageCanvas).then((image) => {
+          const [oldest] = pictures.keys()
+          if (oldest && pictures.size >= maxPictures) pictures.delete(oldest)
+          pictures.set(tabId, { image, page })
+        })
+      }
+      renderer.transferFromImageBitmap(null)
       socket.current?.close()
       socket.current = null
     }
-  }, [visible, tabId, viewer, endpoint, workspaceId, reconnect])
+  }, [visible, tabId, viewer, endpoint, workspaceId, reconnect, pictures])
 
   return {
-    connected: phase !== "disconnected",
-    hasFrame: phase === "streaming",
+    hasFrame,
     streamError,
     setReconnect,
     ready,
     canvas,
+    picture,
     send,
   }
 }

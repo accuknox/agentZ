@@ -124,7 +124,6 @@ export async function openManualTab(
 }
 
 export async function takeControl(tab: Tab, viewer: string, input: BrowserRequest) {
-  if (!tab.viewers.has(viewer)) throw new Error("Connect the browser viewer first")
   if (controlsElsewhere(tab, viewer)) {
     await tab.control.transfer(viewer)
     for (const page of pagesOf(tab.control)) if (!page.dialog) await resetInput(page)

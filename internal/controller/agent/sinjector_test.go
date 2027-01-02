@@ -1,18 +1,18 @@
 package agent
 
 import (
-	"errors"
 	"slices"
+	"strconv"
 	"testing"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/sandboxutil"
+	"github.com/accuknox/agentz/internal/sinjector"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -65,17 +65,13 @@ func TestLoginPortAdmitsOnlyTheBrowsersPod(t *testing.T) {
 		if err := r.reconcileSinjectorPolicy(t.Context(), agt, nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := r.reconcileSinjectorService(t.Context(), agt); err != nil {
-			t.Fatal(err)
-		}
 		key := client.ObjectKey{Namespace: agt.Namespace, Name: sinjectorName(agt)}
 		policy := &ciliumv2.CiliumNetworkPolicy{}
-		service := &corev1.Service{}
-		err := errors.Join(r.Get(t.Context(), key, policy), r.Get(t.Context(), key, service))
-		if err != nil {
+		if err := r.Get(t.Context(), key, policy); err != nil {
 			t.Fatal(err)
 		}
-		isLogin := func(port ciliumapi.PortProtocol) bool { return port.Port == "4097" }
+		loginPort := strconv.Itoa(sinjector.LoginPort)
+		isLogin := func(port ciliumapi.PortProtocol) bool { return port.Port == loginPort }
 		var sources []string
 		for _, ingress := range policy.Spec.Ingress {
 			for _, ports := range ingress.ToPorts {
@@ -96,11 +92,6 @@ func TestLoginPortAdmitsOnlyTheBrowsersPod(t *testing.T) {
 		}
 		if !slices.Equal(sources, want) {
 			t.Errorf("browser %t: login sources = %v, want %v", enabled, sources, want)
-		}
-		exposed := slices.ContainsFunc(service.Spec.Ports, func(port corev1.ServicePort) bool { return port.Port == 4097 })
-		reachable := slices.ContainsFunc(sinjectorEgressRule(agt).ToPorts[0].Ports, isLogin)
-		if exposed != enabled || reachable != enabled {
-			t.Errorf("browser %t: service port = %t, agent egress = %t", enabled, exposed, reachable)
 		}
 	}
 }

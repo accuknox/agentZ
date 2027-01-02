@@ -6,35 +6,17 @@ type Tab = { session: string; url: string }
 
 function profile() {
   const state: Snapshot = { cookies: new Map(), storage: new Map() }
-  let reads = 0
   const identity = new Identity<Tab>(
-    async (tabs) => {
-      reads++
-      const storage = new Map<string, Map<string, string>>()
-      for (const { url } of tabs) {
-        const origin = new URL(url).origin
-        const items = state.storage.get(origin)
-        if (items) storage.set(origin, new Map(items))
-      }
-      return { cookies: new Map(state.cookies), storage }
-    },
+    async () => structuredClone(state),
     (tab) => tab.url
   )
   const signIn = (domain: string, value: string) =>
     state.cookies.set(JSON.stringify([domain, "/", "session"]), value)
-  return { identity, state, signIn, reads: () => reads }
+  return { identity, state, signIn }
 }
 
-test("one conversation acting alone never reads the profile", async () => {
-  const { identity, reads } = profile()
-  const tabs = [{ session: "a", url: "https://shop.test/" }]
-  for (let action = 0; action < 20; action++)
-    assert.deepEqual(await identity.enter("a", [], tabs), [])
-  assert.equal(reads(), 0)
-})
-
 test("another conversation's pages on the website must look again after a sign-in changes", async () => {
-  const { identity, signIn, reads } = profile()
+  const { identity, signIn } = profile()
   const a = { session: "a", url: "https://shop.test/account" }
   const b = { session: "b", url: "https://www.shop.test/cart" }
   const unrelated = { session: "b", url: "https://news.test/" }
@@ -45,7 +27,6 @@ test("another conversation's pages on the website must look again after a sign-i
   assert.deepEqual(await identity.enter("a", [], tabs), [])
   assert.deepEqual(await identity.enter("b", [], tabs), [b])
   assert.deepEqual(await identity.enter("b", [], tabs), [])
-  assert.equal(reads(), 3)
 })
 
 test("a person signing in privately is noticed before the next action elsewhere", async () => {

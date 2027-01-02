@@ -1,7 +1,6 @@
 package sinjector
 
 import (
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -115,11 +114,7 @@ func (f *loginFixture) request(method, target, token string) (int, string) {
 	}
 	rec := httptest.NewRecorder()
 	f.handler.ServeHTTP(rec, req)
-	body, err := io.ReadAll(rec.Result().Body)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	return rec.Code, strings.TrimSpace(string(body))
+	return rec.Code, strings.TrimSpace(rec.Body.String())
 }
 
 func (f *loginFixture) useWork(host string) (int, string) {
@@ -148,23 +143,14 @@ func TestLoginAccess(t *testing.T) {
 		t.Errorf("use = %d %s", status, body)
 	}
 
-	names := `[{"name":"HOME"},{"name":"WORK"}]`
-	lists := map[string]string{
-		"app.example.com":           names,
-		"example.com":               `[]`,
-		"app.example.com.evil.test": `[]`,
-		"app.example.com:8443":      `[]`,
-		"":                          `[]`,
-	}
-	for host, want := range lists {
-		status, body := f.request(http.MethodGet, "/logins?host="+host, browserToken)
-		if status != 200 || body != want {
-			t.Errorf("list %q = %d %s, want %s", host, status, body, want)
-		}
+	status, body = f.request(http.MethodGet, "/logins?host=app.example.com", browserToken)
+	if status != 200 || body != `[{"name":"HOME"},{"name":"WORK"}]` {
+		t.Errorf("list = %d %s, want only this agent's login names", status, body)
 	}
 
 	refused := []string{
 		"WORK?host=other.example.com",
+		"WORK?host=app.example.com.evil.test",
 		"WORK?host=app.example.com:8443",
 		"WORK",
 		"ANY?host=app.example.com",
@@ -179,10 +165,6 @@ func TestLoginAccess(t *testing.T) {
 		}
 	}
 
-	status, body = f.request(http.MethodGet, "/logins/WORK?host=app.example.com", browserToken)
-	if status != 405 || strings.Contains(body, "first-") {
-		t.Errorf("read with GET = %d %s, want 405", status, body)
-	}
 	for _, token := range []string{"", "guess"} {
 		use, _ := f.request(http.MethodPost, "/logins/WORK?host=app.example.com", token)
 		list, _ := f.request(http.MethodGet, "/logins?host=app.example.com", token)

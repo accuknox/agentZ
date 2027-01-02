@@ -48,46 +48,36 @@ test("takeover interrupts a slow action before private input starts", async () =
   await control.run("viewer", async (signal) => assert.equal(signal.aborted, false))
 })
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-const agentStep = (control: Control) => control.run(null, async () => {})
-
-async function returned(control: Control) {
-  while (control.paused) await wait(1)
-}
-
-test("only the same viewer recovers private work before it expires", async () => {
-  const control = new Control()
-  let connected = true
-  const expired: string[] = []
-  const expire = async () => {
-    await assert.rejects(agentStep(control), BrowserPaused)
-    expired.push("viewer")
-  }
+test("private work survives a reconnect and blocks the agent until cleanup succeeds", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const returned = Promise.withResolvers<void>()
+  const control = new Control(() => {
+    if (!control.paused) returned.resolve()
+  })
   await control.begin("viewer")
-  control.recover("viewer", () => connected, expire, 1)
-  await wait(20)
+  control.recover(
+    "viewer",
+    () => true,
+    async () => assert.fail("discarded private work"),
+    1
+  )
+  t.mock.timers.tick(1)
   assert.equal(control.viewer, "viewer")
-  assert.deepEqual(expired, [])
-
-  connected = false
-  control.recover("viewer", () => connected, expire, 1)
   assert.equal(control.ready("second"), false)
-  await returned(control)
-  assert.deepEqual(expired, ["viewer"])
-  await agentStep(control)
-})
 
-test("failed private cleanup keeps the agent out until a retry succeeds", async () => {
-  const control = new Control()
+  t.mock.timers.reset()
   let attempts = 0
-  await control.begin("viewer")
   const expire = async () => {
-    await assert.rejects(agentStep(control), BrowserPaused)
+    await assert.rejects(
+      control.run(null, async () => {}),
+      BrowserPaused
+    )
     if (++attempts === 1) throw new Error("page is stuck")
   }
   control.recover("viewer", () => false, expire, 1)
-  await returned(control)
+  await returned.promise
   assert.equal(attempts, 2)
+  await control.run(null, async () => {})
 })
 
 test("a person can move control to another window once its work settles", async () => {

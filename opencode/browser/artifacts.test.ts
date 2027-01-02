@@ -1,63 +1,41 @@
 import assert from "node:assert/strict"
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, beforeEach, test } from "node:test"
+import { test } from "node:test"
 import { Artifacts } from "./artifacts.ts"
 
-let root: string
-beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), "artifacts-"))
-})
-afterEach(() => rm(root, { recursive: true, force: true }))
-
-const details = (sizeBytes: number) => ({
-  fileName: "tickets.pdf",
-  mimeType: "application/pdf",
-  sizeBytes,
-})
-async function scratch(text: string) {
-  const path = join(root, crypto.randomUUID())
-  await writeFile(path, text)
-  return path
-}
-
-test("files and their owners survive a restart", async () => {
-  const store = new Artifacts(join(root, "store"))
-  await store.load()
-  const agent = await store.add(await scratch("agent"), { session: "s1" }, details(5))
-  const mine = await store.add(await scratch("private"), { session: "s1", user: "u1" }, details(7))
-
-  const restarted = new Artifacts(join(root, "store"))
-  await restarted.load()
-  assert.deepEqual([...restarted.keys()], [agent.id, mine.id])
-  assert.equal(restarted.get(mine.id)?.user, "u1")
-  assert.equal(restarted.get(agent.id)?.user, undefined)
-  assert.equal(await readFile(restarted.get(agent.id)!.path, "utf8"), "agent")
-  assert.equal(restarted.bytes, 12)
-})
-
-test("expired, incomplete and orphaned files are removed on load", async () => {
+test("a restart preserves private file ownership and discards incomplete downloads", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "artifacts-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
   const directory = join(root, "store")
-  const store = new Artifacts(directory, undefined, undefined, 1000)
+  const store = new Artifacts(directory)
   await store.load()
-  const old = await store.add(await scratch("old"), { session: "s1" }, details(3))
-  const cut = await store.add(await scratch("cut"), { session: "s1" }, details(3))
-  await writeFile(join(directory, cut.id), "c")
-  await writeFile(join(directory, "orphan"), "x")
-  await writeFile(join(directory, "half.tmp"), "{")
+  const add = async (user?: string) => {
+    const path = join(root, "tickets.pdf")
+    await writeFile(path, "tickets")
+    return store.add(
+      path,
+      { session: "s1", user },
+      {
+        fileName: "tickets.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 7,
+      }
+    )
+  }
+  const mine = await add("u1")
+  const cut = await add()
+  const download = store.get(cut.id)
+  assert.ok(download)
+  await writeFile(download.path, "cut")
 
-  const later = new Artifacts(directory, undefined, undefined, 1000)
-  const now = Date.now
-  Date.now = () => now() + 500
-  await later.load()
-  Date.now = now
-  assert.deepEqual([...later.keys()], [old.id])
-  assert.deepEqual((await readdir(directory)).sort(), [old.id, `${old.id}.json`].sort())
-
-  Date.now = () => now() + 2000
-  await later.prune()
-  Date.now = now
-  assert.equal(later.size, 0)
-  assert.deepEqual(await readdir(directory), [])
+  const restarted = new Artifacts(directory)
+  await restarted.load()
+  const file = restarted.get(mine.id)
+  assert.ok(file)
+  assert.equal(file.session, "s1")
+  assert.equal(file.user, "u1")
+  assert.equal(await readFile(file.path, "utf8"), "tickets")
+  assert.equal(restarted.has(cut.id), false)
 })

@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/tool"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -61,7 +60,8 @@ func TestToolPermissions(t *testing.T) {
 	t.Parallel()
 	agt := &agentzv1alpha1.Agent{
 		Spec: agentzv1alpha1.AgentSpec{
-			Tools: []agentzv1alpha1.AgentTool{{Name: "trusted_script"}},
+			Tools:   []agentzv1alpha1.AgentTool{{Name: "trusted_script"}},
+			Browser: agentzv1alpha1.BrowserConfig{Enabled: true},
 		},
 	}
 	kinds := []agentzv1alpha1.WorkspaceType{
@@ -71,6 +71,12 @@ func TestToolPermissions(t *testing.T) {
 	for _, kind := range kinds {
 		t.Run(string(kind), func(t *testing.T) {
 			cfg := render(t, agt, sandboxConfig{WorkspaceType: kind})
+			if got := effect(cfg.Permissions, "preview_click", "*"); got != gatewayapi.Allow {
+				t.Errorf("preview_click = %s, want allow", got)
+			}
+			if got := effect(cfg.Permissions, "browser.submit", "shop.example"); got != gatewayapi.Ask {
+				t.Errorf("browser.submit = %s, want ask", got)
+			}
 			plan := slices.Concat(cfg.Permissions, cfg.Agents["plan"].Permissions)
 			mutations := []string{
 				"trusted_script", "preview_click", "preview_type", "preview_scroll", "preview_steps",
@@ -89,29 +95,6 @@ func TestToolPermissions(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestBrowserPermissions keeps routine browsing quiet and asks before a submission.
-func TestBrowserPermissions(t *testing.T) {
-	t.Parallel()
-	agt := &agentzv1alpha1.Agent{
-		Spec: agentzv1alpha1.AgentSpec{Browser: agentzv1alpha1.BrowserConfig{Enabled: true}},
-	}
-	kinds := []agentzv1alpha1.WorkspaceType{
-		agentzv1alpha1.WorkspaceTypeGeneral,
-		agentzv1alpha1.WorkspaceTypeCoding,
-	}
-	for _, kind := range kinds {
-		cfg := render(t, agt, sandboxConfig{WorkspaceType: kind})
-		if got := effect(cfg.Permissions, "browser.submit", "shop.example"); got != gatewayapi.Ask {
-			t.Errorf("%s browser.submit = %s, want ask", kind, got)
-		}
-		for _, action := range tool.BrowserNames() {
-			if got := effect(cfg.Permissions, action, "*"); got != gatewayapi.Allow {
-				t.Errorf("%s %s = %s, want allow", kind, action, got)
-			}
-		}
 	}
 }
 

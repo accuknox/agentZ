@@ -10,8 +10,9 @@ import { AdministrationPageHeader } from "@/components/administration"
 import { Skeleton } from "@/components/ui/skeleton"
 import { headers } from "next/headers"
 import { authErrorParamSchema, socialProviderSchema } from "@/lib/auth-params"
-import { getAuth, getAuthSession } from "@/lib/auth"
+import { getAuth, getAuthSession, hasActiveMembership } from "@/lib/auth"
 import { searchParamStringSchema } from "@/lib/search-params"
+import { CreateOrganization } from "@/features/organizations/create-organization"
 import { PasswordSettings } from "@/features/account/password-settings"
 import { TwoFactorSettings } from "@/features/account/two-factor-settings"
 
@@ -49,6 +50,9 @@ export default function AccountPage({ searchParams }: Props) {
     <div className="flex min-w-0 flex-1 flex-col gap-6">
       <RestoredRoute />
       <AdministrationPageHeader title="Account" />
+      <Suspense fallback={null}>
+        <OrganizationGate />
+      </Suspense>
       <Suspense fallback={<MethodsSkeleton />}>
         <SignInMethods />
       </Suspense>
@@ -63,6 +67,12 @@ export default function AccountPage({ searchParams }: Props) {
       </Suspense>
     </div>
   )
+}
+
+async function OrganizationGate() {
+  const auth = await getAuthSession()
+  if (!auth || (await hasActiveMembership(auth.session.user.id))) return null
+  return <CreateOrganization />
 }
 
 async function SignInMethods() {

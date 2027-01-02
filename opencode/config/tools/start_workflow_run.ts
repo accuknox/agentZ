@@ -15,6 +15,9 @@ import { runInputArgs, runInputs } from "../lib/workflow"
 const input = z.object({
   workflow_name: zWorkflowName.describe("Saved workflow to run."),
   ...runInputArgs,
+  continue_run: zStartWorkflowRunRequest.shape.continue_run.describe(
+    "Failed run of this workflow to continue, from the notice this conversation received. The new run keeps its inputs, so omit them, and does only what remains. Use it once whatever blocked the run is resolved."
+  ),
   timeout_seconds: zStartWorkflowRunRequest.shape.timeout_seconds.describe(
     "Longest the run may take, in seconds. 0 means no timeout. Default 3600."
   ),
@@ -27,7 +30,10 @@ export default (ctx: Plugin.Context, inputs: Inputs) =>
       "Start a run of a saved workflow now, in its own session. Started from a conversation, its result arrives there when it ends.",
     input,
     options: { codemode: false },
-    async execute({ workflow_name, timeout_seconds, ...args }, context) {
+    async execute({ workflow_name, continue_run, timeout_seconds, ...args }, context) {
+      if (continue_run && (args.inputs || args.arbitrary_json !== undefined)) {
+        throw new Error("Omit the inputs. A continued run keeps those of continue_run.")
+      }
       // Read before any call, so an interrupted one cannot pick up a later turn's input.
       const input = await inputs.input(context.sessionID)
       await context.progress({ title: `Start ${workflow_name}` })
@@ -37,7 +43,12 @@ export default (ctx: Plugin.Context, inputs: Inputs) =>
       const result = await startWorkflowRun({
         path: { agentName: agentName(), workflowName: workflow_name },
         headers: { "Idempotency-Key": context.id, "X-AgentZ-Input-ID": input },
-        body: { delivery, inputs: runInputs(args), timeout_seconds },
+        body: {
+          delivery,
+          continue_run,
+          inputs: continue_run ? undefined : runInputs(args),
+          timeout_seconds,
+        },
         signal: context.signal,
       })
       if (!result.data) {

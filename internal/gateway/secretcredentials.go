@@ -107,7 +107,11 @@ func (s *Service) PrepareSecretCredential(w http.ResponseWriter, r *http.Request
 		}))
 		return
 	case creates:
-		hosts, apiErr = validAgentSecret(name, req.Key, ptr.Deref(req.Hosts, nil))
+		kind := agentzv1alpha1.SecretTypeStatic
+		if ptr.Deref(req.Login, false) {
+			kind = agentzv1alpha1.SecretTypeLogin
+		}
+		hosts, apiErr = validAgentSecret(name, req.Key, kind, ptr.Deref(req.Hosts, nil))
 		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
@@ -117,7 +121,14 @@ func (s *Service) PrepareSecretCredential(w http.ResponseWriter, r *http.Request
 			AgentUID: types.UID(scope.agentUID),
 			Key:      req.Key,
 			Hosts:    hosts,
+			Login:    kind == agentzv1alpha1.SecretTypeLogin,
 		}
+	case req.Login != nil:
+		apiutil.WriteError(w, r, invalidRequest(gatewayapi.FieldError{
+			Field:   "login",
+			Message: "cannot change with a new value",
+		}))
+		return
 	case req.Hosts != nil:
 		apiutil.WriteError(w, r, invalidRequest(gatewayapi.FieldError{Field: "hosts", Message: "cannot change with a new value"}))
 		return
@@ -149,7 +160,7 @@ func (s *Service) PrepareSecretCredential(w http.ResponseWriter, r *http.Request
 	apiutil.WriteJSON(w, http.StatusOK, prepared)
 }
 
-func validAgentSecret(agentName, key string, hosts []string) ([]string, *apiutil.APIError) {
+func validAgentSecret(agentName, key string, kind agentzv1alpha1.SecretType, hosts []string) ([]string, *apiutil.APIError) {
 	// The cluster also rejects its own protected namespaces.
 	allowed := networkpolicy.Destinations{Private: true}
 	if apiErr := validSecretHosts(hosts, allowed); apiErr != nil {
@@ -163,7 +174,7 @@ func validAgentSecret(agentName, key string, hosts []string) ([]string, *apiutil
 		ObjectMeta: metav1.ObjectMeta{Name: agentName},
 		Spec: agentzv1alpha1.SecretSpec{
 			AgentRef: agentzv1alpha1.SecretAgentRef{Name: agentName},
-			Type:     agentzv1alpha1.SecretTypeStatic,
+			Type:     kind,
 			Key:      key,
 			Hosts:    slices.Clone(hosts),
 		},
@@ -279,6 +290,7 @@ func (s *Service) callReserveAgentSecret(ctx context.Context, op gatewaydb.Crede
 		Hosts:      configuration.Hosts,
 		ActorId:    op.ActorID,
 		OauthJson:  signIn,
+		Login:      configuration.Login,
 	})
 	if status.Code(err) == codes.NotFound {
 		return nil, errCredentialOwnerGone
@@ -425,6 +437,9 @@ func customerSecret(rows []gatewaydb.GatewayListCredentialsRow, reported *runtim
 		Credential:     &credential,
 		Status:         gatewayapi.SecretStateAccepted,
 		Reason:         agentzv1alpha1.SecretReasonAccepted,
+	}
+	if configuration.Login {
+		item.Type = gatewayapi.SecretTypeLogin
 	}
 	if configuration.OAuth != nil {
 		item.Type, item.Provider = gatewayapi.SecretTypeOauth, nonEmpty(configuration.OAuth.Provider)

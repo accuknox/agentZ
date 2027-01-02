@@ -3938,11 +3938,14 @@ SELECT
   api_key_scopes.workspace_id,
   api_key_scopes.creator_user_id,
   users.name AS creator_user_name,
+  organizations.slug AS organization_slug,
+  workspaces.slug AS workspace_slug,
   api_key_scopes.revoked_at,
   api_key_scopes.revoked_reason,
   api_key_scopes.created_at
 FROM api_key_scopes
 JOIN users ON users.id = api_key_scopes.creator_user_id
+JOIN organizations ON organizations.id = api_key_scopes.organization_id
 JOIN apikeys ON apikeys.id = api_key_scopes.api_key_id
   AND apikeys.reference_id = api_key_scopes.organization_id
 JOIN workspaces ON workspaces.id = api_key_scopes.workspace_id
@@ -3958,14 +3961,16 @@ type GatewayGetAPIKeyScopeByKeyParams struct {
 }
 
 type GatewayGetAPIKeyScopeByKeyRow struct {
-	ApiKeyID        string             `json:"api_key_id"`
-	OrganizationID  string             `json:"organization_id"`
-	WorkspaceID     string             `json:"workspace_id"`
-	CreatorUserID   string             `json:"creator_user_id"`
-	CreatorUserName string             `json:"creator_user_name"`
-	RevokedAt       pgtype.Timestamptz `json:"revoked_at"`
-	RevokedReason   pgtype.Text        `json:"revoked_reason"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	ApiKeyID         string             `json:"api_key_id"`
+	OrganizationID   string             `json:"organization_id"`
+	WorkspaceID      string             `json:"workspace_id"`
+	CreatorUserID    string             `json:"creator_user_id"`
+	CreatorUserName  string             `json:"creator_user_name"`
+	OrganizationSlug string             `json:"organization_slug"`
+	WorkspaceSlug    string             `json:"workspace_slug"`
+	RevokedAt        pgtype.Timestamptz `json:"revoked_at"`
+	RevokedReason    pgtype.Text        `json:"revoked_reason"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 }
 
 func (q *Queries) GatewayGetAPIKeyScopeByKey(ctx context.Context, arg GatewayGetAPIKeyScopeByKeyParams) (GatewayGetAPIKeyScopeByKeyRow, error) {
@@ -3977,6 +3982,8 @@ func (q *Queries) GatewayGetAPIKeyScopeByKey(ctx context.Context, arg GatewayGet
 		&i.WorkspaceID,
 		&i.CreatorUserID,
 		&i.CreatorUserName,
+		&i.OrganizationSlug,
+		&i.WorkspaceSlug,
 		&i.RevokedAt,
 		&i.RevokedReason,
 		&i.CreatedAt,

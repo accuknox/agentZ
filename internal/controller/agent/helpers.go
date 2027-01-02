@@ -185,6 +185,10 @@ func sinjectorLabels(agt *agentzv1alpha1.Agent) map[string]string {
 	return labels
 }
 
+func sinjectorHost(agt *agentzv1alpha1.Agent) string {
+	return sinjectorName(agt) + "." + agt.Namespace + ".svc.cluster.local"
+}
+
 func sinjectorName(agt *agentzv1alpha1.Agent) string {
 	return agt.Name + sinjectorNameSuffix
 }
@@ -359,6 +363,9 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	consent := mcp.ConsentActions(envCfg.MCPRefs)
 	if general {
 		consent = append(consent, tool.DestructiveActions()...)
+	}
+	if agt.Spec.Browser.Enabled {
+		consent = append(consent, tool.BrowserSubmit)
 	}
 	for _, action := range consent {
 		cfg.Permissions = append(cfg.Permissions, gatewayapi.OpencodePermissionRule{

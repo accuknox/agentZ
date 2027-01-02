@@ -2,14 +2,17 @@ package agent
 
 import (
 	"slices"
+	"strconv"
 	"testing"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
+	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	appsv1 "k8s.io/api/apps/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/sandboxutil"
+	"github.com/accuknox/agentz/internal/sinjector"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -47,6 +50,49 @@ func TestSinjectorPolicy(t *testing.T) {
 	}
 	if len(sources) != 3 {
 		t.Fatalf("sinjector sources = %v, want only the Agent and its workers", sources)
+	}
+}
+
+// TestLoginPortAdmitsOnlyTheBrowsersPod keeps step and chat workers, which use
+// the same proxy, away from website logins.
+func TestLoginPortAdmitsOnlyTheBrowsersPod(t *testing.T) {
+	t.Parallel()
+	for _, enabled := range []bool{false, true} {
+		agt := testAgent(agentzv1alpha1.AgentSpec{
+			Browser: agentzv1alpha1.BrowserConfig{Enabled: enabled},
+		})
+		r := newTestReconciler(t, agentzv1alpha1.TenantSpec{}, agt)
+		if err := r.reconcileSinjectorPolicy(t.Context(), agt, nil); err != nil {
+			t.Fatal(err)
+		}
+		key := client.ObjectKey{Namespace: agt.Namespace, Name: sinjectorName(agt)}
+		policy := &ciliumv2.CiliumNetworkPolicy{}
+		if err := r.Get(t.Context(), key, policy); err != nil {
+			t.Fatal(err)
+		}
+		loginPort := strconv.Itoa(sinjector.LoginPort)
+		isLogin := func(port ciliumapi.PortProtocol) bool { return port.Port == loginPort }
+		var sources []string
+		for _, ingress := range policy.Spec.Ingress {
+			for _, ports := range ingress.ToPorts {
+				if !slices.ContainsFunc(ports.Ports, isLogin) {
+					continue
+				}
+				if len(ingress.FromEntities) > 0 {
+					t.Errorf("entities %v reach logins", ingress.FromEntities)
+				}
+				for _, from := range ingress.FromEndpoints {
+					sources = append(sources, from.String())
+				}
+			}
+		}
+		var want []string
+		if enabled {
+			want = []string{networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name).String()}
+		}
+		if !slices.Equal(sources, want) {
+			t.Errorf("browser %t: login sources = %v, want %v", enabled, sources, want)
+		}
 	}
 }
 

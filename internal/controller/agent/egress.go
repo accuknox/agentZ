@@ -32,6 +32,7 @@ import (
 
 	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/sandboxutil"
+	"github.com/accuknox/agentz/internal/sinjector"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -228,6 +229,13 @@ func dnsRules(hosts []sandboxutil.Host) ciliumapi.PortRulesDNS {
 }
 
 func sinjectorEgressRule(agt *agentzv1alpha1.Agent) ciliumapi.EgressRule {
+	ports := []ciliumapi.PortProtocol{{Port: "4096", Protocol: ciliumapi.ProtoTCP}}
+	if agt.Spec.Browser.Enabled {
+		ports = append(ports, ciliumapi.PortProtocol{
+			Port:     strconv.Itoa(sinjector.LoginPort),
+			Protocol: ciliumapi.ProtoTCP,
+		})
+	}
 	return ciliumapi.EgressRule{
 		EgressCommonRule: ciliumapi.EgressCommonRule{
 			ToEndpoints: []ciliumapi.EndpointSelector{
@@ -237,14 +245,7 @@ func sinjectorEgressRule(agt *agentzv1alpha1.Agent) ciliumapi.EgressRule {
 				),
 			},
 		},
-		ToPorts: ciliumapi.PortRules{{
-			Ports: []ciliumapi.PortProtocol{
-				{
-					Port:     "4096",
-					Protocol: ciliumapi.ProtoTCP,
-				},
-			},
-		}},
+		ToPorts: ciliumapi.PortRules{{Ports: ports}},
 	}
 }
 

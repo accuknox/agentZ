@@ -8,6 +8,7 @@ import {
   BrainIcon,
   ChevronRightIcon,
   FileTextIcon,
+  GlobeIcon,
   PencilIcon,
   SearchIcon,
   TerminalIcon,
@@ -22,7 +23,7 @@ import { CodeBlock } from "@/components/ai-elements/code-block"
 import { Shimmer } from "@/components/ai-elements/shimmer"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
-import { toolKinds, type ToolAction, type ToolCall, type WorkPart } from "./timeline"
+import { isBrowserTool, toolKinds, type ToolAction, type ToolCall, type WorkPart } from "./timeline"
 
 const actionIcons: Record<ToolAction, LucideIcon> = {
   command: TerminalIcon,
@@ -34,7 +35,8 @@ const actionIcons: Record<ToolAction, LucideIcon> = {
 function WorkIcon({ part, className }: { part?: WorkPart; className: string }) {
   if (part?.type !== "tool") return <BrainIcon aria-hidden="true" className={className} />
   const action = toolKinds[part.name]?.action
-  const Icon = action ? actionIcons[action] : WrenchIcon
+  const fallback = isBrowserTool(part.name) ? GlobeIcon : WrenchIcon
+  const Icon = action ? actionIcons[action] : fallback
   return <Icon aria-hidden="true" className={className} />
 }
 
@@ -70,7 +72,17 @@ export function WorkGroup({
   scope,
   selected,
   onAgentFileOpen,
-}: WorkProps & { parts: WorkPart[] }) {
+  title,
+  openTitle = title,
+  showThought = true,
+}: WorkProps & {
+  parts: WorkPart[]
+  // Replaces the count of tools where the group already has a meaning.
+  title?: string
+  openTitle?: string
+  // The thought grows and shrinks as it streams, which would shake a live browser below it.
+  showThought?: boolean
+}) {
   const queryClient = useQueryClient()
   const listRef = useRef<LegendListRef>(null)
   const [expandedHeight, setExpandedHeight] = useState(0)
@@ -97,7 +109,8 @@ export function WorkGroup({
     ? parts.findLast((part) => (part.type === "tool" ? part.status === "running" : !part.done))
     : undefined
   const latest = running ?? parts.at(-1)
-  const failed = tools.some((part) => part.status === "error")
+  // A titled group already says how it ended. One retried step inside it is not a failure.
+  const failed = !title && tools.some((part) => part.status === "error")
   const kinds = tools.map((tool) => toolKinds[tool.name])
   const first = kinds[0]
   const same =
@@ -110,6 +123,7 @@ export function WorkGroup({
         : `Used ${tools.length} ${tools.length === 1 ? "tool" : "tools"}`
   if (single?.type === "tool") label = single.label
   if (active && latest) label = latest.type === "reasoning" ? "Thinking" : latest.label
+  if (title) label = (expanded && !single && openTitle) || title
   const scrollRef = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
   const scrollKey = useMemo(() => [...key, "scroll"], [key])
@@ -204,7 +218,7 @@ export function WorkGroup({
       data-selected={marked || undefined}
       className={cn("py-1 text-sm", marked && selectedClass)}
     >
-      {!expanded && active && thought?.type === "reasoning" ? (
+      {showThought && !expanded && active && thought?.type === "reasoning" ? (
         <div className="mb-0.5 flex gap-1.5 text-muted-foreground">
           <BrainIcon aria-hidden="true" className="mt-1 size-4 shrink-0" />
           <p className="line-clamp-4">{lastParagraph(thought.text)}</p>

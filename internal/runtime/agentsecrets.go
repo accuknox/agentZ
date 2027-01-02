@@ -97,6 +97,9 @@ func (a *agentSecrets) Reserve(ctx context.Context, req *runtimepb.ReserveAgentS
 		}
 		secret.Spec.Type, secret.Spec.OAuth = agentzv1alpha1.SecretTypeOAuth, signIn.Spec()
 	}
+	if req.GetLogin() {
+		secret.Spec.Type = agentzv1alpha1.SecretTypeLogin
+	}
 	secretwebhook.ApplyDefaults(&secret.Spec, a.destinations)
 	if err := secretwebhook.Validate(secret, a.destinations); err != nil {
 		return nil, status.Error(codes.InvalidArgument, "This cluster does not accept the secret's name or hosts")
@@ -168,6 +171,28 @@ func (a *agentSecrets) prefix(d custody.Descriptor) (string, error) {
 }
 
 func (a *agentSecrets) record(ctx context.Context, d custody.Descriptor, credential jsontext.Value) (map[string]any, error) {
+	cfg, err := secretstore.ParseConfiguration(d.Configuration)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Login {
+		var login secretstore.LoginCredential
+		err := jsonv2.Unmarshal(credential, &login, jsonv2.RejectUnknownMembers(true))
+		if err != nil || login.Validate() != nil {
+			return nil, errInvalidCredential
+		}
+		secret, err := a.expected(ctx, d, agentzv1alpha1.SecretTypeLogin)
+		if err != nil {
+			return nil, err
+		}
+		return secretstore.RecordData(secretstore.LoginRecord{
+			Type:            agentzv1alpha1.SecretTypeLogin,
+			SecretName:      secret.Name,
+			Hosts:           secret.Spec.Hosts,
+			LoginCredential: login,
+			UpdatedAt:       time.Now().UTC(),
+		})
+	}
 	var static secretstore.StaticCredential
 	if err := jsonv2.Unmarshal(credential, &static, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return nil, errInvalidCredential
@@ -177,15 +202,9 @@ func (a *agentSecrets) record(ctx context.Context, d custody.Descriptor, credent
 	if !valid {
 		return nil, errInvalidCredential
 	}
-	secret, err := a.bound(ctx, d)
+	secret, err := a.expected(ctx, d, agentzv1alpha1.SecretTypeStatic)
 	if err != nil {
 		return nil, err
-	}
-	if secret.Spec.Type != agentzv1alpha1.SecretTypeStatic {
-		return nil, errInvalidCredential
-	}
-	if secret.Spec.Revision != expectedRevision(d) {
-		return nil, errConflict
 	}
 	return secretstore.RecordData(secretstore.StaticRecord{
 		Type:       agentzv1alpha1.SecretTypeStatic,
@@ -194,6 +213,22 @@ func (a *agentSecrets) record(ctx context.Context, d custody.Descriptor, credent
 		Value:      static.Value,
 		UpdatedAt:  time.Now().UTC(),
 	})
+}
+
+// expected returns the secret d was issued for if it still has the type and
+// revision that d expects.
+func (a *agentSecrets) expected(ctx context.Context, d custody.Descriptor, kind agentzv1alpha1.SecretType) (*agentzv1alpha1.Secret, error) {
+	secret, err := a.bound(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	if secret.Spec.Type != kind {
+		return nil, errInvalidCredential
+	}
+	if secret.Spec.Revision != expectedRevision(d) {
+		return nil, errConflict
+	}
+	return secret, nil
 }
 
 func (a *agentSecrets) activate(ctx context.Context, d custody.Descriptor, usable func() error) error {
@@ -285,6 +320,9 @@ func (a *agentSecrets) remove(ctx context.Context, d custody.Descriptor) (bool, 
 }
 
 func (a *agentSecrets) syncEnv(ctx context.Context, d custody.Descriptor, cfg secretstore.Configuration, add, remove []string) error {
+	if cfg.Login {
+		return nil
+	}
 	err := secretstore.SyncAgentEnv(ctx, a.reader, a.client, secretstore.AgentEnvChange{
 		Agent:  types.NamespacedName{Namespace: namespaceOf(d), Name: cfg.Agent},
 		UID:    cfg.AgentUID,

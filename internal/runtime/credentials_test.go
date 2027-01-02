@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -35,6 +36,8 @@ import (
 const secretMarker = "synthetic-marker-91c2"
 
 type worker struct {
+	// login provisions website logins instead of static secrets.
+	login bool
 	runtimepb.CredentialsClient
 	secrets        runtimepb.AgentSecretsClient
 	kube           client.Client
@@ -148,6 +151,7 @@ func (w *worker) reserve(t *testing.T, resource uuid.UUID) string {
 		Key:        "API_KEY",
 		Hosts:      []string{"api.example.com"},
 		ActorId:    "user-1",
+		Login:      w.login,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -183,6 +187,7 @@ func (w *worker) seal(t *testing.T, resource custody.Resource, previous uuid.UUI
 		AgentUID: "agent-uid",
 		Key:      "API_KEY",
 		Hosts:    []string{"api.example.com"},
+		Login:    w.login,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -210,7 +215,11 @@ func (w *worker) seal(t *testing.T, resource custody.Resource, previous uuid.UUI
 	if s.raw, err = jsonv2.Marshal(s.Descriptor); err != nil {
 		t.Fatal(err)
 	}
-	s.envelope, err = custody.Seal(key, s.raw, secretstore.StaticCredential{Value: value})
+	var credential any = secretstore.StaticCredential{Value: value}
+	if w.login {
+		credential = secretstore.LoginCredential{Username: "me@example.com", Password: value}
+	}
+	s.envelope, err = custody.Seal(key, s.raw, credential)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,6 +324,61 @@ func TestProvisionAgentSecret(t *testing.T) {
 	single := err == nil && len(listed.Secrets) == 1
 	if !single || listed.Secrets[0].Revision != s.Operation.String() {
 		t.Fatalf("list = %v, %v", listed, err)
+	}
+}
+
+// TestProvisionLogin requires that a website login never reaches the Agent's
+// environment, and that neither kind of secret accepts the other's value.
+func TestProvisionLogin(t *testing.T) {
+	t.Parallel()
+	w := newWorker(t)
+	w.login = true
+	resource := custody.Resource{ID: uuid.New()}
+	resource.UID = types.UID(w.reserve(t, resource.ID))
+	first := w.seal(t, resource, uuid.Nil, "first")
+	w.mustAccept(t, first)
+	if refusal := w.activate(t, first); refusal != 0 {
+		t.Fatalf("activate refused: %v", refusal)
+	}
+
+	w.login = false
+	static := w.seal(t, resource, first.Operation, secretMarker)
+	_, refusal, err := w.accept(t.Context(), static)
+	if err != nil || refusal != runtimepb.CredentialRefusal_CREDENTIAL_REFUSAL_INVALID_CREDENTIAL {
+		t.Fatalf("a login accepted a static value: %v, %v", refusal, err)
+	}
+	w.login = true
+	second := w.seal(t, resource, first.Operation, "second")
+	w.mustAccept(t, second)
+	if refusal := w.activate(t, second); refusal != 0 {
+		t.Fatalf("activate refused: %v", refusal)
+	}
+	secret := w.secret(t)
+	if secret.Spec.Type != agentzv1alpha1.SecretTypeLogin || secret.Spec.Revision != second.Operation.String() {
+		t.Fatalf("login = %+v", secret.Spec)
+	}
+
+	agent := &agentzv1alpha1.Agent{}
+	key := client.ObjectKey{Namespace: w.namespace, Name: "researcher"}
+	if err := w.kube.Get(t.Context(), key, agent); err != nil {
+		t.Fatal(err)
+	}
+	if len(agent.Spec.Env) != 0 {
+		t.Fatalf("agent environment = %v", agent.Spec.Env)
+	}
+	// An unrelated variable can have the same name.
+	agent.Spec.Env = []corev1.EnvVar{{Name: "API_KEY", Value: "plain"}}
+	if err := w.kube.Update(t.Context(), agent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Remove(t.Context(), second.request()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.kube.Get(t.Context(), key, agent); err != nil {
+		t.Fatal(err)
+	}
+	if len(agent.Spec.Env) != 1 {
+		t.Fatal("removing a login removed an unrelated variable")
 	}
 }
 

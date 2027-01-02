@@ -108,12 +108,16 @@ func (s *observationSender) send(ctx context.Context, batch *linkpb.ObservationB
 	receipt, err := s.client.Observe(call, batch)
 	if err == nil {
 		s.limit = 0
-	} else if status.Code(err) == codes.DeadlineExceeded || call.Err() == context.DeadlineExceeded {
-		if s.limit == 0 {
-			s.limit = len(batch.Reports)
-		} else {
-			s.limit = max(1, len(batch.Reports)/2)
-		}
+		return receipt, nil
+	}
+	expired := status.Code(err) == codes.DeadlineExceeded || call.Err() == context.DeadlineExceeded
+	if !expired {
+		return receipt, err
+	}
+	retries := s.limit > 0
+	s.limit = len(batch.Reports)
+	if retries {
+		s.limit = max(1, len(batch.Reports)/2)
 	}
 	return receipt, err
 }

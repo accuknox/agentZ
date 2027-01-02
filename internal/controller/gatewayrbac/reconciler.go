@@ -50,7 +50,8 @@ type Config struct {
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=create;get;update
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents;skills;sandboxes;inferencepools;inferenceproviders;guardrailconnections;guardrailpolicies;mcpconnections,verbs=create;delete;get;list;update;watch
-// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=secrets;stepruns;workflowruns,verbs=create;delete;get;list;watch
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=stepruns;workflowruns,verbs=create;delete;get;list;watch
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=secrets,verbs=create;delete;get;list;patch;watch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents/finalizers;workflows/finalizers;workflowschedules/finalizers,verbs=update
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflows;workflowschedules,verbs=create;delete;get;list;update
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=stepruns/status,verbs=patch
@@ -154,8 +155,14 @@ func rules() []rbacv1.PolicyRule {
 		},
 		{
 			APIGroups: []string{group},
-			Resources: []string{"secrets", "stepruns", "workflowruns"},
+			Resources: []string{"stepruns", "workflowruns"},
 			Verbs:     []string{"create", "delete", "get", "list", "watch"},
+		},
+		// Patch replaces the value of a website login.
+		{
+			APIGroups: []string{group},
+			Resources: []string{"secrets"},
+			Verbs:     []string{"create", "delete", "get", "list", "patch", "watch"},
 		},
 		{
 			APIGroups: []string{group},

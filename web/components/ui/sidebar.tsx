@@ -215,7 +215,7 @@ function SidebarRail({ className, ...props }: React.ComponentProps<"button">) {
       onClick={toggleSidebar}
       title="Toggle Sidebar"
       className={cn(
-        "absolute inset-y-0 -right-4 z-20 hidden w-4 cursor-w-resize transition-[background-color,width] ease-linear after:absolute after:inset-y-0 after:inset-s-1/2 after:w-0.5 hover:after:bg-sidebar-border sm:flex ltr:-translate-x-1/2 rtl:-translate-x-1/2 sidebar-collapsed:cursor-e-resize",
+        "edge-line absolute inset-y-0 -right-4 z-20 hidden w-4 cursor-w-resize after:inset-s-1/2 sm:flex ltr:-translate-x-1/2 rtl:-translate-x-1/2 sidebar-collapsed:cursor-e-resize",
         className
       )}
       {...props}

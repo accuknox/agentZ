@@ -3699,8 +3699,8 @@ paths:
       operationId: putSecret
       summary: Create a secret for an agent.
       description: >
-        Creates a static or OAuth-backed secret for the agent. Secret values
-        are write-only and never returned by the API.
+        Creates a static or OAuth-backed secret, or a website login, for the
+        agent. Secret values are write-only and never returned by the API.
       tags: [secrets]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -11485,6 +11485,11 @@ components:
       type: object
       additionalProperties: false
       properties:
+        fps:
+          description: Most frames per second the view needs. Zero suspends it while keeping control.
+          type: integer
+          minimum: 0
+          maximum: 60
         clickCount:
           type: integer
           minimum: 1
@@ -11497,8 +11502,7 @@ components:
           - text
           - wheel
           - ack
-          - takeControl
-          - releaseControl
+          - view
           - resetInput
           - copy
         x:
@@ -11516,10 +11520,16 @@ components:
           enum:
           - left
           - right
-          - middle
         key:
           type: string
           maxLength: 100
+        code:
+          type: string
+          maxLength: 100
+        keyCode:
+          type: integer
+          minimum: 0
+          maximum: 255
         text:
           type: string
           maxLength: 64000
@@ -11604,6 +11614,37 @@ components:
       type: object
       additionalProperties: false
       properties:
+        keepOpen:
+          type: boolean
+        frame:
+          type: string
+          maxLength: 2048
+        language:
+          type: string
+          maxLength: 64
+        timezone:
+          type: string
+          maxLength: 128
+        latitude:
+          type: number
+          minimum: -90
+          maximum: 90
+        longitude:
+          type: number
+          minimum: -180
+          maximum: 180
+        attemptId:
+          type: string
+          maxLength: 128
+        username:
+          type: string
+          maxLength: 1024
+        password:
+          type: string
+          maxLength: 4096
+        code:
+          type: string
+          maxLength: 128
         operation:
           type: string
           enum:
@@ -11622,7 +11663,6 @@ components:
           - upload
           - press
           - scroll
-          - evaluate
           - waitFor
           - dialog
           - recordingStart
@@ -11633,6 +11673,10 @@ components:
           - reload
           - stopLoading
           - closeSession
+          - finish
+          - login
+          - submitLogin
+          - cancelLogin
         tabId:
           type: string
           maxLength: 128
@@ -11642,11 +11686,15 @@ components:
         viewerWidth:
           type: integer
           minimum: 240
-          maximum: 1280
+          maximum: 2560
         viewerHeight:
           type: integer
           minimum: 240
-          maximum: 1000
+          maximum: 1600
+        viewerScale:
+          type: number
+          minimum: 1
+          maximum: 2
         reuseExistingTab:
           type: boolean
         open:
@@ -11666,7 +11714,6 @@ components:
           type: string
           enum:
           - left
-          - middle
           - right
         clickCount:
           type: integer
@@ -11705,9 +11752,6 @@ components:
           maxItems: 20
           items:
             type: string
-        expression:
-          type: string
-          maxLength: 64000
         urlIncludes:
           type: string
         timeoutMs:
@@ -11758,6 +11802,29 @@ components:
       type: object
       additionalProperties: false
       properties:
+        manual:
+          type: boolean
+        kept:
+          type: boolean
+        private:
+          type: boolean
+        controlledElsewhere:
+          description: This user controls the page from another window.
+          type: boolean
+        needsHelp:
+          type: boolean
+        login:
+          type: object
+          additionalProperties: false
+          properties:
+            attemptId:
+              type: string
+            origin:
+              type: string
+            kind:
+              type: string
+              enum: [password, code, manual]
+          required: [attemptId, origin, kind]
         reveal:
           type: integer
         cursor:
@@ -11802,6 +11869,9 @@ components:
           type: boolean
         recording:
           type: boolean
+        downloadingBytes:
+          type: integer
+          minimum: 0
         error:
           type: string
       required:
@@ -11837,6 +11907,10 @@ components:
       type: object
       additionalProperties: false
       properties:
+        private:
+          type: boolean
+        needsHelp:
+          type: boolean
         available:
           type: boolean
         tabs:
@@ -14101,6 +14175,11 @@ components:
       type: object
       additionalProperties: false
       properties:
+        continue_run:
+          description: >
+            A failed run of this workflow to continue in the same conversation.
+            The previous inputs are reused. Omit inputs when continuing.
+          $ref: '#/components/schemas/WorkflowRunName'
         delivery: {$ref: '#/components/schemas/WorkflowDelivery'}
         inputs:
           $ref: '#/components/schemas/JSONValue'
@@ -15240,7 +15319,7 @@ components:
 
     SecretType:
       type: string
-      enum: [static, oauth]
+      enum: [static, oauth, login]
 
     SecretState:
       type: string
@@ -15327,7 +15406,29 @@ components:
               credentials:
                 $ref: '#/components/schemas/SecretOAuthCredentials'
             required: [credentials]
+        login:
+          $ref: '#/components/schemas/SecretLogin'
       required: [type, key, hosts]
+
+    SecretLogin:
+      type: object
+      additionalProperties: false
+      description: >
+        A website login. Only the agent's browser receives it, and only on the
+        secret's hosts, which must be exact.
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        password:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        replace:
+          type: boolean
+          description: Replace an existing login instead of creating one. Its hosts cannot change.
 
     PrepareSecretCredentialRequest:
       type: object
@@ -15349,6 +15450,9 @@ components:
             $ref: '#/components/schemas/SecretHost'
           minItems: 1
           maxItems: 100
+        login:
+          type: boolean
+          description: The encrypted value is a website login. Only for a new secret.
         expected_revision:
           type: string
           format: uuid

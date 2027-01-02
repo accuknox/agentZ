@@ -219,6 +219,51 @@ func TestAgentContainersSharePodResources(t *testing.T) {
 	}
 }
 
+// TestLoginTokenReachesOnlyBrowserAndProxy keeps the Agent from reading website
+// logins. It shares the browser's network, so only the token stops it.
+func TestLoginTokenReachesOnlyBrowserAndProxy(t *testing.T) {
+	t.Parallel()
+	r := newTestReconciler(t, agentzv1alpha1.TenantSpec{})
+	holders := func(spec corev1.PodSpec) []string {
+		var names []string
+		for _, volume := range spec.Volumes {
+			if volume.Secret == nil || volume.Secret.SecretName != "agent"+agentzv1alpha1.BrowserSecretSuffix {
+				continue
+			}
+			carries := func(item corev1.KeyToPath) bool { return item.Key == agentzv1alpha1.BrowserLoginTokenKey }
+			if len(volume.Secret.Items) > 0 && !slices.ContainsFunc(volume.Secret.Items, carries) {
+				continue
+			}
+			for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {
+				mounted := slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool {
+					return m.Name == volume.Name
+				})
+				if mounted {
+					names = append(names, c.Name)
+				}
+			}
+		}
+		return names
+	}
+	for _, enabled := range []bool{false, true} {
+		agt := testAgent(agentzv1alpha1.AgentSpec{
+			Browser: agentzv1alpha1.BrowserConfig{Enabled: enabled},
+		})
+		pod := r.buildDeployment(agt, tiers.Free, 1, "hash", sandboxConfig{}, testEnvironment).Spec.Template.Spec
+		proxy := r.buildSinjectorDeployment(agt, tiers.Free, 1, nil, nil).Spec.Template.Spec
+		var wantPod, wantProxy []string
+		if enabled {
+			wantPod, wantProxy = []string{"browser"}, []string{"sinjector"}
+		}
+		if got := holders(pod); !slices.Equal(got, wantPod) {
+			t.Errorf("browser %t: agent pod containers with the token = %v, want %v", enabled, got, wantPod)
+		}
+		if got := holders(proxy); !slices.Equal(got, wantProxy) {
+			t.Errorf("browser %t: proxy containers with the token = %v, want %v", enabled, got, wantProxy)
+		}
+	}
+}
+
 // TestRefusedPodCreateDegradesAgent reports pods Kubernetes refuses to create.
 func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 	t.Parallel()

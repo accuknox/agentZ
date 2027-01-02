@@ -2,12 +2,13 @@ FROM oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb472
 WORKDIR /src
 COPY opencode/browser/package.json opencode/browser/bun.lock ./opencode/browser/
 RUN cd opencode/browser && bun install --production --frozen-lockfile
+COPY opencode/config/lib/working-set.ts ./opencode/config/lib/
 COPY opencode/config/lib/gateway/client ./opencode/config/lib/gateway/client
 COPY opencode/browser ./opencode/browser
 RUN cd opencode/browser && bun run build
 
 FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
-RUN apt-get update && apt-get install -y --no-install-recommends chromium xvfb ffmpeg tini curl fonts-liberation fonts-noto-color-emoji fonts-noto-cjk && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends chromium xvfb xsel ffmpeg tini curl fonts-liberation fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-noto-cjk && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/browser
 COPY --from=build /src/opencode/browser/dist ./dist
 COPY --from=build /src/opencode/browser/node_modules ./node_modules

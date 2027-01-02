@@ -2009,19 +2009,30 @@ components:
           enum:
           - left
           - right
-          - middle
           type: string
         clickCount:
           maximum: 3
           minimum: 1
           type: integer
+        code:
+          maxLength: 100
+          type: string
         deltaX:
           type: number
         deltaY:
           type: number
+        fps:
+          description: Most frames per second the view needs. Zero suspends it while keeping control.
+          maximum: 60
+          minimum: 0
+          type: integer
         key:
           maxLength: 100
           type: string
+        keyCode:
+          maximum: 255
+          minimum: 0
+          type: integer
         text:
           maxLength: 64000
           type: string
@@ -2032,8 +2043,7 @@ components:
           - text
           - wheel
           - ack
-          - takeControl
-          - releaseControl
+          - view
           - resetInput
           - copy
           type: string
@@ -2049,10 +2059,12 @@ components:
       properties:
         accept:
           type: boolean
+        attemptId:
+          maxLength: 128
+          type: string
         button:
           enum:
           - left
-          - middle
           - right
           type: string
         clear:
@@ -2061,6 +2073,9 @@ components:
           maximum: 3
           minimum: 1
           type: integer
+        code:
+          maxLength: 128
+          type: string
         delta:
           enum:
           - -1
@@ -2070,15 +2085,28 @@ components:
           type: number
         deltaY:
           type: number
-        expression:
-          maxLength: 64000
+        frame:
+          maxLength: 2048
           type: string
         includeImage:
           type: boolean
+        keepOpen:
+          type: boolean
         key:
           type: string
+        language:
+          maxLength: 64
+          type: string
+        latitude:
+          maximum: 90
+          minimum: -90
+          type: number
         locator:
           type: string
+        longitude:
+          maximum: 180
+          minimum: -180
+          type: number
         modifiers:
           items:
             enum:
@@ -2112,7 +2140,6 @@ components:
           - upload
           - press
           - scroll
-          - evaluate
           - waitFor
           - dialog
           - recordingStart
@@ -2123,6 +2150,13 @@ components:
           - reload
           - stopLoading
           - closeSession
+          - finish
+          - login
+          - submitLogin
+          - cancelLogin
+          type: string
+        password:
+          maxLength: 4096
           type: string
         path:
           type: string
@@ -2160,21 +2194,31 @@ components:
           maximum: 60000
           minimum: 1
           type: integer
+        timezone:
+          maxLength: 128
+          type: string
         url:
           maxLength: 2048
           type: string
         urlIncludes:
+          type: string
+        username:
+          maxLength: 1024
           type: string
         values:
           items:
             type: string
           type: array
         viewerHeight:
-          maximum: 1000
+          maximum: 1600
           minimum: 240
           type: integer
+        viewerScale:
+          maximum: 2
+          minimum: 1
+          type: number
         viewerWidth:
-          maximum: 1280
+          maximum: 2560
           minimum: 240
           type: integer
         x:
@@ -2201,10 +2245,14 @@ components:
           type: integer
         httpStatus:
           type: integer
+        needsHelp:
+          type: boolean
         nextOffset:
           type: integer
         observationError:
           type: string
+        private:
+          type: boolean
         screenshot:
           type: string
         selected:
@@ -2250,6 +2298,9 @@ components:
           type: boolean
         canGoForward:
           type: boolean
+        controlledElsewhere:
+          description: This user controls the page from another window.
+          type: boolean
         cursor:
           additionalProperties: false
           properties:
@@ -2266,6 +2317,9 @@ components:
           type: object
         dialog:
           $ref: '#/components/schemas/BrowserDialog'
+        downloadingBytes:
+          minimum: 0
+          type: integer
         error:
           type: string
         fileChooser:
@@ -2274,7 +2328,31 @@ components:
           type: integer
         id:
           type: string
+        kept:
+          type: boolean
         loading:
+          type: boolean
+        login:
+          additionalProperties: false
+          properties:
+            attemptId:
+              type: string
+            kind:
+              enum:
+              - password
+              - code
+              - manual
+              type: string
+            origin:
+              type: string
+          required:
+          - attemptId
+          - origin
+          - kind
+          type: object
+        manual:
+          type: boolean
+        needsHelp:
           type: boolean
         openerTabId:
           type: string
@@ -2285,6 +2363,8 @@ components:
           - agent
           - human
           type: string
+        private:
+          type: boolean
         recording:
           type: boolean
         reveal:
@@ -4448,6 +4528,8 @@ components:
           type: array
         key:
           $ref: '#/components/schemas/SecretKey'
+        login:
+          $ref: '#/components/schemas/SecretLogin'
         oauth:
           allOf:
           - $ref: '#/components/schemas/SecretOAuthConfig'
@@ -22780,6 +22862,9 @@ components:
           type: string
         key:
           $ref: '#/components/schemas/SecretKey'
+        login:
+          description: The encrypted value is a website login. Only for a new secret.
+          type: boolean
         purpose:
           $ref: '#/components/schemas/CredentialPurpose'
         update_sandbox:
@@ -23495,6 +23580,26 @@ components:
       - created_by
       - last_modified_by
       type: object
+    SecretLogin:
+      additionalProperties: false
+      description: |
+        A website login. Only the agent's browser receives it, and only on the secret's hosts, which must be exact.
+      properties:
+        password:
+          maxLength: 4096
+          minLength: 1
+          type: string
+        replace:
+          description: Replace an existing login instead of creating one. Its hosts cannot change.
+          type: boolean
+        username:
+          maxLength: 1024
+          minLength: 1
+          type: string
+      required:
+      - username
+      - password
+      type: object
     SecretOAuthConfig:
       additionalProperties: false
       properties:
@@ -23561,6 +23666,7 @@ components:
       enum:
       - static
       - oauth
+      - login
       type: string
     SecretValue:
       description: Secret value. Max 48 KB.
@@ -24056,6 +24162,10 @@ components:
     StartWorkflowRunRequest:
       additionalProperties: false
       properties:
+        continue_run:
+          $ref: '#/components/schemas/WorkflowRunName'
+          description: |
+            A failed run of this workflow to continue in the same conversation. The previous inputs are reused. Omit inputs when continuing.
         delivery:
           $ref: '#/components/schemas/WorkflowDelivery'
         inputs:
@@ -46027,7 +46137,7 @@ paths:
       - secrets
     post:
       description: |
-        Creates a static or OAuth-backed secret for the agent. Secret values are write-only and never returned by the API.
+        Creates a static or OAuth-backed secret, or a website login, for the agent. Secret values are write-only and never returned by the API.
       operationId: putSecret
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'

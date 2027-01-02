@@ -1,23 +1,98 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { Control } from "./control.ts"
+import { BrowserPaused, Control } from "./control.ts"
 
-test("first human input pauses only between agent actions", async () => {
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+test("takeover lets current input settle, drops queued steps and admits one viewer", async () => {
   const control = new Control()
   const finish = Promise.withResolvers<void>()
-  const running = control.run(null, () => finish.promise)
+  const click = control.run(null, async () => {
+    await finish.promise
+    return "clicked"
+  })
+  const queued = control.run(null, async () => assert.fail("queued step ran"))
+  const dropped = assert.rejects(queued, BrowserPaused)
+  await tick()
+  const takeover = control.begin("viewer")
   assert.equal(control.ready("viewer"), false)
-  await assert.rejects(control.begin("viewer"), /busy/)
-  finish.resolve()
-  await running
-  assert.ok(control.ready("viewer"))
-  await control.begin("viewer")
-  assert.equal(control.ready("second"), false)
-  await assert.rejects(control.begin("second"), /busy/)
+  await assert.rejects(control.begin("second"), /controlling/)
   await assert.rejects(
     control.run(null, async () => {}),
-    /paused/
+    BrowserPaused
   )
+  finish.resolve()
+  assert.equal(await click, "clicked")
+  await dropped
+  assert.ok(await takeover)
+  assert.equal(await control.begin("viewer"), false)
+  assert.equal(control.ready("second"), false)
+  await assert.rejects(control.begin("second"), /controlling/)
+})
+
+test("takeover interrupts a slow action before private input starts", async () => {
+  const control = new Control()
+  const events: string[] = []
+  const slow = control.run(null, async (signal) => {
+    await new Promise((resolve) => signal.addEventListener("abort", resolve))
+    events.push("stopped")
+    throw new Error("driver closed")
+  })
+  const interrupted = assert.rejects(slow, BrowserPaused)
+  await tick()
+  await control.begin("viewer", async () => {
+    events.push("prepare")
+  })
+  await interrupted
+  assert.deepEqual(events, ["stopped", "prepare"])
+  await control.run("viewer", async (signal) => assert.equal(signal.aborted, false))
+})
+
+test("private work survives a reconnect and blocks the agent until cleanup succeeds", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const returned = Promise.withResolvers<void>()
+  const control = new Control(() => {
+    if (!control.paused) returned.resolve()
+  })
+  await control.begin("viewer")
+  control.recover(
+    "viewer",
+    () => true,
+    async () => assert.fail("discarded private work"),
+    1
+  )
+  t.mock.timers.tick(1)
+  assert.equal(control.viewer, "viewer")
+  assert.equal(control.ready("second"), false)
+
+  t.mock.timers.reset()
+  let attempts = 0
+  const expire = async () => {
+    await assert.rejects(
+      control.run(null, async () => {}),
+      BrowserPaused
+    )
+    if (++attempts === 1) throw new Error("page is stuck")
+  }
+  control.recover("viewer", () => false, expire, 1)
+  await returned.promise
+  assert.equal(attempts, 2)
+  await control.run(null, async () => {})
+})
+
+test("a person can move control to another window once its work settles", async () => {
+  const control = new Control()
+  await control.begin("user:laptop")
+  const working = Promise.withResolvers<void>()
+  const action = control.run("user:laptop", () => working.promise)
+  const moved = control.transfer("user:phone")
+  assert.equal(control.viewer, "user:laptop")
+  working.resolve()
+  await Promise.all([action, moved])
+  assert.equal(control.viewer, "user:phone")
+  await assert.rejects(control.run("user:laptop", async () => {}))
+  await control.release("user:phone", async () => {})
+  await assert.rejects(control.transfer("user:laptop"))
 })
 
 test("Returning control waits for the current browser action and key reset", async () => {
@@ -34,7 +109,7 @@ test("Returning control waits for the current browser action and key reset", asy
   })
   await assert.rejects(
     control.run(null, async () => {}),
-    /paused/
+    BrowserPaused
   )
   assert.equal(control.ready("viewer"), false)
   finish.resolve()
@@ -48,8 +123,8 @@ test("Returning control waits for the current browser action and key reset", asy
 test("a blocked tab does not delay another tab or invalidate its queued actions", async () => {
   const control = new Control()
   const finish = Promise.withResolvers<void>()
-  const slow = control.run(null, () => finish.promise, Infinity, "slow")
-  const stale = control.run(null, async () => assert.fail("stale action ran"), Infinity, "slow")
+  const slow = control.run(null, () => finish.promise, "slow")
+  const stale = control.run(null, async () => assert.fail("stale action ran"), "slow")
   const events: number[] = []
   const first = control.run(
     null,
@@ -57,34 +132,12 @@ test("a blocked tab does not delay another tab or invalidate its queued actions"
       control.interrupt("slow")
       events.push(1)
     },
-    Infinity,
     "other"
   )
-  const second = control.run(null, async () => events.push(2), Infinity, "other")
+  const second = control.run(null, async () => events.push(2), "other")
   await Promise.all([first, second])
   assert.deepEqual(events, [1, 2])
-  assert.equal(control.ready("viewer"), false)
   finish.resolve()
   await slow
   await assert.rejects(stale, /interrupted/)
-  assert.ok(control.ready("viewer"))
-})
-
-test("takeover waits for recording to finish before accepting input", async () => {
-  const control = new Control()
-  const finish = Promise.withResolvers<void>()
-  const takeover = control.begin("viewer", () => finish.promise)
-  assert.equal(control.ready("viewer"), false)
-  await assert.rejects(
-    control.run("viewer", async () => {}),
-    /paused/
-  )
-  await assert.rejects(
-    control.run(null, async () => {}),
-    /paused/
-  )
-  finish.reject(new Error("recording failed"))
-  await assert.rejects(takeover, /recording failed/)
-  assert.equal(control.viewer, null)
-  assert.ok(await control.begin("viewer"))
 })

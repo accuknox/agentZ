@@ -30,6 +30,15 @@ type StaticRecord struct {
 	UpdatedAt  time.Time                 `json:"updatedAt"`
 }
 
+// LoginRecord stores one website login runtime record in OpenBao.
+type LoginRecord struct {
+	Type       agentzv1alpha1.SecretType `json:"type"`
+	SecretName string                    `json:"secretName"`
+	Hosts      []string                  `json:"hosts"`
+	LoginCredential
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
 // OAuthConfig stores the non-sensitive OAuth metadata needed at runtime.
 type OAuthConfig struct {
 	Provider              string   `json:"provider,omitempty"`
@@ -57,6 +66,8 @@ type recordHeader struct {
 func (StaticRecord) record() {}
 
 func (OAuthRecord) record() {}
+
+func (LoginRecord) record() {}
 
 // SecretPrefix returns the OpenBao path that holds every revision of one Agent secret key.
 func SecretPrefix(namespace, agentName, key string) string {

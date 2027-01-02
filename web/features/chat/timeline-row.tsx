@@ -8,8 +8,9 @@ import { useChatContext } from "./chat-context"
 import { useFileWorkspace } from "./file-workspace-store"
 import { type TimelineRow } from "@/features/transcript/timeline"
 import { TranscriptRow } from "@/features/transcript/transcript"
+import { replaceEqualDeep } from "@tanstack/react-query"
 import { Undo2Icon } from "lucide-react"
-import { useCallback } from "react"
+import { memo, useCallback } from "react"
 import { type PendingTimelineRow, type MessageActorProfile } from "./use-timeline-rows"
 
 function UserMessageAvatar({
@@ -46,7 +47,7 @@ function UserMessageAvatar({
   )
 }
 
-export function TimelineRowView({
+function TimelineRowContent({
   workActive,
   agentName,
   actorProfiles,
@@ -151,3 +152,9 @@ export function TimelineRowView({
     </ChatMessage>
   )
 }
+
+// Every streamed event projects new row objects. Only rows whose content changed render again.
+export const TimelineRowView = memo(
+  TimelineRowContent,
+  (previous, next) => replaceEqualDeep(previous, next) === previous
+)

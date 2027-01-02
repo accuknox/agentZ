@@ -2,14 +2,14 @@
 
 import { createPortal } from "react-dom"
 import { ChatHeaderContext } from "./chat-context"
-import { useMediaQuery } from "@/hooks/use-media-query"
 import {
   DropdownMenu,
   DropdownMenuTrigger,
   DropdownMenuItem,
   DropdownMenuContent,
 } from "@/components/ui/dropdown-menu"
-import { useContext, useCallback, useEffect, useRef, useState, type ReactNode } from "react"
+import { FocusScope } from "@radix-ui/react-focus-scope"
+import { useContext, useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react"
 import dynamic from "next/dynamic"
 import {
   Globe,
@@ -24,30 +24,22 @@ import { useQuery } from "@tanstack/react-query"
 import {
   AgentStatusGlyph,
   agentReadiness,
+  useWakeAgent,
   watchAgentsQueryOptions,
 } from "@/components/agent-readiness"
 import { useFileWorkspace } from "./file-workspace-store"
 import { Button } from "@/components/ui/button"
+import { glide } from "@/lib/glide"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
-import { browserQueryOptions } from "./browser-query"
+import { Browser } from "./browser"
+import { useBrowserSession } from "./browser-session"
+import { BrowserTabs } from "./browser-tabs"
 
-const Browser = dynamic(() => import("./browser").then((module) => module.Browser), { ssr: false })
-
-const FilesWorkspace = dynamic(
-  () => import("./files-workspace").then((module) => module.FilesWorkspace),
-  {
-    ssr: false,
-    loading: () => (
-      <div
-        role="status"
-        className="flex flex-1 items-center justify-center text-sm text-muted-foreground"
-      >
-        Loading files...
-      </div>
-    ),
-  }
-)
+const loadFiles = () => import("./files-workspace")
+const FilesWorkspace = dynamic(() => loadFiles().then((module) => module.FilesWorkspace), {
+  ssr: false,
+})
 
 type WorkspaceTool = {
   id: string
@@ -68,7 +60,7 @@ export function Workspace({
   workspaceId,
   onPreviewerOpenChange,
   tools = [],
-  initialTool = "files",
+  files = true,
   footer,
 }: {
   agentName: string
@@ -76,9 +68,9 @@ export function Workspace({
   workspaceId: string
   onPreviewerOpenChange: (open: boolean) => void
   tools?: WorkspaceTool[]
-  initialTool?: string
+  files?: boolean
   footer?: ReactNode
-}): React.JSX.Element {
+}): React.JSX.Element | null {
   const { pendingPreview } = useFileWorkspace()
   const { data: agents = [] } = useQuery(watchAgentsQueryOptions(workspaceId))
   const agent = agents.find((agent) => agent.name === agentName)
@@ -86,21 +78,15 @@ export function Workspace({
   // mounted behind the status so unsaved edits survive a sleep.
   const readiness = agentReadiness(agent)
   const away = readiness.kind !== "idle" && readiness.kind !== "unknown"
-  const browserAvailable = !!sessionId && agent?.status === "IDLE" && agent.browser.enabled
-  const [{ tab, docked }, setPanel] = useState({ tab: initialTool, docked: false })
-  const visibleTool = docked ? tab : undefined
+  const browser = useBrowserSession()
+  const { panel, setPanel, expanded, setExpanded, compact, fullscreen } = browser
+  const { tab, width } = panel
+  const { wake } = useWakeAgent(workspaceId, agentName)
   const [visited, setVisited] = useState(() => new Set<string>())
-  const [width, setWidth] = useState(480)
-  const [expanded, setExpanded] = useState(false)
   const [editorOpen, setEditorOpen] = useState(false)
-  const browser = useQuery({
-    ...browserQueryOptions(workspaceId, agentName, sessionId),
-    enabled: browserAvailable,
-    refetchInterval: visibleTool === "browser" ? 3000 : 30000,
-  })
-  const humanControl = browser.data?.tabs.some((item) => item.owner === "human")
-  const views: WorkspaceTool[] = [
-    {
+  const views: WorkspaceTool[] = []
+  if (files)
+    views.push({
       id: "files",
       label: "Files",
       icon: Files,
@@ -113,37 +99,37 @@ export function Workspace({
           onEditorOpenChange={setEditorOpen}
         />
       ),
-    },
-  ]
-  if (browserAvailable) {
+    })
+  if (agent?.browser.enabled)
     views.push({
       id: "browser",
       label: "Browser",
       icon: Globe,
-      render: ({ visible }) => (
-        <Browser
-          agentName={agentName}
-          sessionId={sessionId}
-          workspaceId={workspaceId}
-          visible={visible}
-          query={browser}
-        />
-      ),
+      render: ({ visible }) => <Browser visible={visible} />,
     })
-  }
   views.push(...tools)
   const active = views.find((view) => view.id === tab)
-  const toolAvailable = Boolean(active) || away
+  // A remembered panel waits for its tool, and stays closed where there is none.
+  const docked = panel.docked && Boolean(active)
+  const visibleTool = docked ? tab : undefined
   const header = useContext(ChatHeaderContext)
-  const compact = useMediaQuery("(width < 64rem)")
   const overlay = docked && (compact || expanded)
+  // A small screen has no room beside the browser, so it covers the whole app.
+  const covering = docked && fullscreen && compact
   const closeButton = useRef<HTMLButtonElement>(null)
+  const expandButton = useRef<HTMLButtonElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
-  if (docked && !toolAvailable) setPanel({ tab: "files", docked: false })
+  const aside = useRef<HTMLElement>(null)
   useEffect(() => {
     if (!overlay) return
-    const previous = compact ? trigger.current : document.activeElement
-    const frame = requestAnimationFrame(() => closeButton.current?.focus({ preventScroll: true }))
+    // A menu that opened the panel is gone by the time focus returns.
+    const active = document.activeElement
+    const previous =
+      active?.closest("[role=menu]") || active === document.body ? trigger.current : active
+    const frame = requestAnimationFrame(() => {
+      const button = compact ? closeButton.current : expandButton.current
+      button?.focus({ preventScroll: true })
+    })
     return () => {
       cancelAnimationFrame(frame)
       if (previous instanceof HTMLElement && previous.isConnected)
@@ -151,141 +137,186 @@ export function Workspace({
     }
   }, [overlay, compact])
 
+  // A phone keyboard covers the page instead of resizing it.
+  useEffect(() => {
+    const node = aside.current
+    const viewport = window.visualViewport
+    if (!fullscreen || !compact || !node || !viewport) return
+    const resize = () => {
+      if (viewport.scale > 1) return
+      node.style.height = `${viewport.height}px`
+      node.style.top = `${viewport.offsetTop}px`
+    }
+    resize()
+    viewport.addEventListener("resize", resize)
+    viewport.addEventListener("scroll", resize)
+    return () => {
+      viewport.removeEventListener("resize", resize)
+      viewport.removeEventListener("scroll", resize)
+      node.style.height = ""
+      node.style.top = ""
+    }
+  }, [fullscreen, compact])
+
   useEffect(() => {
     onPreviewerOpenChange(docked && tab === "files" && editorOpen)
     return () => onPreviewerOpenChange(false)
   }, [docked, tab, editorOpen, onPreviewerOpenChange])
 
-  const [handledPreview, setHandledPreview] = useState<typeof pendingPreview>()
-  if (pendingPreview?.agent === agentName && pendingPreview !== handledPreview) {
-    setHandledPreview(pendingPreview)
+  const openFiles = useEffectEvent(() => {
     setExpanded(false)
     setPanel({ tab: "files", docked: true })
-  }
+  })
+  useEffect(() => {
+    if (pendingPreview?.agent === agentName) openFiles()
+  }, [pendingPreview, agentName])
   if (visibleTool && !visited.has(visibleTool) && !away) {
     setVisited(new Set(visited).add(visibleTool))
   }
 
-  const togglePanel = useCallback((id: string) => {
-    setExpanded(false)
-    setPanel((current) => ({
-      tab: id,
-      docked: current.tab !== id || !current.docked,
-    }))
+  const show = (id: string) => {
+    setPanel({ tab: id, docked: true })
+    if (id === "browser" && readiness.kind === "asleep") wake()
+  }
+  const togglePanel = (id = (active ?? views[0])?.id) => {
+    if (visibleTool === id) browser.closePanel()
+    else if (docked && id) show(id)
+    else if (id) glide(() => show(id))
+  }
+
+  const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented) return
+    if (event.key === "Escape" && overlay && !fullscreen && event.target === closeButton.current) {
+      togglePanel()
+      return
+    }
+    if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.code !== "KeyB") return
+    event.preventDefault()
+    event.stopPropagation()
+    togglePanel()
+  })
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => onKeyDown(event)
+    window.addEventListener("keydown", listener, true)
+    return () => window.removeEventListener("keydown", listener, true)
   }, [])
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return
-      if (event.key === "Escape" && overlay && event.target === closeButton.current) {
-        togglePanel(tab)
-        return
-      }
-      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.code !== "KeyB") return
-      event.preventDefault()
-      event.stopPropagation()
-      togglePanel(toolAvailable ? tab : "files")
-    }
-    window.addEventListener("keydown", onKeyDown, true)
-    return () => window.removeEventListener("keydown", onKeyDown, true)
-  }, [tab, togglePanel, overlay, toolAvailable])
+  if (!views.length) return null
+  const expandLabel = expanded ? "Restore panel size" : "Expand panel"
 
   return (
     <>
-      <aside
-        aria-label="Workspace panel"
-        data-overlay={overlay || undefined}
-        className={cn(
-          "min-h-0 min-w-0 shrink-0 flex-col bg-background",
-          docked
-            ? "absolute inset-0 z-30 flex lg:relative lg:inset-auto lg:z-auto lg:w-auto lg:max-w-[calc(100%-22rem)] lg:border-l"
-            : "contents",
-          docked &&
-            expanded &&
-            "lg:absolute lg:inset-y-0 lg:right-12 lg:left-0 lg:z-30 lg:w-auto lg:max-w-none"
-        )}
-        style={docked ? { flexBasis: width } : undefined}
+      <FocusScope
+        asChild
+        trapped={covering}
+        loop={covering}
+        onMountAutoFocus={(event) => event.preventDefault()}
+        onUnmountAutoFocus={(event) => event.preventDefault()}
       >
-        {docked && !expanded ? (
-          <WorkspaceResizeHandle
-            label="Resize workspace panel"
-            width={width}
-            min={360}
-            max={1000}
-            onResize={setWidth}
-          />
-        ) : null}
-        <header
+        <aside
+          ref={aside}
+          role={covering ? "dialog" : undefined}
+          aria-modal={covering || undefined}
+          aria-label="Workspace panel"
+          onKeyDown={(event) => {
+            // Keys meant for a controlled page never arrive here unhandled.
+            if (event.key !== "Escape" || event.defaultPrevented || !docked || !fullscreen) return
+            event.stopPropagation()
+            if (compact) browser.closePanel()
+            else glide(() => setExpanded(false))
+          }}
+          data-overlay={overlay || undefined}
           className={cn(
-            "flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 border-b px-3",
-            !docked && "hidden"
+            "min-h-0 min-w-0 shrink-0 flex-col bg-background",
+            docked
+              ? "absolute inset-0 z-30 flex lg:relative lg:inset-auto lg:z-auto lg:w-auto lg:max-w-[calc(100%-22rem)] lg:border-l"
+              : "contents",
+            docked && "[view-transition-name:workspace-panel]",
+            docked &&
+              expanded &&
+              "lg:absolute lg:inset-y-0 lg:right-12 lg:left-0 lg:w-auto lg:max-w-none lg:border-l-0",
+            docked && covering && "fixed inset-0 z-50"
           )}
+          style={docked ? { flexBasis: width } : undefined}
         >
-          <span className="flex-1 text-sm font-semibold">{active?.label ?? "Browser"}</span>
-          {active?.count !== undefined ? (
-            <span className="text-xs text-muted-foreground tabular-nums">
-              {active.count} {active.count === 1 ? "file" : "files"}
-            </span>
+          {docked && !expanded ? (
+            <WorkspaceResizeHandle
+              label="Resize workspace panel"
+              width={width}
+              min={360}
+              max={1000}
+              onResize={(width) => setPanel({ width })}
+            />
           ) : null}
-          {tab !== "browser" && (
+          <header
+            className={cn(
+              "flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 border-b px-2",
+              !docked && "hidden"
+            )}
+          >
+            {visibleTool === "browser" && !away && browser.tab && !browser.isPrivate ? (
+              <BrowserTabs />
+            ) : (
+              <span className="px-1 text-sm font-semibold">{active?.label}</span>
+            )}
+            <span className="flex-1" />
             <Button
+              ref={expandButton}
               className="hidden lg:inline-flex"
-              aria-label={expanded ? "Restore panel size" : "Expand panel"}
-              title={expanded ? "Restore panel size" : "Expand panel"}
-              size="icon-sm"
+              aria-label={expandLabel}
+              title={expandLabel}
+              size="icon"
               variant="ghost"
-              onClick={() => setExpanded(!expanded)}
+              onClick={() => glide(() => setExpanded(!expanded))}
             >
               {expanded ? <Minimize2 /> : <Maximize2 />}
             </Button>
-          )}
-          <Button
-            ref={closeButton}
-            aria-label="Close workspace panel"
-            title="Close workspace panel"
-            size="icon-sm"
-            variant="ghost"
-            onClick={() => setPanel((current) => ({ tab: current.tab, docked: false }))}
-          >
-            <PanelRightClose />
-          </Button>
-        </header>
-        {docked && away ? (
-          <p
-            role="status"
-            className="flex flex-1 items-center justify-center gap-2 px-6 text-center text-sm text-muted-foreground"
-          >
-            <AgentStatusGlyph readiness={readiness} />
-            {readiness.kind === "failed"
-              ? `${agentName} couldn't wake up.`
-              : `Opens when ${agentName} is awake.`}
-          </p>
-        ) : null}
-        {views.map((view) =>
-          visited.has(view.id) ? (
-            <div
-              key={view.id}
-              className={cn(
-                "flex min-h-0 flex-1 flex-col",
-                (away || visibleTool !== view.id) && "hidden"
-              )}
+            <Button
+              ref={closeButton}
+              aria-label="Close panel"
+              title="Close panel"
+              size="icon"
+              variant="ghost"
+              className="lg:hidden"
+              onClick={browser.closePanel}
             >
-              {view.render({
-                visible: visibleTool === view.id,
-                expanded,
-                onExpand: () => setExpanded(true),
-                onClose: () =>
-                  setPanel((current) =>
-                    current.docked && current.tab === view.id
-                      ? { tab: current.tab, docked: false }
-                      : current
-                  ),
-              })}
-            </div>
-          ) : null
-        )}
-        {docked ? footer : null}
-      </aside>
+              <PanelRightClose />
+            </Button>
+          </header>
+          {docked && away ? (
+            <p
+              role="status"
+              className="flex flex-1 items-center justify-center gap-2 px-6 text-center text-sm text-muted-foreground"
+            >
+              <AgentStatusGlyph readiness={readiness} />
+              {readiness.kind === "failed"
+                ? `${agentName} couldn't wake up.`
+                : `Opens when ${agentName} is awake.`}
+            </p>
+          ) : null}
+          {views.map((view) =>
+            visited.has(view.id) ? (
+              <div
+                key={view.id}
+                className={cn(
+                  "flex min-h-0 flex-1 flex-col",
+                  (away || visibleTool !== view.id) && "hidden"
+                )}
+              >
+                {view.render({
+                  visible: visibleTool === view.id,
+                  expanded,
+                  onExpand: () => setExpanded(true),
+                  onClose: () => {
+                    if (visibleTool === view.id) setPanel({ docked: false })
+                  },
+                })}
+              </div>
+            ) : null
+          )}
+          {docked && !fullscreen ? footer : null}
+        </aside>
+      </FocusScope>
       {compact &&
         header &&
         createPortal(
@@ -299,7 +330,7 @@ export function Workspace({
                 className="relative order-last text-muted-foreground"
               >
                 <PanelRight />
-                {!!browser.data?.tabs.length && (
+                {!!browser.tabs.length && (
                   <span className="absolute top-1 right-1 size-2 rounded-full bg-primary" />
                 )}
               </Button>
@@ -316,7 +347,7 @@ export function Workspace({
                   <Icon />
                   {label}
                   <span className="ml-auto text-xs text-muted-foreground">
-                    {count ?? (id === "browser" && browser.data?.tabs.length ? "Active" : null)}
+                    {count ?? (id === "browser" && browser.tabs.length ? "Active" : null)}
                   </span>
                 </DropdownMenuItem>
               ))}
@@ -330,28 +361,28 @@ export function Workspace({
       >
         {views.map(({ id, label, icon: Icon, count }) => {
           const pressed = visibleTool === id
-          const active = pressed || (id === "browser" && humanControl)
-          const showActivity = id === "browser" && !active && !!browser.data?.tabs.length
+          const browsing = id === "browser" && !pressed && browser.tabs.length > 0
           return (
             <Tooltip key={id}>
               <TooltipTrigger asChild>
                 <Button
                   aria-label={label}
-                  aria-description={showActivity ? "Browser active" : undefined}
+                  aria-description={browsing ? "Browser active" : undefined}
                   aria-pressed={pressed}
-                  variant={active ? "secondary" : "ghost"}
+                  variant={pressed ? "secondary" : "ghost"}
                   size="icon"
-                  className={cn("relative", active && "text-primary")}
+                  className={cn("relative", pressed && "text-primary")}
+                  onPointerEnter={id === "files" ? () => void loadFiles() : undefined}
                   onClick={() => togglePanel(id)}
                 >
                   <Icon />
-                  {showActivity && (
+                  {browsing ? (
                     <span
-                      aria-hidden="true"
+                      aria-hidden
                       className="absolute top-0.5 right-0.5 size-2 rounded-full bg-primary ring-2 ring-sidebar"
                     />
-                  )}
-                  {count !== undefined && count > 0 ? (
+                  ) : null}
+                  {count ? (
                     <span className="absolute top-0 right-0 min-w-3.5 rounded-full bg-primary px-0.5 text-[11px] leading-3.5 text-primary-foreground tabular-nums">
                       {count}
                     </span>
@@ -380,7 +411,7 @@ function WorkspaceResizeHandle({
   max: number
   onResize: (width: number) => void
 }) {
-  const drag = useRef<{ width: number; x: number }>(null)
+  const drag = useRef<{ start: number; x: number; panel: HTMLElement }>(null)
   return (
     <div
       role="separator"
@@ -390,22 +421,31 @@ function WorkspaceResizeHandle({
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={width}
-      className="absolute inset-y-0 left-0 z-30 hidden w-1 cursor-col-resize touch-none transition-colors hover:bg-border focus-visible:bg-ring lg:block"
+      className="edge-line absolute inset-y-0 -left-1.5 z-30 hidden w-3 cursor-col-resize touch-none after:left-1.25 lg:block"
       onKeyDown={(event) => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
         event.preventDefault()
         onResize(Math.min(max, Math.max(min, width + (event.key === "ArrowLeft" ? 16 : -16))))
       }}
       onPointerDown={(event) => {
+        const panel = event.currentTarget.parentElement
+        if (!panel || !event.isPrimary || event.button !== 0) return
         event.currentTarget.setPointerCapture(event.pointerId)
-        drag.current = { width, x: event.clientX }
+        drag.current = { start: panel.offsetWidth, x: event.clientX, panel }
       }}
       onPointerMove={(event) => {
-        if (!drag.current) return
-        onResize(Math.min(max, Math.max(min, drag.current.width + drag.current.x - event.clientX)))
+        if (!drag.current || !event.currentTarget.hasPointerCapture(event.pointerId)) return
+        const { start, x, panel } = drag.current
+        const next = Math.min(max, Math.max(min, start + x - event.clientX))
+        panel.style.flexBasis = `${next}px`
       }}
       onLostPointerCapture={() => {
+        if (!drag.current) return
+        // Commit the constrained width once. A drag never rerenders the chat.
+        const next = drag.current.panel.offsetWidth
+        drag.current.panel.style.flexBasis = `${next}px`
         drag.current = null
+        if (next !== width) onResize(next)
       }}
     />
   )

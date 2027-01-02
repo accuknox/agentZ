@@ -3,6 +3,7 @@ package secret
 import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -21,6 +22,8 @@ type Configuration struct {
 	Hosts    []string  `json:"hosts"`
 	// OAuth is set when a provider sign-in supplies the value.
 	OAuth *OAuthConfiguration `json:"oauth,omitempty"`
+	// Login is set when the value is a website login.
+	Login bool `json:"login,omitempty"`
 }
 
 // OAuthConfiguration describes the sign-in behind an OAuth secret.
@@ -59,6 +62,24 @@ func ParseConfiguration(raw jsontext.Value) (Configuration, error) {
 // StaticCredential is the encrypted part of a static Agent secret.
 type StaticCredential struct {
 	Value string `json:"value"`
+}
+
+// LoginCredential is the encrypted part of a website login.
+type LoginCredential struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// Validate limits both parts to what one form field can hold. Its errors never
+// repeat a value.
+func (l LoginCredential) Validate() error {
+	if strings.TrimSpace(l.Username) == "" || l.Password == "" {
+		return errors.New("username and password are required")
+	}
+	if len(l.Username) > 1024 || len(l.Password) > 4096 || strings.ContainsAny(l.Username+l.Password, "\r\n\x00") {
+		return errors.New("username and password must be single lines of at most 1024 and 4096 bytes")
+	}
+	return nil
 }
 
 // ObjectName is the only name a key can have on one Agent, which makes the

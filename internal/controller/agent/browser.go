@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/accuknox/agentz/internal/controller/ctrlutil"
+	"github.com/accuknox/agentz/internal/sinjector"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -37,9 +38,13 @@ func (r *Reconciler) reconcileBrowser(ctx context.Context, agt *agentzv1alpha1.A
 			return fmt.Errorf("secret %q already exists and is not controlled by this Agent", secret.Name)
 		}
 		if secret.Data == nil {
-			secret.Data = make(map[string][]byte, 2)
+			secret.Data = make(map[string][]byte, 3)
 		}
-		keys := []string{browserAgentTokenKey, agentzv1alpha1.BrowserGatewayTokenKey}
+		keys := []string{
+			browserAgentTokenKey,
+			agentzv1alpha1.BrowserGatewayTokenKey,
+			agentzv1alpha1.BrowserLoginTokenKey,
+		}
 		for _, key := range keys {
 			if len(secret.Data[key]) != 0 {
 				continue
@@ -59,6 +64,7 @@ func (r *Reconciler) reconcileBrowser(ctx context.Context, agt *agentzv1alpha1.A
 }
 
 func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) {
+	_, caMount := r.sinjectorCA()
 	const authVolume = "browser-auth"
 	const agentAuthVolume = "browser-agent-auth"
 	const tokenDir = "/var/run/agentz/browser"
@@ -76,11 +82,15 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 						Key:  agentzv1alpha1.BrowserGatewayTokenKey,
 						Path: agentzv1alpha1.BrowserGatewayTokenKey,
 					},
+					{
+						Key:  agentzv1alpha1.BrowserLoginTokenKey,
+						Path: agentzv1alpha1.BrowserLoginTokenKey,
+					},
 				},
 			}},
 		},
 		// The agent executes user commands. Only the worker can read the
-		// credential that authorizes human viewer and control headers.
+		// credentials that authorize human viewers and website logins.
 		corev1.Volume{
 			Name: agentAuthVolume,
 			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
@@ -151,11 +161,21 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 				Name:  "BROWSER_HOST",
 				Value: agt.Name + "." + agt.Namespace + ".svc.cluster.local",
 			},
+			{
+				Name:  "LOGINS_URL",
+				Value: fmt.Sprintf("https://%s:%d", sinjectorHost(agt), sinjector.LoginPort),
+			},
+			{Name: "LOGINS_CA_PATH", Value: sinjectorCAMountPath + "/ca.crt"},
+			{
+				Name:  "LOGINS_TOKEN_PATH",
+				Value: tokenDir + "/" + agentzv1alpha1.BrowserLoginTokenKey,
+			},
 		},
 		Ports:           []corev1.ContainerPort{{Name: "browser", ContainerPort: agentzv1alpha1.BrowserPort}},
 		SecurityContext: security,
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: authVolume, MountPath: tokenDir, ReadOnly: true},
+			caMount,
 			{Name: agentClaimVolume, MountPath: "/var/lib/browser", SubPath: "browser"},
 			{Name: "browser-tmp", MountPath: "/tmp"},
 			{Name: "browser-shm", MountPath: "/dev/shm"},

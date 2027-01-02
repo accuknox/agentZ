@@ -758,7 +758,7 @@ test("a workflow run's start reads as its instructions, not a person's message",
   const start: SessionMessageUser = {
     id: "msg_01",
     type: "user",
-    text: "Execute the workflow…\n\nFrozen workflow JSON:\n\n{}",
+    text: "Execute the workflow...\n\nFrozen workflow JSON:\n\n{}",
     metadata: { "agentz.dev/workflow-run": "triage-x7k2p" },
     time: { created: 1 },
   }

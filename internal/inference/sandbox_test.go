@@ -97,7 +97,10 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 	env, err := cel.NewEnv(
 		cel.Variable("request", cel.MapType(cel.StringType, cel.DynType)),
 		cel.Variable("llm", cel.MapType(cel.StringType, cel.DynType)),
-		cel.Function("default", cel.Overload("default_dyn", []*cel.Type{cel.DynType, cel.DynType}, cel.DynType,
+		cel.Function("default", cel.Overload(
+			"default_dyn",
+			[]*cel.Type{cel.DynType, cel.DynType},
+			cel.DynType,
 			cel.OverloadIsNonStrict(),
 			cel.BinaryBinding(func(value, fallback ref.Val) ref.Val {
 				err, ok := value.(*types.Err)
@@ -107,7 +110,10 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 				return value
 			}),
 		)),
-		cel.Function("json", cel.Overload("json_string", []*cel.Type{cel.StringType}, cel.DynType,
+		cel.Function("json", cel.Overload(
+			"json_string",
+			[]*cel.Type{cel.StringType},
+			cel.DynType,
 			cel.UnaryBinding(func(body ref.Val) ref.Val {
 				var value map[string]any
 				if err := json.Unmarshal([]byte(body.(types.String)), &value); err != nil {
@@ -116,7 +122,10 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 				return types.DefaultTypeAdapter.NativeToValue(value)
 			}),
 		)),
-		cel.Function("query", cel.MemberOverload("uri_query", []*cel.Type{cel.StringType, cel.StringType}, cel.ListType(cel.StringType),
+		cel.Function("query", cel.MemberOverload(
+			"uri_query",
+			[]*cel.Type{cel.StringType, cel.StringType},
+			cel.ListType(cel.StringType),
 			cel.BinaryBinding(func(uri, key ref.Val) ref.Val {
 				parsed, err := url.Parse(string(uri.(types.String)))
 				if err != nil {

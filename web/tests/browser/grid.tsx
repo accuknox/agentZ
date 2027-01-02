@@ -32,6 +32,7 @@ function Grid({
   return (
     <TooltipProvider>
       <SecretGrid
+        agentName="researcher"
         deleteAction={canDelete ? async (state) => state : undefined}
         emptyState={null}
         onSortingChange={() => {}}

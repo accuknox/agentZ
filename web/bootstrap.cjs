@@ -33,7 +33,6 @@ function validateRuntimeEnv() {
   required("DATABASE_URL")
   requiredURL("BETTER_AUTH_URL")
   required("BETTER_AUTH_SECRET", 32)
-  required("MCP_OAUTH_COOKIE_SECRET", 32)
   requiredURL("GATEWAY_BASE_URL")
 
   const githubClientID = read("GITHUB_CLIENT_ID")

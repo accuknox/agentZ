@@ -3,7 +3,7 @@
 import dynamic from "next/dynamic"
 import { useState, type ComponentProps } from "react"
 import { Play } from "lucide-react"
-import { Button } from "@/components/ui/button"
+import { FeatureButton } from "@/components/cluster-features"
 import {
   Sheet,
   SheetBody,
@@ -42,10 +42,15 @@ export function RunNow({
   const [open, setOpen] = useState(false)
   return (
     <>
-      <Button size="sm" disabled={disabled} onClick={() => setOpen(true)}>
+      <FeatureButton
+        requires="Workflows"
+        size="sm"
+        disabled={disabled}
+        onClick={() => setOpen(true)}
+      >
         <Play data-icon="inline-start" />
         Run now
-      </Button>
+      </FeatureButton>
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent size="half">
           <SheetHeader>

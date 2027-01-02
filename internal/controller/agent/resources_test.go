@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -19,9 +21,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/skill"
@@ -66,15 +70,17 @@ func requirements(cpu, request, limit string) corev1.ResourceRequirements {
 }
 
 func tierSpec(count int32, cpu, request, limit, priorityClass string) agentzv1alpha1.TierSpec {
-	return agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{
-		Count: count,
-		Request: agentzv1alpha1.ComputeResources{
-			CPU:    resource.MustParse(cpu),
-			Memory: resource.MustParse(request),
+	return agentzv1alpha1.TierSpec{
+		Agents: agentzv1alpha1.AgentTier{
+			Count: count,
+			Request: agentzv1alpha1.ComputeResources{
+				CPU:    resource.MustParse(cpu),
+				Memory: resource.MustParse(request),
+			},
+			Limit:             agentzv1alpha1.MemoryLimit{Memory: resource.MustParse(limit)},
+			PriorityClassName: priorityClass,
 		},
-		Limit:             agentzv1alpha1.MemoryLimit{Memory: resource.MustParse(limit)},
-		PriorityClassName: priorityClass,
-	}}
+	}
 }
 
 func testAgent(spec agentzv1alpha1.AgentSpec) *agentzv1alpha1.Agent {
@@ -96,13 +102,15 @@ func newTestReconciler(t *testing.T, tenant agentzv1alpha1.TenantSpec, objs ...c
 	utilruntime.Must(ciliumv2.AddToScheme(scheme))
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(wfv1.AddToScheme(scheme))
-	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name: tenantName,
-		Labels: map[string]string{
-			agentzv1alpha1.TenantNameLabel:           tenantName,
-			agentzv1alpha1.TenantOrganizationIDLabel: tenantName,
+	namespace := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: tenantName,
+			Labels: map[string]string{
+				agentzv1alpha1.TenantNameLabel:           tenantName,
+				agentzv1alpha1.TenantOrganizationIDLabel: tenantName,
+			},
 		},
-	}}
+	}
 	tenantObj := &agentzv1alpha1.Tenant{
 		ObjectMeta: metav1.ObjectMeta{Name: tenantName},
 		Spec:       tenant,
@@ -117,6 +125,7 @@ func newTestReconciler(t *testing.T, tenant agentzv1alpha1.TenantSpec, objs ...c
 		WithIndex(&agentzv1alpha1.WorkflowRun{}, runningRunAgentIndex, runningRunAgent).
 		WithIndex(&agentzv1alpha1.StepRun{}, activeStepsAgentIndex, activeStepsAgent).
 		WithObjects(objs...).
+		WithInterceptorFuncs(interceptor.Funcs{Create: bindClaims}).
 		Build()
 	return &Reconciler{
 		Client:    c,
@@ -138,6 +147,22 @@ func newTestReconciler(t *testing.T, tenant agentzv1alpha1.TenantSpec, objs ...c
 			},
 		},
 	}
+}
+
+// bindClaims gives each new claim an empty volume, as a provisioner does.
+func bindClaims(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+	claim, ok := obj.(*corev1.PersistentVolumeClaim)
+	if ok && claim.Spec.VolumeName == "" {
+		volume := &corev1.PersistentVolume{
+			ObjectMeta: metav1.ObjectMeta{Name: "pvc-" + rand.Text(), UID: types.UID(rand.Text())},
+		}
+		if err := c.Create(ctx, volume); err != nil {
+			return err
+		}
+		claim.Spec.VolumeName = volume.Name
+		claim.Status.Phase = corev1.ClaimBound
+	}
+	return c.Create(ctx, obj, opts...)
 }
 
 func freeTier(t *testing.T, r *Reconciler) agentzv1alpha1.TierSpec {
@@ -209,7 +234,7 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 		"sinjector": {
 			deployment: "agent-sinjector",
 			reconcile: func(r *Reconciler, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) error {
-				err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1, nil)
+				err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1, nil, nil)
 				if err != nil {
 					return err
 				}
@@ -224,12 +249,14 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 			agt := testAgent(agentzv1alpha1.AgentSpec{})
 			refused := &appsv1.Deployment{
 				ObjectMeta: metav1.ObjectMeta{Name: tc.deployment, Namespace: agt.Namespace},
-				Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{{
-					Type:    appsv1.DeploymentReplicaFailure,
-					Status:  corev1.ConditionTrue,
-					Reason:  "FailedCreate",
-					Message: refusal,
-				}}},
+				Status: appsv1.DeploymentStatus{
+					Conditions: []appsv1.DeploymentCondition{{
+						Type:    appsv1.DeploymentReplicaFailure,
+						Status:  corev1.ConditionTrue,
+						Reason:  "FailedCreate",
+						Message: refusal,
+					}},
+				},
 			}
 			r := newTestReconciler(t, agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}, agt, refused)
 

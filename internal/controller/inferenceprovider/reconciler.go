@@ -8,12 +8,11 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"strconv"
-	"strings"
 	"time"
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	externalsecretsv1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
+	"github.com/google/uuid"
 	baoapi "github.com/openbao/openbao/api/v2"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,13 +29,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/accuknox/agentz/internal/controller/ctrlutil"
+	"github.com/accuknox/agentz/internal/custody"
 	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 // ReconcilerConfig configures provider runtime and credential cleanup.
 type ReconcilerConfig struct {
+	CustomerCluster        bool
+	Destinations           networkpolicy.Destinations
 	StoreName              string
 	RefreshInterval        time.Duration
 	OpenBaoSecretMountPath string
@@ -51,7 +55,7 @@ type Reconciler struct {
 	Recorder events.EventRecorder
 }
 
-// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=inferenceproviders,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=inferenceproviders,verbs=get;list;watch;patch;delete
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=inferenceproviders/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=inferenceproviders/finalizers,verbs=update
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=sandboxes,verbs=get;list;watch
@@ -69,6 +73,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Get(ctx, req.NamespacedName, provider); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if configuration.Staged(provider) {
+		// A sealed credential can remain in transit while its cluster is offline.
+		cfg := inference.Compatible(provider.Spec)
+		keyless := cfg != nil && cfg.AuthMode == agentzv1alpha1.CompatibleProviderAuthModeNone
+		if r.Config.CustomerCluster && !provider.Spec.Kind.IsSubscription() && !keyless {
+			return ctrl.Result{}, nil
+		}
+		return ctrlutil.CollectStage(ctx, r.Client, provider)
+	}
 	if !provider.DeletionTimestamp.IsZero() {
 		return r.reconcileDelete(ctx, provider)
 	}
@@ -77,7 +90,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 
-	issues := inference.ValidateProvider(provider.Spec)
+	issues := inference.ValidateProviderOnTarget(provider.Spec, r.Config.Destinations)
 	if len(issues) > 0 {
 		err := fmt.Errorf("provider configuration is invalid: %s", issues[0].Message)
 		statusErr := r.updateStatus(ctx, provider, inference.Runtime{}, err)
@@ -145,7 +158,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	credentialsReady := resources.ExternalSecret == nil || externalSecretReady(resources.ExternalSecret)
+	credentialsReady := resources.ExternalSecret == nil || inference.ExternalSecretReady(resources.ExternalSecret)
 	if !credentialsReady {
 		r.Recorder.Eventf(
 			provider,
@@ -166,16 +179,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			"AgentGateway has not accepted the provider backend",
 		)
 	}
-	if credentialsReady {
+	superseded := len(custody.Superseded(provider)) > 0
+	if credentialsReady && backendAccepted(resources.Backend) && superseded {
+		if resources.ExternalSecret != nil {
+			secret := &corev1.Secret{}
+			err := r.Get(ctx, client.ObjectKeyFromObject(provider), secret)
+			if err != nil && !apierrors.IsNotFound(err) {
+				return ctrl.Result{}, err
+			}
+			if err != nil || !projectedCredentials(secret, resources) {
+				return ctrl.Result{}, r.updateStatus(ctx, provider, resources, nil)
+			}
+		}
 		if err := r.deleteSupersededCredentials(ctx, provider); err != nil {
 			return ctrl.Result{}, err
 		}
-		if provider.Annotations[inference.SupersededCredentialsAnnotation] != "" {
-			patch := client.MergeFromWithOptions(provider.DeepCopy(), client.MergeFromWithOptimisticLock{})
-			delete(provider.Annotations, inference.SupersededCredentialsAnnotation)
-			if err := r.Patch(ctx, provider, patch); err != nil {
-				return ctrl.Result{}, fmt.Errorf("clear superseded credentials: %w", err)
-			}
+		patch := client.MergeFromWithOptions(provider.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		custody.ForgetSuperseded(provider)
+		if err := r.Patch(ctx, provider, patch); err != nil {
+			return ctrl.Result{}, fmt.Errorf("clear superseded credentials: %w", err)
 		}
 	}
 	return ctrl.Result{}, r.updateStatus(ctx, provider, resources, nil)
@@ -211,7 +233,15 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, provider *agentzv1alph
 				Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
 				Name:  ref.Provider,
 			})
-			if resolveErr == nil && ns == provider.Namespace {
+			if resolveErr != nil {
+				unselected := errors.Is(resolveErr, scope.ErrNotSelected) || errors.Is(resolveErr, scope.ErrInvalidScope)
+				if unselected {
+					continue
+				}
+				err := fmt.Errorf("resolve pool reference before deletion: %w", resolveErr)
+				return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "ReferenceCheckFailed", err))
+			}
+			if ns == provider.Namespace {
 				err := fmt.Errorf("provider is still referenced by pool %q", pools.Items[i].Name)
 				err = r.blockDeletion(ctx, provider, "DeletionBlocked", err)
 				return ctrl.Result{RequeueAfter: 5 * time.Second}, err
@@ -234,7 +264,8 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, provider *agentzv1alph
 		err := errors.New("inference backend name is owned by another resource")
 		return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "FinalizerCleanupFailed", err))
 	default:
-		if err := r.Delete(ctx, backend); err != nil && !apierrors.IsNotFound(err) {
+		err := r.Delete(ctx, backend, client.Preconditions{UID: &backend.UID})
+		if err != nil && !apierrors.IsNotFound(err) {
 			err = fmt.Errorf("delete inference backend: %w", err)
 			return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "FinalizerCleanupFailed", err))
 		}
@@ -254,11 +285,13 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, provider *agentzv1alph
 			return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "FinalizerCleanupFailed", err))
 		}
 	}
-	path := inference.CredentialPath(provider.Namespace, provider.Name, provider.Spec.Kind, provider.Spec.CredentialRevision)
-	err = r.Bao.KVv2(r.Config.OpenBaoSecretMountPath).DeleteMetadata(ctx, path)
-	if err != nil && !errors.Is(err, baoapi.ErrSecretNotFound) {
-		err = fmt.Errorf("delete inference credential metadata: %w", err)
-		return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "FinalizerOpenBaoFailed", err))
+	if provider.Spec.CredentialRevision != "" {
+		path := inference.CredentialPath(provider.Namespace, provider.Name, provider.Spec.Kind, provider.Spec.CredentialRevision)
+		err = custody.Remover(r.Bao.KVv2(r.Config.OpenBaoSecretMountPath), r.Config.CustomerCluster)(ctx, path)
+		if err != nil {
+			err = fmt.Errorf("delete inference credential metadata: %w", err)
+			return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "FinalizerOpenBaoFailed", err))
+		}
 	}
 	if err := r.deleteSupersededCredentials(ctx, provider); err != nil {
 		return ctrl.Result{}, err
@@ -267,10 +300,14 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, provider *agentzv1alph
 }
 
 func (r *Reconciler) deleteSupersededCredentials(ctx context.Context, provider *agentzv1alpha1.InferenceProvider) error {
-	paths := strings.Fields(provider.Annotations[inference.SupersededCredentialsAnnotation])
-	for _, path := range paths {
-		err := r.Bao.KVv2(r.Config.OpenBaoSecretMountPath).DeleteMetadata(ctx, path)
-		if err != nil && !errors.Is(err, baoapi.ErrSecretNotFound) {
+	remove := custody.Remover(r.Bao.KVv2(r.Config.OpenBaoSecretMountPath), r.Config.CustomerCluster)
+	for _, revision := range custody.Superseded(provider) {
+		_, err := uuid.Parse(revision)
+		if err != nil || revision == provider.Spec.CredentialRevision {
+			return errors.New("invalid superseded inference revision")
+		}
+		path := inference.CredentialPath(provider.Namespace, provider.Name, provider.Spec.Kind, revision)
+		if err := remove(ctx, path); err != nil {
 			return fmt.Errorf("delete superseded provider credentials: %w", err)
 		}
 	}
@@ -324,14 +361,16 @@ func (r *Reconciler) deleteCredentialResources(ctx context.Context, provider *ag
 		if !projected {
 			return errors.New("provider target secret name is owned by another resource")
 		}
-		if err := r.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
+		err := r.Delete(ctx, secret, client.Preconditions{UID: &secret.UID})
+		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("delete stale provider target secret: %w", err)
 		}
 	case !apierrors.IsNotFound(err):
 		return fmt.Errorf("read provider target secret for cleanup: %w", err)
 	}
 	if externalSecretUID != "" {
-		if err := r.Delete(ctx, externalSecret); err != nil && !apierrors.IsNotFound(err) {
+		err := r.Delete(ctx, externalSecret, client.Preconditions{UID: &externalSecret.UID})
+		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("delete stale provider external secret: %w", err)
 		}
 	}
@@ -343,6 +382,10 @@ func (r *Reconciler) updateStatus(ctx context.Context, provider *agentzv1alpha1.
 		current := &agentzv1alpha1.InferenceProvider{}
 		if err := r.Get(ctx, client.ObjectKeyFromObject(provider), current); err != nil {
 			return client.IgnoreNotFound(err)
+		}
+		stale := current.UID != provider.UID || current.Generation != provider.Generation
+		if stale || configuration.Staged(current) {
+			return nil
 		}
 		status := current.Status
 		status.ObservedGeneration = current.Generation
@@ -368,14 +411,14 @@ func (r *Reconciler) updateStatus(ctx context.Context, provider *agentzv1alpha1.
 			credentialsMessage = "Authentication setup is incomplete"
 		}
 		if resources.ExternalSecret != nil {
-			credentialsReady = externalSecretReady(resources.ExternalSecret)
+			credentialsReady = inference.ExternalSecretReady(resources.ExternalSecret)
 			credentialsMessage = "Authentication is still being prepared"
 			secret := &corev1.Secret{}
 			secretKey := types.NamespacedName{Name: current.Name, Namespace: current.Namespace}
 			err := r.Get(ctx, secretKey, secret)
 			switch {
 			case err == nil:
-				keysReady := hasKeys(secret, resources.SecretKeys)
+				keysReady := projectedCredentials(secret, resources)
 				credentialsReady = credentialsReady && keysReady
 				if !keysReady {
 					r.Recorder.Eventf(
@@ -437,27 +480,23 @@ func (r *Reconciler) updateStatus(ctx context.Context, provider *agentzv1alpha1.
 	})
 }
 
-func externalSecretReady(secret *externalsecretsv1.ExternalSecret) bool {
-	// Ready can describe the previous spec while ESO reconciles a rotation.
-	// ESO prefixes its synchronization token with the observed generation.
-	generation, _, ok := strings.Cut(secret.Status.SyncedResourceVersion, "-")
-	if !ok || generation != strconv.FormatInt(secret.Generation, 10) {
+func backendAccepted(backend *agentgatewayv1alpha1.AgentgatewayBackend) bool {
+	if backend == nil || !backend.DeletionTimestamp.IsZero() {
 		return false
 	}
-	for _, condition := range secret.Status.Conditions {
-		if condition.Type == externalsecretsv1.ExternalSecretReady {
-			return condition.Status == corev1.ConditionTrue
-		}
+	condition := meta.FindStatusCondition(backend.Status.Conditions, "Accepted")
+	if condition == nil || condition.ObservedGeneration != backend.Generation {
+		return false
 	}
-	return false
+	return condition.Status == metav1.ConditionTrue && condition.Reason != "PartiallyValid"
 }
 
-func backendAccepted(backend *agentgatewayv1alpha1.AgentgatewayBackend) bool {
-	return backend != nil && meta.IsStatusConditionTrue(backend.Status.Conditions, "Accepted")
-}
-
-func hasKeys(secret *corev1.Secret, keys []string) bool {
-	for _, key := range keys {
+func projectedCredentials(secret *corev1.Secret, resources inference.Runtime) bool {
+	owned := resources.ExternalSecret.UID != "" && metav1.IsControlledBy(secret, resources.ExternalSecret)
+	if !owned || !secret.DeletionTimestamp.IsZero() {
+		return false
+	}
+	for _, key := range resources.SecretKeys {
 		if _, exists := secret.Data[key]; !exists {
 			return false
 		}

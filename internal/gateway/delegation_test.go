@@ -49,6 +49,7 @@ import (
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
+	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -82,36 +83,28 @@ func delegationAPIKeyHash(key string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// GatewayGetClientGuardrails reports no optional client policies for delegation fixtures.
-func (q *delegationQueries) GatewayGetClientGuardrails(context.Context, gatewaydb.GatewayGetClientGuardrailsParams) (gatewaydb.GatewayGetClientGuardrailsRow, error) {
-	return gatewaydb.GatewayGetClientGuardrailsRow{}, pgx.ErrNoRows
-}
-
-// GatewayGetDelegationAgent derives the agent row from the external agent and workspace fixtures.
-func (q *delegationQueries) GatewayGetDelegationAgent(ctx context.Context, id string) (gatewaydb.GatewayGetDelegationAgentRow, error) {
-	a, err := q.GatewayGetExternalAgent(ctx, id)
-	if err != nil {
-		return gatewaydb.GatewayGetDelegationAgentRow{}, err
-	}
-	workspace, err := q.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
-		ID:             a.WorkspaceID,
-		OrganizationID: a.OrganizationID,
-	})
-	return gatewaydb.GatewayGetDelegationAgentRow{
-		UserID:         a.UserID,
-		OrganizationID: a.OrganizationID,
-		WorkspaceID:    a.WorkspaceID,
-		Kind:           a.Kind,
-		WorkspaceReady: err == nil && !workspace.DeletedAt.Valid && workspace.State == gatewaydb.WorkspaceStateReady,
-	}, nil
-}
-
 // GatewayGetExternalAgent returns the configured external agent fixture.
 func (q *delegationQueries) GatewayGetExternalAgent(context.Context, string) (gatewaydb.ExternalAgent, error) {
 	if q.externalAgent == nil {
 		return gatewaydb.ExternalAgent{}, pgx.ErrNoRows
 	}
 	return *q.externalAgent, nil
+}
+
+func (s *Service) resolveDelegation(ctx context.Context, grant gatewaydb.DelegationGrant, selection gatewayapi.DelegationCatalog) (*delegationResources, error) {
+	row, err := s.db.queries.GatewayGetDelegationGrant(ctx, gatewaydb.GatewayGetDelegationGrantParams{
+		ID:       grant.ID,
+		ClientID: grant.ClientID,
+		UserID:   grant.UserID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	a, err := delegationAccess(row, selection)
+	if err != nil {
+		return nil, err
+	}
+	return s.grantedResources(ctx, a, selection)
 }
 
 func TestExternalAgentRechecksOwnerWorkspaceAndPermission(t *testing.T) {
@@ -143,7 +136,8 @@ func TestExternalAgentRechecksOwnerWorkspaceAndPermission(t *testing.T) {
 		},
 	}
 	service := sandboxTestService(t, queries)
-	grant := gatewaydb.DelegationGrant{ClientID: "native-client", UserID: testUserID}
+	queries.grant = gatewaydb.DelegationGrant{ClientID: "native-client", UserID: testUserID}
+	grant := queries.grant
 	selection := gatewayapi.DelegationCatalog{}
 	if _, err := service.resolveDelegation(t.Context(), grant, selection); err != nil {
 		t.Fatalf("authorized empty grant: %v", err)
@@ -153,6 +147,7 @@ func TestExternalAgentRechecksOwnerWorkspaceAndPermission(t *testing.T) {
 		t.Fatalf("MCP-only delegation permission: %v", err)
 	}
 	grant.OrganizationID = pgtype.Text{String: testOrganizationID, Valid: true}
+	queries.grant = grant
 	foreign := gatewayapi.DelegationCatalog{
 		Models: []gatewayapi.DelegationModel{{WorkspaceId: "another-workspace"}},
 	}
@@ -202,20 +197,24 @@ func (q *delegationQueries) GatewayGetDelegationGrant(ctx context.Context, arg g
 		DelegationGrant: q.grant,
 		AppPolicies:     q.appPolicies,
 	}
-	if agent, err := q.GatewayGetDelegationAgent(ctx, arg.ClientID); err == nil {
+	w := q.workspace
+	ready := w.State == gatewaydb.WorkspaceStateReady && !w.DeletedAt.Valid
+	if agent, err := q.GatewayGetExternalAgent(ctx, arg.ClientID); err == nil {
 		row.AgentOrganizationID = pgtype.Text{String: agent.OrganizationID, Valid: true}
 		row.AgentUserID = pgtype.Text{String: agent.UserID, Valid: true}
 		row.WorkspaceID = pgtype.Text{String: agent.WorkspaceID, Valid: true}
 		row.Kind = gatewaydb.NullExternalAgentKind{ExternalAgentKind: agent.Kind, Valid: true}
-		row.WorkspaceReady = agent.WorkspaceReady
+		row.WorkspaceReady = ready && w.ID == agent.WorkspaceID && w.OrganizationID == agent.OrganizationID
 	}
 	row.SessionActive = arg.SessionID == ""
 	if !row.SessionActive && q.sessionErr != nil {
 		return row, q.sessionErr
 	}
 	row.KeyActive = arg.KeyHash == "" || q.apiKeys[arg.KeyHash].ID == arg.ID
-	w := q.workspace
-	if w.ID != "" && w.State == gatewaydb.WorkspaceStateReady && !w.DeletedAt.Valid {
+	row.Placements, _ = json.Marshal(map[string]delegationPlacement{
+		w.ID: {Installation: w.InstallationID.String(), UID: w.WorkerUid.String},
+	})
+	if w.ID != "" && ready {
 		effective, err := authorization.New(q).Resolve(ctx, authorization.Subject{
 			UserID:         arg.UserID,
 			OrganizationID: w.OrganizationID,
@@ -745,6 +744,69 @@ func TestDelegatedAccessAcceptsAPIKeysOnlyFromHeaders(t *testing.T) {
 	}
 }
 
+// TestInferenceDelegationCatalog checks that transport settings never hide
+// public providers and that hosted workspaces exclude private destinations.
+func TestInferenceDelegationCatalog(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	service := sandboxTestService(t, &delegationQueries{})
+	namespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, testWorkspaceID)
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   namespace,
+			Labels: map[string]string{agentzv1alpha1.WorkspaceNameLabel: namespace},
+		},
+	}
+	if err := service.kube.client.Create(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	endpoints := map[string]agentzv1alpha1.CompatibleProviderConfig{
+		"ollama":       {BaseURL: "http://100.64.0.1:11434/v1", AllowPrivateEndpoint: true},
+		"public-http":  {BaseURL: "http://203.0.113.8/v1"},
+		"public-https": {BaseURL: "https://llm.example.com/v1", SkipTLSVerify: true},
+	}
+	for name, cfg := range endpoints {
+		cfg.AuthMode = agentzv1alpha1.CompatibleProviderAuthModeNone
+		provider := &agentzv1alpha1.InferenceProvider{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, UID: types.UID(name)},
+			Spec: agentzv1alpha1.InferenceProviderSpec{
+				Kind:             agentzv1alpha1.InferenceProviderKindOpenAICompatible,
+				OpenAICompatible: &cfg,
+				Models:           []agentzv1alpha1.InferenceModel{{ID: "model"}},
+			},
+			Status: agentzv1alpha1.InferenceProviderStatus{
+				State: agentzv1alpha1.InferenceProviderStateReady,
+			},
+		}
+		if err := service.kube.client.Create(ctx, provider); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	query := &pb.DelegationQuery{
+		Inference: true,
+		Workspace: &pb.WorkspaceRef{
+			WorkspaceId:    testWorkspaceID,
+			OrganizationId: testOrganizationID,
+		},
+	}
+	catalog, err := service.localCatalog(ctx, query)
+	if err != nil || len(catalog.Models) != 2 {
+		t.Fatalf("hosted catalog: %v, %v", catalog.Models, err)
+	}
+	for _, model := range catalog.Models {
+		if model.Provider == "ollama" {
+			t.Fatal("hosted catalog included a private endpoint")
+		}
+	}
+	service.delegation.destinations.Private = true
+	query.Workspace.InstallationId = "worker"
+	catalog, err = service.localCatalog(ctx, query)
+	if err != nil || len(catalog.Models) != 3 {
+		t.Fatalf("worker catalog: %v, %v", catalog.Models, err)
+	}
+}
+
 func TestDelegationRechecksResourceIdentityAndPermissions(t *testing.T) {
 	ctx := t.Context()
 	namespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, testWorkspaceID)
@@ -891,7 +953,7 @@ func TestDelegationReadinessRequiresCurrentAcceptedProjection(t *testing.T) {
 		Status: gwv1.HTTPRouteStatus{
 			RouteStatus: gwv1.RouteStatus{
 				Parents: []gwv1.RouteParentStatus{{
-					ParentRef:      gwv1.ParentReference{Name: "delegations"},
+					ParentRef:      gwv1.ParentReference{Name: "proxy"},
 					ControllerName: "agentgateway.dev/agentgateway",
 					Conditions: []metav1.Condition{
 						{
@@ -925,7 +987,7 @@ func TestDelegationReadinessRequiresCurrentAcceptedProjection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	err := service.delegationReady(ctx, fmt.Sprintf("%x", sha256.Sum256(grant.Selection)), "private", "delegations", route.Name, "")
+	err := service.delegationReady(ctx, fmt.Sprintf("%x", sha256.Sum256(grant.Selection)), "private", "proxy", route.Name, "")
 	if err == nil {
 		t.Fatal("stale backend status was accepted")
 	}
@@ -933,12 +995,12 @@ func TestDelegationReadinessRequiresCurrentAcceptedProjection(t *testing.T) {
 	if err := service.kube.client.Update(ctx, backend); err != nil {
 		t.Fatal(err)
 	}
-	err = service.delegationReady(ctx, fmt.Sprintf("%x", sha256.Sum256(grant.Selection)), "private", "delegations", route.Name, "")
+	err = service.delegationReady(ctx, fmt.Sprintf("%x", sha256.Sum256(grant.Selection)), "private", "proxy", route.Name, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	grant.Selection = []byte(`{"models":[{}],"mcp":[]}`)
-	err = service.delegationReady(ctx, fmt.Sprintf("%x", sha256.Sum256(grant.Selection)), "private", "delegations", route.Name, "")
+	err = service.delegationReady(ctx, fmt.Sprintf("%x", sha256.Sum256(grant.Selection)), "private", "proxy", route.Name, "")
 	if err == nil {
 		t.Fatal("different selection was accepted")
 	}
@@ -1227,22 +1289,24 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		t.Fatal("provider metadata became trusted rejection feedback")
 	}
 
-	rejection := gatewayapi.GuardrailRejection{Error: gatewayapi.GuardrailError{
-		Type:    gatewayapi.GuardrailErrorTypeInvalidRequestError,
-		Code:    gatewayapi.ContentPolicyViolation,
-		Message: "Tool arguments blocked by Sensitive identifiers",
-		Guardrail: gatewayapi.GuardrailContext{
-			Phase:        gatewayapi.GuardrailContextPhaseRequest,
-			Guard:        "regex",
-			PolicyId:     "policy",
-			PolicyName:   "Sensitive data",
-			CheckId:      "check",
-			CheckName:    "Sensitive identifiers",
-			Message:      "Remove identifiers",
-			Scopes:       []gatewayapi.GuardrailContextScopes{gatewayapi.GuardrailContextScopesToolArguments},
-			MatchedScope: new(gatewayapi.GuardrailContextMatchedScopeToolArguments),
+	rejection := gatewayapi.GuardrailRejection{
+		Error: gatewayapi.GuardrailError{
+			Type:    gatewayapi.GuardrailErrorTypeInvalidRequestError,
+			Code:    gatewayapi.ContentPolicyViolation,
+			Message: "Tool arguments blocked by Sensitive identifiers",
+			Guardrail: gatewayapi.GuardrailContext{
+				Phase:        gatewayapi.GuardrailContextPhaseRequest,
+				Guard:        "regex",
+				PolicyId:     "policy",
+				PolicyName:   "Sensitive data",
+				CheckId:      "check",
+				CheckName:    "Sensitive identifiers",
+				Message:      "Remove identifiers",
+				Scopes:       []gatewayapi.GuardrailContextScopes{gatewayapi.GuardrailContextScopesToolArguments},
+				MatchedScope: new(gatewayapi.GuardrailContextMatchedScopeToolArguments),
+			},
 		},
-	}}
+	}
 	encodedRejection, err := json.Marshal(rejection)
 	if err != nil {
 		t.Fatal(err)
@@ -2072,11 +2136,13 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			DelegationGrant: queries.grant,
 			AppName:         "app",
 		}
-		stale := &agw.AgentgatewayBackend{ObjectMeta: metav1.ObjectMeta{
-			Namespace: "private",
-			Name:      "d-grant-1-model-0",
-			Labels:    map[string]string{authorization.DelegationLabel: queries.grant.ID},
-		}}
+		stale := &agw.AgentgatewayBackend{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "private",
+				Name:      "d-grant-1-model-0",
+				Labels:    map[string]string{authorization.DelegationLabel: queries.grant.ID},
+			},
+		}
 		if err := service.kube.client.Create(t.Context(), stale); err != nil {
 			t.Fatal(err)
 		}
@@ -2090,7 +2156,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			},
 		})
 		project := func() {
-			projected, err := service.listProjected(t.Context(), []gatewaydb.GatewayListDelegationGrantsRow{row})
+			projected, err := service.listProjected(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2146,16 +2212,16 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		if err := service.kube.client.Delete(t.Context(), provider); err != nil {
 			t.Fatal(err)
 		}
-		list := []gatewaydb.GatewayListDelegationGrantsRow{row}
-		projected, err := service.listProjected(t.Context(), list)
+
+		projected, err := service.listProjected(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = service.reconcileGrant(t.Context(), row, projected[row.DelegationGrant.ID])
+		err = service.reconcileGrant(t.Context(), projectedGrant{row: row, access: resources.access}, projected[row.DelegationGrant.ID])
 		if err != nil {
 			t.Fatal(err)
 		}
-		projected, err = service.listProjected(t.Context(), list)
+		projected, err = service.listProjected(t.Context())
 		if err != nil || len(projected[row.DelegationGrant.ID]) != 0 {
 			t.Fatalf("deleted provider left projected objects: %v, %v", projected, err)
 		}
@@ -2526,7 +2592,7 @@ func TestDelegatedMCPTransportBoundary(t *testing.T) {
 			Status: gwv1.HTTPRouteStatus{
 				RouteStatus: gwv1.RouteStatus{
 					Parents: []gwv1.RouteParentStatus{{
-						ParentRef:      gwv1.ParentReference{Name: "delegations"},
+						ParentRef:      gwv1.ParentReference{Name: "proxy"},
 						ControllerName: "agentgateway.dev/agentgateway",
 						Conditions:     conditions,
 					}},

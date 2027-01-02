@@ -7,13 +7,14 @@ const input = zCreateDashboardRequest
 export default {
   name: "create_dashboard",
   description:
-    "Create a dashboard definition. A definition cannot change, so delete and recreate the dashboard to change it.",
+    "Create a dashboard definition. Load the dashboard-creator skill first. Use update_dashboard for edits. Requires an AgentZ connection.",
   input,
   options: { codemode: false },
   async execute(body, context) {
     await context.progress({ title: `Create dashboard ${body.name}` })
     const result = await createDashboard({
       path: { agentName: agentName() },
+      headers: { "Idempotency-Key": `${context.messageID}:${context.id}` },
       body,
       signal: context.signal,
     })

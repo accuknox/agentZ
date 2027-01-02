@@ -226,6 +226,7 @@ webhooks:
     operations:
     - CREATE
     - UPDATE
+    - DELETE
     resources:
     - mcpconnections
   sideEffects: None

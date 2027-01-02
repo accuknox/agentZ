@@ -77,8 +77,20 @@ var sinjectorServeCmd = &cli.Command{
 			Name:  "allowed-host",
 			Usage: "Sandbox host the proxy may tunnel to (repeatable)",
 		},
+		&cli.BoolFlag{
+			Name:  "private-destinations",
+			Usage: "Let allowed hosts name private networks and in-cluster Services",
+		},
+		&cli.StringSliceFlag{
+			Name:  "protected-address",
+			Usage: "Kubernetes API server address the proxy must never reach for an Agent (repeatable)",
+		},
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {
+		private, err := destinations(c)
+		if err != nil {
+			return err
+		}
 		return sinjector.Serve(ctx, sinjector.Config{
 			Addr:                    c.String("addr"),
 			OpenBaoAddr:             c.String("openbao-addr"),
@@ -90,6 +102,7 @@ var sinjectorServeCmd = &cli.Command{
 			CACertPath:              c.String("ca-cert-path"),
 			CAKeyPath:               c.String("ca-key-path"),
 			AllowedHosts:            c.StringSlice("allowed-host"),
+			Private:                 private,
 		})
 	},
 }

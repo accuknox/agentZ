@@ -1,5 +1,6 @@
 "use client"
 
+import { workspacePlacement } from "@/features/workspaces/placement"
 import type { OrganizationSummary } from "@/data/organizations"
 import { OrganizationAvatar } from "@/components/ui/avatar"
 import { PanelsTopLeft } from "lucide-react"
@@ -44,9 +45,9 @@ export function WorkspaceList({
         placeholder={
           organizations.length
             ? workspaces.length
-              ? "Search workspaces or organizations…"
-              : "Search organizations…"
-            : "Search workspaces…"
+              ? "Search workspaces or organizations..."
+              : "Search organizations..."
+            : "Search workspaces..."
         }
       />
       <CommandList className="max-h-72">
@@ -59,7 +60,7 @@ export function WorkspaceList({
                 key={workspace.id}
                 data-checked={workspace.id === activeId}
                 disabled={disabled || workspace.id === activeId}
-                keywords={[workspace.name, workspace.slug]}
+                keywords={[workspace.name, workspace.slug, workspacePlacement(workspace)]}
                 value={workspace.id}
                 onSelect={() => onOpen(workspace)}
               >
@@ -70,8 +71,9 @@ export function WorkspaceList({
                   <span className="block truncate font-medium" title={workspace.name}>
                     {workspace.name}
                   </span>
-                  <span className="block text-xs text-muted-foreground capitalize">
-                    {workspace.state}
+                  <span className="block truncate text-xs text-muted-foreground">
+                    <span className="capitalize">{workspace.state}</span> ·{" "}
+                    {workspacePlacement(workspace)}
                   </span>
                 </span>
               </CommandItem>

@@ -101,6 +101,9 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, tenant *agentzv1alpha1.T
 		cause := fmt.Errorf("tenant name must equal deterministic namespace %q", organizationLabel)
 		return r.failTenant(ctx, tenant, "Organisation identity is invalid", cause)
 	}
+	if tenant.Spec.DashboardQuota == nil {
+		return r.failTenant(ctx, tenant, "Dashboard limits are missing", errors.New("tenant was admitted without spec.dashboardQuota"))
+	}
 	if tenant.Labels[agentzv1alpha1.TenantOrganizationIDLabel] != organizationLabel {
 		base := tenant.DeepCopy()
 		if tenant.Labels == nil {
@@ -302,9 +305,11 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, tenant *agent
 		},
 	}
 	managerNamespace := ciliumlabels.NewLabel("io.kubernetes.pod.namespace", r.ManagerServiceAccountNamespace, ciliumlabels.LabelSourceK8s)
-	manager := ciliumpolicyapi.IngressRule{IngressCommonRule: ciliumpolicyapi.IngressCommonRule{
-		FromEndpoints: []ciliumpolicyapi.EndpointSelector{ciliumpolicyapi.NewESFromLabels(managerNamespace)},
-	}}
+	manager := ciliumpolicyapi.IngressRule{
+		IngressCommonRule: ciliumpolicyapi.IngressCommonRule{
+			FromEndpoints: []ciliumpolicyapi.EndpointSelector{ciliumpolicyapi.NewESFromLabels(managerNamespace)},
+		},
+	}
 	description := "Restrict tenant traffic and isolate agents from each other."
 	isolation := networkpolicy.Infrastructure(description, manager, workflowScheduleRunnerLabelKey)
 	agentRule := networkpolicy.AgentIngress(isolation, r.GatewayServiceAccountNamespace, r.GatewayServiceAccountName)

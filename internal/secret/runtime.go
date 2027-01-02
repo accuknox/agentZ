@@ -2,10 +2,16 @@ package secret
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"net/http"
 	"time"
 
+	"golang.org/x/oauth2"
+
+	"github.com/accuknox/agentz/internal/custody"
 	"github.com/accuknox/agentz/internal/oauth"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -52,9 +58,14 @@ func (StaticRecord) record() {}
 
 func (OAuthRecord) record() {}
 
-// SecretPath returns the stable namespace-scoped OpenBao path for one Agent secret key.
-func SecretPath(namespace, agentName, key string) string {
+// SecretPrefix returns the OpenBao path that holds every revision of one Agent secret key.
+func SecretPrefix(namespace, agentName, key string) string {
 	return namespace + "/agent-secrets/" + agentName + "/" + key
+}
+
+// SecretPath returns the OpenBao path of one revision of secret.
+func SecretPath(secret *agentzv1alpha1.Secret, revision string) string {
+	return SecretPrefix(secret.Namespace, secret.Spec.AgentRef.Name, secret.Spec.Key) + "/" + revision
 }
 
 // RecordType reads the generated Secret type enum from raw OpenBao data.
@@ -74,7 +85,9 @@ func RecordType(raw map[string]any) (agentzv1alpha1.SecretType, error) {
 // DecodeRecord decodes a controlled OpenBao runtime record into a generated type.
 func DecodeRecord[T Record](raw map[string]any) (T, error) {
 	var out T
-	payload, err := json.Marshal(raw)
+	fields := maps.Clone(raw)
+	delete(fields, custody.ReceiptField)
+	payload, err := json.Marshal(fields)
 	if err != nil {
 		return out, fmt.Errorf("marshal runtime record: %w", err)
 	}
@@ -97,4 +110,32 @@ func RecordData(record Record) (map[string]any, error) {
 		return nil, fmt.Errorf("decode secret runtime: %w", err)
 	}
 	return out, nil
+}
+
+// StoredOAuth reads and renews OAuth-backed Agent secrets.
+func StoredOAuth(client *http.Client) oauth.Stored[OAuthRecord] {
+	return oauth.Stored[OAuthRecord]{
+		Decode:  DecodeRecord[OAuthRecord],
+		Encode:  func(record OAuthRecord) (map[string]any, error) { return RecordData(record) },
+		Token:   func(record OAuthRecord) *oauth2.Token { return record.Token },
+		Renewal: func(record *OAuthRecord) **oauth.Renewal { return &record.Renewal },
+		Exchange: func(ctx context.Context, record OAuthRecord) (OAuthRecord, error) {
+			token, scopes, err := oauth.Refresh(ctx, client, oauth.AuthConfig{
+				TokenEndpoint: record.Config.TokenEndpoint,
+				Resource:      record.Config.Resource,
+				Scopes:        record.Config.Scopes,
+			}, record.Record)
+			if err != nil {
+				return record, err
+			}
+			record.Token, record.UpdatedAt = token, time.Now().UTC()
+			if len(scopes) > 0 {
+				record.Scopes = scopes
+			}
+			return record, nil
+		},
+		Revoke: func(ctx context.Context, record OAuthRecord) error {
+			return oauth.Revoke(ctx, client, record.Record)
+		},
+	}
 }

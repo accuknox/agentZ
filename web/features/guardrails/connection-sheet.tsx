@@ -1,17 +1,31 @@
 "use client"
 
 import { customAlphabet } from "nanoid"
-import { useId, useState, useTransition } from "react"
+import { useEffect, useEffectEvent, useId, useState, useTransition } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { useRouter } from "next/navigation"
-import { ChevronsUpDown, CircleAlert, Save } from "lucide-react"
+import { ChevronsUpDown, CircleAlert, MapPin, Save } from "lucide-react"
 import { toast } from "sonner"
 import { GuardrailProviderIcon, guardrailProviderLabels } from "./provider-shared"
-import type { GuardrailConnection } from "@/lib/gateway/client"
 import {
+  getGuardrailConnectionCredential,
+  getGuardrailConnectionReplacement,
+  type Credential,
+  type GuardrailConnection,
+} from "@/lib/gateway/client"
+import { browserCall, unwrap } from "@/lib/gateway/call"
+import {
+  cancelGuardrailCredentialAction,
+  prepareGuardrailCredentialAction,
   saveGuardrailConnectionAction,
+  submitGuardrailCredentialAction,
   type GuardrailActionScope,
+  type GuardrailCredentialSettings,
 } from "@/features/guardrails/actions"
+import { useSealedSubmission } from "@/features/credentials/use-sealed-submission"
+import { CredentialProgress } from "@/features/credentials/credential-progress"
+import { useCredentialStatus } from "@/features/credentials/use-credential-status"
+import { unconfirmedSave, useAttempt } from "@/hooks/use-attempt"
 import { zGuardrailConnectionInputWritable } from "@/lib/gateway/client/zod.gen"
 import { LoadingButton } from "@/components/interior/loading-button"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -140,6 +154,31 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
       connection?.name ?? `provider-${customAlphabet("abcdefghijklmnopqrstuvwxyz0123456789")(16)}`
   )
   const [advanced, setAdvanced] = useState(false)
+  const attempt = useAttempt()
+  const saveSealed = useSealedSubmission<GuardrailCredentialSettings>()
+  const [submitted, setSubmitted] = useState<Credential>()
+  const {
+    credential,
+    error: progressError,
+    recheck,
+    unresolved,
+  } = useCredentialStatus(
+    ["guardrail-credential", scope, connection?.name],
+    submitted,
+    (credentialId, signal) => {
+      const call = browserCall(scope, signal)
+      return unwrap<Credential>(
+        connection
+          ? getGuardrailConnectionReplacement({
+              ...call,
+              path: { name: connection.name, credentialId },
+            })
+          : getGuardrailConnectionCredential({ ...call, path: { credentialId } })
+      )
+    }
+  )
+  const [canceling, startCanceling] = useTransition()
+  const busy = pending || unresolved
   const form = useForm({
     resolver: zodResolver(connectionSchema),
     defaultValues: {
@@ -178,11 +217,42 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
   if (readOnly && !connection?.credentialsConfigured)
     credentialStatus = "No credentials configured."
 
+  function close() {
+    if (credential) {
+      void queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey[0] === "guardrail-resources",
+      })
+      router.refresh()
+    }
+    onClose()
+  }
+
+  const active = credential?.state === "active"
+  const finish = useEffectEvent(() => {
+    toast.success(connection ? "Provider credentials updated" : "Provider created")
+    close()
+  })
+  useEffect(() => {
+    if (active) finish()
+  }, [active])
+
+  function cancelSubmission(id: string) {
+    startCanceling(async () => {
+      const result = await cancelGuardrailCredentialAction(scope, connection?.name, id).catch(
+        () => undefined
+      )
+      if (!result || result.error) {
+        toast.error(result?.error.message ?? "The response was lost. Try again.")
+      }
+      await recheck()
+    })
+  }
+
   return (
     <Sheet
       open
       onOpenChange={(open) => {
-        if (!open && !pending) onClose()
+        if (!open && !pending) close()
       }}
     >
       <SheetContent size="half">
@@ -204,14 +274,52 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
           className="flex min-h-0 flex-1 flex-col"
           onSubmit={form.handleSubmit(
             (values) => {
-              if (readOnly || pending) return
+              if (readOnly || busy) return
               setError("")
               startTransition(async () => {
-                const result = await saveGuardrailConnectionAction(
-                  scope,
-                  values,
-                  connection !== undefined
-                )
+                const { credentials, ...settings } = values
+                if (scope.cluster && credentials) {
+                  // The credentials stay in this browser. Only their encrypted form is sent.
+                  const actions = {
+                    prepare: (id: string, settings: GuardrailCredentialSettings) =>
+                      prepareGuardrailCredentialAction(scope, id, settings),
+                    submit: (id: string, envelope: string) =>
+                      submitGuardrailCredentialAction(scope, connection?.name, id, envelope),
+                  }
+                  const sealed = await saveSealed(actions, {
+                    credential: credentials,
+                    expected: {
+                      configuration: {
+                        name: settings.name,
+                        provider: settings.provider,
+                        endpoint: settings.endpoint ?? "",
+                        region: settings.region ?? "",
+                        display_name: settings.displayName,
+                        description: settings.description ?? "",
+                      },
+                      installationId: scope.cluster.id,
+                      kind: "guardrail_connection",
+                      purpose: connection?.credentialsConfigured ? "replace" : "create",
+                      workspaceId: scope.workspaceId,
+                    },
+                    settings: { connection: settings, revision: connection?.revision },
+                  })
+                  if (sealed.error) {
+                    setError(sealed.error.message)
+                    return
+                  }
+                  toast.success("Encrypted credentials saved")
+                  setSubmitted(sealed.credential)
+                  return
+                }
+                const result = await saveGuardrailConnectionAction(scope, values, {
+                  operation: attempt(values),
+                  revision: connection?.revision,
+                }).catch(() => undefined)
+                if (!result) {
+                  setError(unconfirmedSave)
+                  return
+                }
                 if (result.error) {
                   setError(result.error.message)
                   return
@@ -247,7 +355,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                 </FieldLabel>
                 <Input
                   defaultValue={connection?.displayName}
-                  disabled={readOnly || pending}
+                  disabled={readOnly || busy}
                   id={`${idPrefix}-guardrail-provider-display`}
                   maxLength={128}
                   {...form.register("displayName")}
@@ -263,7 +371,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                   Service
                 </FieldLabel>
                 <Select
-                  disabled={readOnly || pending || connection !== undefined}
+                  disabled={readOnly || busy || connection !== undefined}
                   value={provider}
                   onValueChange={(value) => {
                     form.unregister(["credentials", "endpoint"])
@@ -301,7 +409,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                   </FieldLabel>
                   <Input
                     defaultValue={connection?.endpoint}
-                    disabled={readOnly || pending}
+                    disabled={readOnly || busy}
                     id={`${idPrefix}-guardrail-provider-endpoint`}
                     {...form.register("endpoint")}
                     placeholder="https://guardrails.example.com"
@@ -329,13 +437,14 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                       <Button
                         aria-expanded={regionOpen}
                         className="w-full justify-between font-normal"
-                        disabled={readOnly || pending}
+                        disabled={readOnly || busy}
                         id={`${idPrefix}-guardrail-provider-region`}
                         role="combobox"
                         type="button"
                         variant="outline"
                       >
-                        <span className="truncate">
+                        <MapPin aria-hidden data-icon="inline-start" />
+                        <span className="flex-1 truncate text-left">
                           {awsRegions.find(([value]) => value === region)?.[1] ?? region}
                           <span className="ml-2 text-muted-foreground">{region}</span>
                         </span>
@@ -344,7 +453,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                     </PopoverTrigger>
                     <PopoverContent align="start" className="w-(--radix-popover-trigger-width) p-0">
                       <Command>
-                        <CommandInput placeholder="Search AWS regions…" />
+                        <CommandInput placeholder="Search AWS regions..." />
                         <CommandList>
                           <CommandEmpty>No matching regions.</CommandEmpty>
                           <CommandGroup>
@@ -358,6 +467,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                                 }}
                                 value={`${label} ${value}`}
                               >
+                                <MapPin aria-hidden />
                                 <span className="min-w-0 flex-1">
                                   <span className="block">{label}</span>
                                   <span className="text-xs text-muted-foreground">{value}</span>
@@ -400,7 +510,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                             </FieldLabel>
                             <Input
                               autoComplete={field === "accessKeyId" ? "off" : "new-password"}
-                              disabled={pending}
+                              disabled={busy}
                               id={id}
                               type="password"
                               required={required}
@@ -426,7 +536,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                           <Textarea
                             autoComplete="off"
                             className="min-h-40 font-mono"
-                            disabled={pending}
+                            disabled={busy}
                             id={`${idPrefix}-guardrail-provider-secret`}
                             {...form.register("credentials.googleCredentialsJson", optional)}
                             placeholder="Paste supported Google ADC credential JSON"
@@ -436,7 +546,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                         ) : (
                           <Input
                             autoComplete="new-password"
-                            disabled={pending}
+                            disabled={busy}
                             id={`${idPrefix}-guardrail-provider-secret`}
                             {...form.register("credentials.apiKey", optional)}
                             type="password"
@@ -486,7 +596,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                             defaultValue={
                               connection?.endpoint !== accuknoxEndpoint ? connection?.endpoint : ""
                             }
-                            disabled={readOnly || pending}
+                            disabled={readOnly || busy}
                             id={`${idPrefix}-guardrail-provider-endpoint`}
                             {...form.register("endpoint")}
                             onInvalid={() => setAdvanced(true)}
@@ -507,7 +617,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                         </FieldLabel>
                         <Textarea
                           defaultValue={connection?.description}
-                          disabled={readOnly || pending}
+                          disabled={readOnly || busy}
                           id={`${idPrefix}-guardrail-provider-description`}
                           maxLength={2048}
                           {...form.register("description")}
@@ -535,7 +645,35 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
           </SheetBody>
           {!readOnly ? (
             <SheetFooter>
-              <LoadingButton pending={pending} pendingLabel="Saving…" type="submit">
+              {credential ? (
+                <div className="flex items-start justify-between gap-4">
+                  <div className="min-w-0 space-y-1" role="status">
+                    <CredentialProgress credential={credential} />
+                    <p className="text-sm text-muted-foreground">{credential.message}</p>
+                  </div>
+                  {credential.can_cancel ? (
+                    <Button
+                      disabled={canceling}
+                      onClick={() => cancelSubmission(credential.id)}
+                      type="button"
+                      variant="outline"
+                    >
+                      Cancel submission
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+              {progressError ? (
+                <p className="text-sm text-destructive" role="alert">
+                  Could not check progress. {progressError.message}
+                </p>
+              ) : null}
+              <LoadingButton
+                disabled={busy}
+                pending={pending}
+                pendingLabel="Saving..."
+                type="submit"
+              >
                 <Save data-icon="inline-start" />
                 {connection ? "Save changes" : "Add provider"}
               </LoadingButton>

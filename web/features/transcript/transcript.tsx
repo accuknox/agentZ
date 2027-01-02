@@ -125,7 +125,7 @@ export function TranscriptRow({
             >
               {row.isWaiting ? (
                 <span role="status" className="truncate text-muted-foreground">
-                  Waiting for the current step…
+                  Waiting for the current step...
                 </span>
               ) : (
                 <RelativeDateTime value={row.createdAt} />
@@ -484,7 +484,7 @@ function SubAgent({
       }
     >
       {history.status === "pending" ? (
-        <p className="text-xs text-muted-foreground">Loading transcript…</p>
+        <p className="text-xs text-muted-foreground">Loading transcript...</p>
       ) : history.status === "error" ? (
         <p className="text-xs text-destructive">{history.error.message}</p>
       ) : (

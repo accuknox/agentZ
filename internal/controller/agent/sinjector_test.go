@@ -57,7 +57,8 @@ func TestSinjectorRolloutAnnotationSurvivesReconcile(t *testing.T) {
 	agt.Annotations = map[string]string{"agent.example/keep": "yes"}
 	r := newTestReconciler(t, agentzv1alpha1.TenantSpec{}, agt)
 	tier := agentzv1alpha1.TierSpec{}
-	if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1, nil); err != nil {
+	err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1, nil, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	key := client.ObjectKey{Namespace: agt.Namespace, Name: sinjectorName(agt)}
@@ -70,7 +71,8 @@ func TestSinjectorRolloutAnnotationSurvivesReconcile(t *testing.T) {
 	if err := r.Update(t.Context(), dep); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1, nil); err != nil {
+	err = r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1, nil, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Get(t.Context(), key, dep); err != nil {

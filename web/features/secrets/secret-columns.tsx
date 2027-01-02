@@ -12,7 +12,7 @@ import {
   whileHidden,
 } from "@/components/admin-data-grid"
 import { cn } from "@/lib/utils"
-import { MoreHorizontal, Trash2 } from "lucide-react"
+import { CircleX, KeyRound, MoreHorizontal, Trash2 } from "lucide-react"
 import type { SecretListItem } from "@/lib/gateway/client"
 import { RelativeDateTime } from "@/components/ui/table"
 import { Status, statuses } from "@/components/status"
@@ -25,11 +25,14 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { UserAvatar } from "@/components/ui/avatar"
 import type { FormState } from "@/data/types"
+import { CredentialProgress } from "@/features/credentials/credential-progress"
+import { ReplaceSecretSheet } from "./replace-secret-sheet"
+import type { SecretSealing } from "./sealing"
 
 const secretColumnLayout = {
   key: { minWidth: 224, contentMaxWidth: 288 },
   type: { minWidth: 96, width: 96, hiddenBelow: "@3xl", fold: true },
-  status: { minWidth: 112, width: 112, hiddenBelow: "@md", fold: true },
+  status: { minWidth: 152, width: 152, hiddenBelow: "@md", fold: true },
   hosts: { minWidth: 192, contentMaxWidth: 320, hiddenBelow: "@4xl" },
   created_by: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },
   last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },
@@ -40,17 +43,19 @@ const secretColumnLayout = {
 export const secretRowId = (secret: SecretListItem) => secret.key
 
 type DeleteAction = (state: FormState, form: FormData) => Promise<FormState>
-const DeleteSecret = React.createContext<DeleteAction | undefined>(undefined)
+type Actions = { agentName: string; deleteAction?: DeleteAction; sealing?: SecretSealing }
+const SecretActionsContext = React.createContext<Actions>({ agentName: "" })
 
 export function SecretGrid({
+  agentName,
   deleteAction,
   emptyState,
   onSortingChange,
   pagination,
   rows,
+  sealing,
   sorting,
-}: {
-  deleteAction?: DeleteAction
+}: Actions & {
   emptyState: React.ReactNode
   onSortingChange: OnChangeFn<SortingState>
   pagination?: React.ReactNode
@@ -67,10 +72,10 @@ export function SecretGrid({
     getRowId: secretRowId,
     manualSorting: true,
     onSortingChange,
-    state: { sorting, columnVisibility: { actions: Boolean(deleteAction) } },
+    state: { sorting, columnVisibility: { actions: Boolean(deleteAction || sealing) } },
   })
   return (
-    <DeleteSecret value={deleteAction}>
+    <SecretActionsContext value={{ agentName, deleteAction, sealing }}>
       <AdminDataGrid
         ariaLabel="Secrets"
         emptyState={emptyState}
@@ -80,7 +85,7 @@ export function SecretGrid({
         rows={data}
         table={table}
       />
-    </DeleteSecret>
+    </SecretActionsContext>
   )
 }
 
@@ -95,8 +100,8 @@ const columns: ColumnDef<AdminTableFeatures, SecretListItem>[] = [
           {row.original.key}
         </span>
         <div className={cn("flex items-center gap-2", whileHidden(secretColumnLayout.type))}>
-          <span className={cn("flex", whileHidden(secretColumnLayout.status))}>
-            <Status {...statuses.secret[row.original.status]} message={row.original.message} />
+          <span className={cn("flex gap-2", whileHidden(secretColumnLayout.status))}>
+            <SecretStatus item={row.original} />
           </span>
           <span className="text-xs text-muted-foreground capitalize">{row.original.type}</span>
         </div>
@@ -114,7 +119,9 @@ const columns: ColumnDef<AdminTableFeatures, SecretListItem>[] = [
     accessorKey: "status",
     header: "Status",
     cell: ({ row }) => (
-      <Status {...statuses.secret[row.original.status]} message={row.original.message} />
+      <div className="flex flex-col gap-1">
+        <SecretStatus item={row.original} />
+      </div>
     ),
   },
   {
@@ -156,10 +163,24 @@ const columns: ColumnDef<AdminTableFeatures, SecretListItem>[] = [
   },
 ]
 
+function SecretStatus({ item }: { item: SecretListItem }) {
+  return (
+    <>
+      <Status {...statuses.secret[item.status]} message={item.message} />
+      <CredentialProgress credential={item.credential} />
+    </>
+  )
+}
+
 function SecretActions({ item }: { item: SecretListItem }) {
-  const deleteSecret = React.use(DeleteSecret)
-  const [open, setOpen] = React.useState(false)
-  if (!deleteSecret) return null
+  const { agentName, deleteAction, sealing } = React.use(SecretActionsContext)
+  const [open, setOpen] = React.useState<"cancel" | "delete" | "replace">()
+  const { credential } = item
+  const canReplace = sealing && item.type === "static" && credential?.state === "active"
+  const canCancel = sealing && credential?.can_cancel
+  const canDelete = deleteAction && credential?.state !== "removing"
+  if (!canReplace && !canCancel && !canDelete) return null
+  const close = () => setOpen(undefined)
 
   return (
     <div className="flex justify-end">
@@ -171,21 +192,60 @@ function SecretActions({ item }: { item: SecretListItem }) {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem variant="destructive" onSelect={() => setOpen(true)}>
-            <Trash2 />
-            Delete
-          </DropdownMenuItem>
+          {canReplace ? (
+            <DropdownMenuItem onSelect={() => setOpen("replace")}>
+              <KeyRound />
+              Replace value
+            </DropdownMenuItem>
+          ) : null}
+          {canCancel ? (
+            <DropdownMenuItem onSelect={() => setOpen("cancel")}>
+              <CircleX />
+              Cancel saved value
+            </DropdownMenuItem>
+          ) : null}
+          {canDelete ? (
+            <DropdownMenuItem variant="destructive" onSelect={() => setOpen("delete")}>
+              <Trash2 />
+              Delete
+            </DropdownMenuItem>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
-      <ConfirmDeleteDialog
-        open={open}
-        onOpenChange={setOpen}
-        title={`Delete ${item.key}?`}
-        description="Deleting this secret removes it permanently."
-        action={deleteSecret}
-        success="Secret deleted"
-        fields={{ key: item.key }}
-      />
+      {deleteAction ? (
+        <ConfirmDeleteDialog
+          open={open === "delete"}
+          onOpenChange={close}
+          title={`Delete ${item.key}?`}
+          description={
+            sealing
+              ? `The control plane revokes access to this secret immediately. If ${sealing.clusterName} is disconnected, agents there can keep using it until it reconnects.`
+              : "Deleting this secret removes it permanently."
+          }
+          action={deleteAction}
+          success={sealing ? "Secret removal requested" : "Secret deleted"}
+          fields={{ key: item.key }}
+        />
+      ) : null}
+      {sealing && credential ? (
+        <ConfirmDeleteDialog
+          open={open === "cancel"}
+          onOpenChange={close}
+          title={`Cancel the saved value for ${item.key}?`}
+          description={
+            credential.purpose === "replace"
+              ? "The encrypted value is discarded unless the cluster is already using it. The current value stays in use."
+              : "The encrypted value and its secret are discarded unless the cluster is already using them."
+          }
+          action={sealing.cancelAction.bind(null, agentName)}
+          confirm="Discard value"
+          success="Cancellation requested"
+          fields={{ id: credential.id }}
+        />
+      ) : null}
+      {sealing && open === "replace" ? (
+        <ReplaceSecretSheet agentName={agentName} item={item} onClose={close} sealing={sealing} />
+      ) : null}
     </div>
   )
 }

@@ -6,13 +6,31 @@ import { zodResolver } from "@hookform/resolvers/zod"
 import type { z } from "zod"
 import type { Route } from "next"
 import Link from "next/link"
+import { unstable_rethrow } from "next/navigation"
 import { useRouter } from "@bprogress/next/app"
+import { useAttempt, unconfirmedSave } from "@/hooks/use-attempt"
 import { startTransition, useActionState, useState } from "react"
-import { Box, CircleAlert, Code2, Layers, Plus, Wrench, BrickWallShield } from "lucide-react"
+import {
+  Box,
+  CircleAlert,
+  Code2,
+  Layers,
+  Plus,
+  Wrench,
+  BrickWallShield,
+  Plug,
+  Sparkles,
+} from "lucide-react"
 import { GuardrailProviderIcon } from "@/features/guardrails/provider-shared"
 import { ProviderIcon } from "@/features/inference/providers/provider-shared"
 import { renderMcpServerIcon } from "@/features/mcps/catalog"
-import { createWorkspaceAction, type CreateWorkspaceFormState } from "@/features/workspaces/actions"
+import {
+  clusterInheritanceAction,
+  createWorkspaceAction,
+  type CreateWorkspaceFormState,
+} from "@/features/workspaces/actions"
+import { queryOptions, skipToken, useQuery } from "@tanstack/react-query"
+import { ClusterSelect } from "@/components/cluster-select"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -25,7 +43,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import {
   Select,
@@ -42,6 +60,7 @@ import {
 import type { SelectedOrganizationResources, WorkspaceMemberCandidate } from "@/lib/gateway/client"
 import { zCreateWorkspaceRequest } from "@/lib/gateway/client/zod.gen"
 import type { getWorkspaceCreation } from "@/data/workspaces"
+import { hostedTarget } from "@/lib/resource-target"
 import { workspaceNameSchema } from "@/lib/validation/organization"
 import { toast } from "sonner"
 
@@ -51,13 +70,15 @@ type WorkspaceCreationResources = NonNullable<
 
 type WorkspaceFormProps = {
   candidates: WorkspaceMemberCandidate[]
+  placements: NonNullable<Awaited<ReturnType<typeof getWorkspaceCreation>>["placements"]>
   orgSlug: string
   resources: WorkspaceCreationResources
 }
 
 export function WorkspaceForm(props: WorkspaceFormProps) {
-  const { candidates, orgSlug, resources } = props
+  const { candidates, orgSlug, resources, placements } = props
 
+  const attempt = useAttempt()
   const router = useRouter()
   const [confirmationOpen, setConfirmationOpen] = useState(false)
   const form = useForm<z.infer<typeof zCreateWorkspaceRequest>>({
@@ -80,13 +101,25 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
       },
     },
   })
-  const [name, workspaceType, admins, inherited] = useWatch({
+  const [name, workspaceType, admins, inherited, installationId] = useWatch({
     control: form.control,
-    name: ["name", "type", "admin_member_ids", "selected_organization_resources"],
+    name: [
+      "name",
+      "type",
+      "admin_member_ids",
+      "selected_organization_resources",
+      "installation_id",
+    ],
   })
   const [state, formAction, pending] = useActionState<CreateWorkspaceFormState, FormData>(
     async (state, formData) => {
-      const result = await createWorkspaceAction(orgSlug, state, formData)
+      let result: CreateWorkspaceFormState
+      try {
+        result = await createWorkspaceAction(orgSlug, state, formData)
+      } catch (error) {
+        unstable_rethrow(error)
+        return { error: unconfirmedSave }
+      }
       if (result.href) {
         toast.success("Workspace created")
         router.push(result.href)
@@ -96,13 +129,36 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
     {}
   )
 
+  function changePlacement(target: string) {
+    const next = target === hostedTarget ? undefined : target
+    if (next === installationId) return
+    form.setValue("installation_id", next)
+    for (const { key } of inheritanceCategories)
+      form.setValue(`selected_organization_resources.${key}`, [])
+  }
+
+  const placement = placements.find((target) => target.id === installationId)
+  const inheritance = useQuery(
+    queryOptions({
+      queryKey: ["cluster-inheritance", orgSlug, installationId],
+      queryFn:
+        installationId === undefined
+          ? skipToken
+          : async () => {
+              const result = await clusterInheritanceAction(orgSlug, installationId)
+              if (result.kind === "error") throw new Error(result.error)
+              return result.options
+            },
+      retry: false,
+    })
+  )
   const adminOptions = candidates.map((candidate) => ({
     image: candidate.image,
     initials: (candidate.name || candidate.email).slice(0, 1).toUpperCase(),
     label: candidate.name ? `${candidate.name} (${candidate.email})` : candidate.email,
     value: candidate.member_id,
   }))
-  const resourceOptions = {
+  const hostedOptions = {
     guardrail_connections: resources.guardrail_connections.map((item) => ({
       iconElement: <GuardrailProviderIcon provider={item.provider} />,
       label: item.displayName,
@@ -133,6 +189,8 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
       })
     ),
   } satisfies Record<keyof SelectedOrganizationResources, MultiSelectDropdownOption[]>
+  // A Hosted resource can share a name with one on the cluster, so never mix them.
+  const resourceOptions = installationId ? clusterOptions(inheritance.data) : hostedOptions
   const errors = state.errors
 
   return (
@@ -145,7 +203,9 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
             return
           }
           const formData = new FormData()
+          formData.set("idempotency_key", attempt({ orgSlug, values }))
           formData.set("name", values.name)
+          if (values.installation_id) formData.set("installation_id", values.installation_id)
           formData.set("type", values.type ?? "general")
           for (const id of values.admin_member_ids) formData.append("admin_member_ids", id)
           for (const { field, key } of inheritanceCategories)
@@ -156,14 +216,6 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
         className="flex max-w-2xl flex-col gap-6 px-4 pb-6 md:px-6"
         id="workspace-form"
       >
-        {state.error ? (
-          <Alert variant="destructive">
-            <CircleAlert aria-hidden="true" />
-            <AlertTitle>Workspace could not be created</AlertTitle>
-            <AlertDescription>{state.error}</AlertDescription>
-          </Alert>
-        ) : null}
-
         <FieldGroup>
           <Controller
             name="type"
@@ -174,7 +226,10 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
                 <Select
                   name={field.name}
                   value={field.value}
-                  onValueChange={field.onChange}
+                  onValueChange={(value) => {
+                    if (value === "coding") changePlacement(hostedTarget)
+                    field.onChange(value)
+                  }}
                   disabled={pending}
                 >
                   <SelectTrigger
@@ -202,6 +257,31 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
               </Field>
             )}
           />
+          {workspaceType === "general" && placements.length > 0 && (
+            <Field>
+              <FieldLabel htmlFor="workspace-placement">Placement</FieldLabel>
+              <ClusterSelect
+                className="w-full"
+                clusters={placements.map(({ selectable, ...target }) => ({
+                  ...target,
+                  readOnly: !selectable,
+                }))}
+                describedBy="placement-help"
+                disabled={pending}
+                id="workspace-placement"
+                value={installationId}
+                onValueChange={changePlacement}
+              />
+              <FieldDescription id="placement-help">Placement is permanent.</FieldDescription>
+              {placement?.message && (
+                <Alert>
+                  <CircleAlert aria-hidden="true" />
+                  <AlertDescription>{placement.message}</AlertDescription>
+                </Alert>
+              )}
+            </Field>
+          )}
+
           <Controller
             name="name"
             control={form.control}
@@ -242,7 +322,7 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
                   onValueChangeAction={field.onChange}
                   options={adminOptions}
                   placeholder="No initial administrators"
-                  searchPlaceholder="Search active members…"
+                  searchPlaceholder="Search active members..."
                   value={field.value}
                   aria-describedby="workspace-admins-error"
                 />
@@ -253,35 +333,47 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
             )}
           />
 
-          <div className="grid gap-4 pt-2">
-            <h3 className="font-medium">Inherited organization resources</h3>
-            {inheritanceCategories.map(({ key, label }) => (
-              <Controller
-                key={key}
-                name={`selected_organization_resources.${key}`}
-                control={form.control}
-                render={({ field, fieldState }) => (
-                  <Field data-invalid={fieldState.invalid}>
-                    <FieldLabel htmlFor={`inherited-${key}`}>{label}</FieldLabel>
-                    <MultiSelectDropdown
-                      ref={field.ref}
-                      onBlurAction={field.onBlur}
-                      id={`inherited-${key}`}
-                      disabled={pending}
-                      onValueChangeAction={field.onChange}
-                      options={resourceOptions[key]}
-                      placeholder={`No ${label.toLowerCase()} selected`}
-                      searchPlaceholder={`Search ${label.toLowerCase()}...`}
-                      value={field.value}
-                      invalid={fieldState.invalid}
-                      aria-describedby={fieldState.invalid ? `inherited-${key}-error` : undefined}
-                    />
-                    <FieldError id={`inherited-${key}-error`} errors={[fieldState.error]} />
-                  </Field>
-                )}
-              />
-            ))}
-          </div>
+          {inheritance.error ? (
+            <Alert>
+              <CircleAlert aria-hidden="true" />
+              <AlertTitle>Inherited resources are unavailable</AlertTitle>
+              <AlertDescription>
+                {inheritance.error.message} You can create the workspace now and choose them later.
+              </AlertDescription>
+            </Alert>
+          ) : (
+            <div className="grid gap-4 pt-2">
+              <h3 className="font-medium">Inherited organization resources</h3>
+              {inheritanceCategories.map(({ key, label }) => (
+                <Controller
+                  key={key}
+                  name={`selected_organization_resources.${key}`}
+                  control={form.control}
+                  render={({ field, fieldState }) => (
+                    <Field data-invalid={fieldState.invalid}>
+                      <FieldLabel htmlFor={`inherited-${key}`}>{label}</FieldLabel>
+                      <MultiSelectDropdown
+                        ref={field.ref}
+                        onBlurAction={field.onBlur}
+                        id={`inherited-${key}`}
+                        disabled={pending || !resourceOptions}
+                        onValueChangeAction={field.onChange}
+                        options={resourceOptions?.[key] ?? []}
+                        placeholder={
+                          resourceOptions ? `No ${label.toLowerCase()} selected` : "Loading..."
+                        }
+                        searchPlaceholder={`Search ${label.toLowerCase()}...`}
+                        value={field.value}
+                        invalid={fieldState.invalid}
+                        aria-describedby={fieldState.invalid ? `inherited-${key}-error` : undefined}
+                      />
+                      <FieldError id={`inherited-${key}-error`} errors={[fieldState.error]} />
+                    </Field>
+                  )}
+                />
+              ))}
+            </div>
+          )}
         </FieldGroup>
 
         <div className="flex flex-wrap justify-end gap-2">
@@ -314,6 +406,12 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
                 <dd>{workspaceType === "coding" ? "Coding" : "General purpose"}</dd>
               </div>
               <div className="grid gap-1 sm:grid-cols-[10rem_1fr]">
+                <dt className="text-muted-foreground">Placement</dt>
+                <dd>
+                  {installationId ? `Cluster · ${placement?.name ?? installationId}` : "Hosted"}
+                </dd>
+              </div>
+              <div className="grid gap-1 sm:grid-cols-[10rem_1fr]">
                 <dt className="text-muted-foreground">Administrators</dt>
                 <dd>
                   {admins.length === 0
@@ -333,6 +431,13 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
               </div>
             </dl>
           </div>
+          {state.error ? (
+            <Alert variant="destructive">
+              <CircleAlert aria-hidden="true" />
+              <AlertTitle>Workspace could not be created</AlertTitle>
+              <AlertDescription>{state.error}</AlertDescription>
+            </Alert>
+          ) : null}
           <DialogFooter>
             <DialogClose asChild>
               <Button disabled={pending} type="button" variant="outline">
@@ -341,7 +446,7 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
             </DialogClose>
             <LoadingButton
               pending={pending}
-              pendingLabel="Creating…"
+              pendingLabel="Creating..."
               data-dialog-submit
               form="workspace-form"
               type="submit"
@@ -354,6 +459,25 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
       </Dialog>
     </>
   )
+}
+
+type ClusterInheritance = Extract<
+  Awaited<ReturnType<typeof clusterInheritanceAction>>,
+  { kind: "ready" }
+>["options"]
+
+function clusterOptions(options: ClusterInheritance | undefined) {
+  if (!options) return
+  const withIcon = (key: keyof ClusterInheritance, icon: typeof Box) =>
+    options[key].map((option) => ({ ...option, icon }))
+  return {
+    guardrail_connections: withIcon("guardrail_connections", BrickWallShield),
+    guardrail_policies: withIcon("guardrail_policies", BrickWallShield),
+    skills: withIcon("skills", Wrench),
+    sandboxes: withIcon("sandboxes", Box),
+    mcp_connections: withIcon("mcp_connections", Plug),
+    inference_providers: withIcon("inference_providers", Sparkles),
+  }
 }
 
 const inheritanceCategories = [

@@ -42,7 +42,10 @@ type copilotStudioClaims struct {
 	Version       string `json:"ver"`
 }
 
-var errCopilotStudioPolicy = errors.New("policy cannot protect Copilot Studio tool calls")
+var (
+	errCopilotStudioPolicy  = errors.New("policy cannot protect Copilot Studio tool calls")
+	errCopilotStudioRevoked = errors.New("the agent was disconnected during its evaluation")
+)
 
 type copilotStudioPageScope struct {
 	OrganizationID string `json:"organization_id"`
@@ -156,15 +159,11 @@ func (s *Service) ListCopilotStudioAgents(w http.ResponseWriter, r *http.Request
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("integration belongs to another workspace")))
 		return
 	}
-	scope := authorization.Scope{
-		OrganizationID: access.organizationID,
-		WorkspaceID:    access.workspaceID,
-	}
 	rows, err := s.db.queries.GatewayListCopilotStudioAgents(r.Context(), gatewaydb.GatewayListCopilotStudioAgentsParams{
 		IntegrationID:  id,
 		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
-		Administer:     access.effective.CanAdminister(scope),
+		Administer:     access.effective.CanAdminister(access.scope()),
 		UserID:         access.userID,
 		CursorSet:      set,
 		CursorID:       cursor.ID,
@@ -212,45 +211,43 @@ func (s *Service) copilotStudioAdministrator(ctx context.Context) (resourceAcces
 	if apiErr != nil {
 		return access, apiErr
 	}
-	scope := authorization.Scope{
-		OrganizationID: access.organizationID,
-		WorkspaceID:    access.workspaceID,
-	}
-	if !access.effective.CanAdminister(scope) {
+	if !access.effective.CanAdminister(access.scope()) {
 		return access, resourceForbidden(errors.New("workspace administrator access is required"))
 	}
 	return access, nil
 }
 
 func (s *Service) copilotStudioAccess(ctx context.Context) (resourceAccess, *apiutil.APIError) {
-	access := resourceAccess{}
 	claims, apiErr := externalWorkspaceClaims(ctx)
 	if apiErr != nil {
-		return access, apiErr
+		return resourceAccess{}, apiErr
 	}
 	effective, err := authorization.New(s.db.queries).Resolve(ctx, authorization.Subject{
 		UserID:         claims.UserID,
 		OrganizationID: claims.OrganizationID,
 	})
 	if err != nil {
-		return access, apiutil.RequestFailed(err)
+		return resourceAccess{}, apiutil.RequestFailed(err)
 	}
 	capabilities := resourceCapabilities(effective, claims.OrganizationID, claims.WorkspaceID)
 	if claims.WorkspaceID == "" || !capabilities.externalAgent.Read {
-		return access, resourceForbidden(errors.New("external use permission is required"))
+		return resourceAccess{}, resourceForbidden(errors.New("external use permission is required"))
 	}
-	namespace, _, apiErr := s.resolveResourceScope(ctx, claims.OrganizationID, claims.WorkspaceID, "Copilot Studio")
-	if apiErr != nil {
-		return access, apiErr
-	}
-	return resourceAccess{
+	access := resourceAccess{
 		userID:         claims.UserID,
 		organizationID: claims.OrganizationID,
 		workspaceID:    claims.WorkspaceID,
-		namespace:      namespace,
-		authorized:     true,
 		effective:      effective,
-	}, nil
+	}
+	workspace, apiErr := s.placeWorkspace(ctx, &access, "Copilot Studio")
+	if apiErr != nil {
+		return resourceAccess{}, apiErr
+	}
+	if workspace.InstallationID.Valid {
+		return resourceAccess{}, targetUnsupported(errors.New("workspace must be Hosted to use Copilot Studio"))
+	}
+	access.authorized = true
+	return access, nil
 }
 
 func (s *Service) saveCopilotStudioIntegration(w http.ResponseWriter, r *http.Request, id string) {
@@ -563,6 +560,10 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 	err = s.storeCopilotStudioObservation(
 		recordCtx, integration, registered.ExternalAgent, input, messages, result, decision, correlation, body,
 	)
+	if errors.Is(err, errCopilotStudioRevoked) {
+		http.Error(w, "Agent is disconnected", http.StatusForbidden)
+		return
+	}
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -728,7 +729,13 @@ func (s *Service) storeCopilotStudioObservation(ctx context.Context, integration
 	if event == "" {
 		event = uuid.NewString()
 	}
-	step := sha256.Sum256(append(trace[:], []byte(event)...))
+	// Microsoft can repeat a callback after losing its reply. A repeat adds
+	// evidence only if it was decided differently.
+	outcome, err := json.Marshal([]any{input.ToolDefinition, input.InputValues, decision, result.Revision})
+	if err != nil {
+		return err
+	}
+	step := sha256.Sum256(slices.Concat(trace[:], []byte(event), outcome))
 	messages, err := json.Marshal(conversation)
 	if err != nil {
 		return err
@@ -782,7 +789,7 @@ func (s *Service) storeCopilotStudioObservation(ctx context.Context, integration
 	tool.SpanClass = "tool"
 	tool.SpanID = step[:8]
 	tool.ParentSpanID = root[:8]
-	tool.ToolCallID = event
+	tool.ToolCallID = event + ":" + hex.EncodeToString(step[:8])
 	tool.InputMessages = []byte("null")
 	tool.ToolArguments = arguments
 	tool.OperationName = "allow_tool"
@@ -822,6 +829,17 @@ func (s *Service) storeCopilotStudioObservation(ctx context.Context, integration
 		return err
 	}
 	defer tx.Rollback(ctx)
+	current, err := gatewaydb.New(tx).GatewayGetCopilotStudioAgent(ctx, gatewaydb.GatewayGetCopilotStudioAgentParams{
+		IntegrationID: integration.ID,
+		AgentID:       metadata.Agent.Id,
+	})
+	replaced := err == nil && current.ExternalAgent.ClientID != agent.ClientID
+	if errors.Is(err, pgx.ErrNoRows) || replaced {
+		return errCopilotStudioRevoked
+	}
+	if err != nil {
+		return err
+	}
 	q := observerdb.New(tx)
 	q.InsertNativeAppOperation(ctx, rows).QueryRow(func(_ int, _ int64, next error) {
 		err = errors.Join(err, next)

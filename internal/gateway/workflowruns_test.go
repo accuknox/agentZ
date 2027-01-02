@@ -165,7 +165,14 @@ func TestRetriedRunSkipsEditedInputContract(t *testing.T) {
 	agent := &agentzv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: testWorkspaceNS},
 	}
-	g := newStepsGateway(t, helperUser, agent)
+	g := newStepsGateway(t, helperUser, agent, &agentzv1alpha1.Workflow{
+		Spec: agentzv1alpha1.WorkflowSpec{AgentName: "helper", WorkflowName: "triage"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "helper.triage",
+			Namespace: testWorkspaceNS,
+			UID:       "workflow",
+		},
+	})
 	routes := []retriedRunRoute{
 		{path: "run", key: "\nclick-1", timeout: defaultRunTimeoutSeconds},
 		{

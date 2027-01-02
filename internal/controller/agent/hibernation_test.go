@@ -16,12 +16,16 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/resources"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -32,6 +36,20 @@ const (
 	// machine.
 	requeueSlack = 10 * time.Second
 )
+
+func TestPodLabels(t *testing.T) {
+	t.Parallel()
+	agent := &agentzv1alpha1.Agent{}
+	for _, pod := range []labels.Set{selectorLabels(agent), sinjectorSelectorLabels(agent)} {
+		if !PodLabels.Matches(pod) {
+			t.Errorf("missing managed pod %v", pod)
+		}
+		delete(pod, "agentz.accuknox.com/managed")
+		if PodLabels.Matches(pod) {
+			t.Errorf("watching unmanaged pod %v", pod)
+		}
+	}
+}
 
 type fakeBao struct {
 	provisions atomic.Int32
@@ -100,10 +118,12 @@ func newHibernation(t *testing.T, idle time.Duration) *hibernation {
 	t.Helper()
 	tier := tierSpec(5, "10m", "256Mi", "1Gi", "")
 	tier.Agents.IdleTimeout = metav1.Duration{Duration: idle}
-	agt := testAgent(agentzv1alpha1.AgentSpec{SandboxRef: agentzv1alpha1.ResourceReference{
-		Scope: agentzv1alpha1.ResourceScopeOrganisation,
-		Name:  "sandbox",
-	}})
+	agt := testAgent(agentzv1alpha1.AgentSpec{
+		SandboxRef: agentzv1alpha1.ResourceReference{
+			Scope: agentzv1alpha1.ResourceScopeOrganisation,
+			Name:  "sandbox",
+		},
+	})
 	model := agentzv1alpha1.InferenceModelRef{
 		Scope:    agentzv1alpha1.ResourceScopeOrganisation,
 		Provider: "openai",
@@ -120,10 +140,12 @@ func newHibernation(t *testing.T, idle time.Duration) *hibernation {
 		},
 		&agentzv1alpha1.Sandbox{
 			ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: tenantName},
-			Spec: agentzv1alpha1.SandboxSpec{Inference: agentzv1alpha1.SandboxInference{
-				Models:       []agentzv1alpha1.InferenceModelRef{model},
-				DefaultModel: model,
-			}},
+			Spec: agentzv1alpha1.SandboxSpec{
+				Inference: agentzv1alpha1.SandboxInference{
+					Models:       []agentzv1alpha1.InferenceModelRef{model},
+					DefaultModel: model,
+				},
+			},
 			Status: environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "", testEnvironment),
 		},
 		agt,
@@ -193,6 +215,7 @@ func (h *hibernation) reconcile() ctrl.Result {
 		h.updateDeployment(name, func(dep *appsv1.Deployment) {
 			dep.Status.ObservedGeneration = dep.Generation
 			dep.Status.Replicas = *dep.Spec.Replicas
+			dep.Status.UpdatedReplicas = *dep.Spec.Replicas
 			dep.Status.ReadyReplicas = *dep.Spec.Replicas
 		})
 	}
@@ -598,13 +621,15 @@ func TestRenewalDuringSleepFindsMark(t *testing.T) {
 func TestWakeWaitsForSleepToFinish(t *testing.T) {
 	t.Parallel()
 	oldPod := func(h *hibernation) *corev1.Pod {
-		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-			Name:              "agent-old",
-			Namespace:         tenantName,
-			Labels:            selectorLabels(h.agent),
-			Finalizers:        []string{"test/terminating"},
-			CreationTimestamp: metav1.Now(),
-		}}
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "agent-old",
+				Namespace:         tenantName,
+				Labels:            selectorLabels(h.agent),
+				Finalizers:        []string{"test/terminating"},
+				CreationTimestamp: metav1.Now(),
+			},
+		}
 	}
 	cases := map[string]stoppingCase{
 		"scale-down not yet observed": {
@@ -728,7 +753,7 @@ func TestWakeProgress(t *testing.T) {
 			want: agentzv1alpha1.ReasonScheduling,
 		},
 		"no node for too long": {
-			pods: []corev1.Pod{unschedulable(unschedulableLimit)},
+			pods: []corev1.Pod{unschedulable(resources.UnschedulableLimit)},
 			want: agentzv1alpha1.ReasonWakeFailed,
 		},
 		"just bound": {
@@ -770,7 +795,7 @@ func TestWakeProgress(t *testing.T) {
 			want:   agentzv1alpha1.ReasonScheduling,
 		},
 		"no node for the sinjector for too long": {
-			sinjector: []corev1.Pod{unschedulable(unschedulableLimit)},
+			sinjector: []corev1.Pod{unschedulable(resources.UnschedulableLimit)},
 			want:      agentzv1alpha1.ReasonWakeFailed,
 		},
 		"sinjector ready long before the Agent": {
@@ -781,7 +806,7 @@ func TestWakeProgress(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			got, cause := wakeProgress(tc.pods, tc.sinjector, tc.failed, now)
+			got, _, cause := wakeProgress(tc.pods, tc.sinjector, tc.failed, now)
 			if got != tc.want {
 				t.Fatalf("wakeProgress() = %s, want %s", got, tc.want)
 			}
@@ -895,6 +920,64 @@ func TestRetryFailedWake(t *testing.T) {
 	}
 }
 
+// TestShortageExplainsFailedStart gives a new Agent and a waking one the same
+// cause when no node takes the pod in time, and keeps it while they stay failed.
+func TestShortageExplainsFailedStart(t *testing.T) {
+	t.Parallel()
+	for name, asleep := range map[string]bool{"new": false, "waking": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHibernation(t, idleTimeout)
+			h.settle()
+			if asleep {
+				h.sleep()
+				h.renewAgo(0)
+			}
+			since := metav1.NewTime(time.Now().Add(-resources.UnschedulableLimit))
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "agent-new",
+					Namespace:         tenantName,
+					Labels:            selectorLabels(h.agent),
+					CreationTimestamp: since,
+				},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{
+						Name: "main",
+						Resources: corev1.ResourceRequirements{
+							Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("4Gi")},
+						},
+					}},
+				},
+				Status: corev1.PodStatus{
+					Phase: corev1.PodPending,
+					Conditions: []corev1.PodCondition{{
+						Type:               corev1.PodScheduled,
+						Status:             corev1.ConditionFalse,
+						Reason:             corev1.PodReasonUnschedulable,
+						Message:            "0/3 nodes are available: 3 Insufficient memory.",
+						LastTransitionTime: since,
+					}},
+				},
+			}
+			h.updateDeployment(h.agent.Name, func(dep *appsv1.Deployment) { dep.Status.ReadyReplicas = 0 })
+			h.step()
+			if err := h.c.Create(t.Context(), pod); err != nil {
+				t.Fatal(err)
+			}
+			const want = "Insufficient memory to start this agent. Requested 4 GiB. Ask an administrator to add capacity."
+			for range 2 {
+				h.step()
+				degraded := h.condition(agentzv1alpha1.ConditionTypeDegraded)
+				failed := degraded.Status == metav1.ConditionTrue && degraded.Reason == agentzv1alpha1.ReasonWakeFailed
+				if !failed || degraded.Message != want {
+					t.Fatalf("Degraded = %+v, want %q", degraded, want)
+				}
+			}
+		})
+	}
+}
+
 // TestChatStepsKeepAgentAndProxyAwakeUntilHandoff wakes the Agent and its
 // proxy for active chat steps.
 func TestChatStepsKeepAgentAndProxyAwakeUntilHandoff(t *testing.T) {
@@ -929,4 +1012,112 @@ func TestChatStepsKeepAgentAndProxyAwakeUntilHandoff(t *testing.T) {
 	h.renewAgo(expired)
 	h.settle()
 	h.assertReplicas(0)
+}
+
+// TestStagedAgentStaysInert leaves an Agent alone until its creation is
+// confirmed, since the control plane may still give up on it.
+func TestStagedAgentStaysInert(t *testing.T) {
+	h := newHibernation(t, idleTimeout)
+	h.agent.Annotations = map[string]string{"agentz.accuknox.com/stage": "operation.digest"}
+	if !configuration.Staged(h.agent) {
+		t.Fatal("the fixture is not staged")
+	}
+	if err := h.c.Update(t.Context(), h.agent); err != nil {
+		t.Fatal(err)
+	}
+	if result := h.step(); !result.IsZero() {
+		t.Fatalf("reconcile = %v", result)
+	}
+	lists := []client.ObjectList{
+		&corev1.PersistentVolumeClaimList{}, &corev1.ServiceAccountList{},
+		&appsv1.DeploymentList{}, &batchv1.JobList{}, &coordinationv1.LeaseList{},
+	}
+	for _, list := range lists {
+		if err := h.c.List(t.Context(), list, client.InNamespace(h.agent.Namespace)); err != nil {
+			t.Fatal(err)
+		}
+		if n := meta.LenList(list); n != 0 {
+			t.Errorf("staged agent owns %d objects in %T", n, list)
+		}
+	}
+	if n := h.bao.provisions.Load(); n != 0 {
+		t.Errorf("staged agent provisioned OpenBao %d times", n)
+	}
+}
+
+type outgoingPodCase struct {
+	start    func(*testing.T, time.Duration) *hibernation
+	outgoing metav1.ConditionStatus
+	reason   string
+}
+
+type outgoingPodStage struct {
+	name   string
+	apply  func(*appsv1.Deployment)
+	ready  metav1.ConditionStatus
+	reason string
+}
+
+// TestOutgoingPodIsNotReady keeps an Agent on a customer cluster unready through
+// a rollout, while the Deployment still counts the pod it is about to stop. On
+// Hosted that pod counts as ready.
+func TestOutgoingPodIsNotReady(t *testing.T) {
+	t.Parallel()
+	tests := map[string]outgoingPodCase{
+		"hosted": {newHibernation, metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady},
+		"customer cluster": {
+			start:    newWorkerHibernation,
+			outgoing: metav1.ConditionFalse,
+			reason:   agentzv1alpha1.ReasonDeploymentNotReady,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := tc.start(t, idleTimeout)
+			h.settle()
+			stages := []outgoingPodStage{
+				{
+					name:   "running",
+					apply:  func(*appsv1.Deployment) {},
+					ready:  metav1.ConditionTrue,
+					reason: agentzv1alpha1.ReasonDeploymentReady,
+				},
+				{
+					name:   "changed",
+					apply:  func(dep *appsv1.Deployment) { dep.Generation++ },
+					ready:  tc.outgoing,
+					reason: tc.reason,
+				},
+				{
+					name: "stopping",
+					apply: func(dep *appsv1.Deployment) {
+						dep.Status.ObservedGeneration, dep.Status.UpdatedReplicas = dep.Generation, 0
+					},
+					ready:  tc.outgoing,
+					reason: tc.reason,
+				},
+				{
+					name:   "stopped",
+					apply:  func(dep *appsv1.Deployment) { dep.Status.ReadyReplicas = 0 },
+					ready:  metav1.ConditionFalse,
+					reason: agentzv1alpha1.ReasonDeploymentNotReady,
+				},
+				{
+					name:   "replaced",
+					apply:  func(dep *appsv1.Deployment) { dep.Status.UpdatedReplicas, dep.Status.ReadyReplicas = 1, 1 },
+					ready:  metav1.ConditionTrue,
+					reason: agentzv1alpha1.ReasonDeploymentReady,
+				},
+			}
+			for _, stage := range stages {
+				h.updateDeployment(h.agent.Name, stage.apply)
+				h.step()
+				ready := h.condition(agentzv1alpha1.ConditionTypeReady)
+				if ready.Status != stage.ready || ready.Reason != stage.reason {
+					t.Fatalf("%s: Ready = %+v, want %s %s", stage.name, ready, stage.ready, stage.reason)
+				}
+			}
+		})
+	}
 }

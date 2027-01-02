@@ -3,7 +3,11 @@ import * as React from "react"
 import { cn } from "@/lib/utils"
 export { RelativeDateTime } from "@/components/relative-date-time"
 
-function Table({ className, ...props }: React.ComponentProps<"table">) {
+function Table({
+  className,
+  pageGutters,
+  ...props
+}: React.ComponentProps<"table"> & { pageGutters?: boolean }) {
   return (
     <div
       data-slot="table-container"
@@ -13,6 +17,7 @@ function Table({ className, ...props }: React.ComponentProps<"table">) {
         data-slot="table"
         className={cn(
           "w-max min-w-full table-auto caption-bottom text-sm [&_thead_tr]:bg-muted/25 [&_thead_tr:hover]:bg-muted/25",
+          pageGutters && "md:[&_tr>:first-child]:pl-6 md:[&_tr>:last-child]:pr-6",
           className
         )}
         {...props}

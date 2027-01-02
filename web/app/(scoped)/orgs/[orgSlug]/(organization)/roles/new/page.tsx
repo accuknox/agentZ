@@ -1,3 +1,4 @@
+import { FormVisit } from "@/components/form-visit"
 import { RoleEditorSkeleton } from "@/features/roles/role-skeletons"
 import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
@@ -32,7 +33,9 @@ async function NewRoleContent({ params }: PageProps<"/orgs/[orgSlug]/roles/new">
   return (
     <>
       <RememberRoute />
-      <RoleEditor data={data} />
+      <FormVisit>
+        <RoleEditor data={data} />
+      </FormVisit>
     </>
   )
 }

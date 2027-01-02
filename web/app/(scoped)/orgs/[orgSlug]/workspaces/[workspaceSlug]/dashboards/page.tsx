@@ -10,8 +10,8 @@ import { Suspense, type ComponentProps } from "react"
 import * as z from "zod"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import {
-  getDashboardCachedQuery,
-  listDashboardsCachedQuery,
+  getDashboardQuery,
+  listDashboardsQuery,
   queryDashboardInitial,
 } from "@/data/dashboard.queries"
 import { resolveWorkspace } from "@/data/workspaces"
@@ -52,7 +52,7 @@ async function DashboardContent({
   if (scope.kind !== "ready" || scope.workspace.type === "coding") notFound()
   const parsed = searchSchema.safeParse(await searchParams)
   const search = parsed.success ? parsed.data : {}
-  const listed = await listDashboardsCachedQuery(scope.workspace.id)
+  const listed = await listDashboardsQuery(scope.workspace.id)
   if (listed.error)
     return (
       <AdministrationState
@@ -87,11 +87,7 @@ async function DashboardContent({
         dashboard.agent_name === search.agent_name && dashboard.name === search.dashboard_name
     ) ?? listed.dashboards.at(0)
   if (!selected) return <AdministrationState kind="empty" title="No dashboards" />
-  const loaded = await getDashboardCachedQuery(
-    scope.workspace.id,
-    selected.agent_name,
-    selected.name
-  )
+  const loaded = await getDashboardQuery(scope.workspace.id, selected.agent_name, selected.name)
   if (loaded.error)
     return (
       <AdministrationState
@@ -107,17 +103,19 @@ async function DashboardContent({
   const to = search.to ?? now.endOf("day").toISOString()
   const workspacePath = `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`
   return (
-    <Suspense fallback={<DashboardSkeleton dashboard={loaded.dashboard} />}>
+    <>
       <RememberRoute />
-      <DashboardData
-        dashboard={loaded.dashboard}
-        dashboards={listed.dashboards}
-        from={from}
-        to={to}
-        workspaceId={scope.workspace.id}
-        workspacePath={workspacePath}
-      />
-    </Suspense>
+      <Suspense fallback={<DashboardSkeleton dashboard={loaded.dashboard} />}>
+        <DashboardData
+          dashboard={loaded.dashboard}
+          dashboards={listed.dashboards}
+          from={from}
+          to={to}
+          workspaceId={scope.workspace.id}
+          workspacePath={workspacePath}
+        />
+      </Suspense>
+    </>
   )
 }
 
@@ -132,6 +130,7 @@ async function DashboardData(
     props.dashboard.name,
     props.from,
     props.to,
+    props.dashboard.revision,
     maxPoints
   )
   return (
@@ -140,6 +139,7 @@ async function DashboardData(
         props.workspaceId,
         props.dashboard.agent_name,
         props.dashboard.name,
+        props.dashboard.revision,
         props.from,
         props.to,
       ])}

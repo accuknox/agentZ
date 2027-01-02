@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { useRouter } from "next/navigation"
-import { Button } from "@/components/ui/button"
+import { FeatureButton } from "@/components/cluster-features"
 import { Input } from "@/components/ui/input"
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import {
@@ -11,11 +11,17 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion"
-import { reauthenticateMcpAction } from "@/features/mcps/actions"
+import {
+  reauthenticateMcpAction,
+  restartMcpSignInAction,
+  type McpResult,
+} from "@/features/mcps/actions"
+import { useProviderSignIn } from "@/features/credentials/use-provider-sign-in"
 import { useOAuthPopup } from "@/lib/use-oauth-popup"
-import { queryOptions, useQuery } from "@tanstack/react-query"
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CircleAlert, FingerprintPattern } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Button } from "@/components/ui/button"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { browserCall } from "@/lib/gateway/call"
 import {
@@ -26,10 +32,16 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
+import { Status, statuses } from "@/components/status"
+import { CredentialProgress } from "@/features/credentials/credential-progress"
+import { useSealedSubmission } from "@/features/credentials/use-sealed-submission"
 import { McpDetailsSkeleton } from "./mcp-sheet-skeleton"
+import { credentialDestination, type McpReplacement, type McpSealing } from "./sealing"
 import {
   getMcpConnection,
   type McpConnectionAuthLocation,
+  type McpConnectionDetail,
+  type Error as GatewayError,
   type ResourceScope,
 } from "@/lib/gateway/client"
 
@@ -57,55 +69,206 @@ function DetailRow({ label, value }: { label: string; value: React.ReactNode }) 
   )
 }
 
+function DiscoveredTools({ connection }: { connection: McpConnectionDetail }) {
+  const { message, tool_catalog_ready: ready, tools } = connection
+  return (
+    <section className="space-y-3">
+      <h2 className="text-sm font-medium">Discovered tools</h2>
+      {ready ? null : (
+        <p className="text-sm text-muted-foreground">
+          {tools.length > 0
+            ? `These tools are from the last successful discovery and may be out of date. ${message}`
+            : `Could not read this server's tools. ${message}`}
+        </p>
+      )}
+      {ready && tools.length === 0 ? (
+        <p className="text-sm text-muted-foreground">This server offers no tools.</p>
+      ) : null}
+      {tools.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {tools.map((tool) => (
+            <span
+              key={tool.name}
+              className="inline-flex items-center rounded-md bg-secondary px-2 py-1 text-xs text-secondary-foreground"
+            >
+              {tool.name}
+            </span>
+          ))}
+        </div>
+      ) : null}
+    </section>
+  )
+}
+
 export function McpViewSheet({
   name,
   open,
   onOpenChangeAction,
+  installationId,
   organizationId,
   scope,
+  sealing,
   workspaceId,
 }: {
   name: string
   open: boolean
   onOpenChangeAction: (open: boolean) => void
+  installationId?: string
   organizationId: string
   scope: ResourceScope
+  /** Set for the organization's own cluster. */
+  sealing?: McpSealing
   workspaceId?: string
 }) {
   const router = useRouter()
+  const queryClient = useQueryClient()
   const [token, setToken] = React.useState("")
+  // The credential in use when the person started entering the token.
+  const [replaces, setReplaces] = React.useState("")
+  const [savedId, setSavedId] = React.useState("")
   const [clientId, setClientId] = React.useState("")
   const [clientSecret, setClientSecret] = React.useState("")
-  const [error, setError] = React.useState("")
+  const [error, setError] = React.useState<Pick<GatewayError, "message" | "code">>()
   const [success, setSuccess] = React.useState(false)
   const [pending, startTransition] = React.useTransition()
   const popup = useOAuthPopup("mcp-reauthenticate")
-  const query = useQuery(
-    queryOptions({
-      enabled: open,
-      queryKey: ["mcp-connection", organizationId, workspaceId, scope, name],
-      queryFn: async ({ signal }) => {
-        const result = await getMcpConnection({
-          baseUrl: await getGatewayBaseURL(signal),
-          path: { name },
-          query: { scope },
-          ...browserCall({ organizationId, workspaceId }, signal),
-        })
-        if (result.error) {
-          throw new Error(result.error.message)
-        }
+  const target = { installationId, organizationId, workspaceId }
+  const signIn = useProviderSignIn(target)
+  const saveSealed = useSealedSubmission<McpReplacement>()
+  const connectionQuery = queryOptions({
+    enabled: open,
+    queryKey: ["mcp-connection", organizationId, workspaceId ?? installationId, scope, name],
+    queryFn: async ({ signal }) => {
+      const result = await getMcpConnection({
+        baseUrl: await getGatewayBaseURL(signal),
+        path: { name },
+        query: { scope },
+        ...browserCall({ installationId, organizationId, workspaceId }, signal),
+      })
+      if (result.error) {
+        throw new Error(result.error.message)
+      }
 
-        return result.data
+      return result.data
+    },
+    refetchInterval: ({ state: { data } }) =>
+      sealing &&
+      data &&
+      (data.status === "Accepted" || (data.credential && data.credential.state !== "active"))
+        ? 3000
+        : false,
+    retry: false,
+    staleTime: 30_000,
+  })
+  const query = useQuery(connectionQuery)
+
+  async function reauthenticate(
+    connection: McpConnectionDetail,
+    expectedRevision: string
+  ): Promise<McpResult> {
+    const { bearer, oauth } = connection.auth
+    if (oauth) {
+      const { location = {}, ...settings } = oauth
+      return signIn({
+        client:
+          clientId && clientSecret
+            ? { client_id: clientId, client_secret: clientSecret }
+            : undefined,
+        draft: [connection.revision, clientId, clientSecret],
+        expected: sealing && {
+          configuration: credentialDestination({ name, endpoint: connection.endpoint, location }),
+          installationId: sealing.installationId,
+          kind: "mcp_connection",
+          oauth: settings,
+          purpose: "replace",
+          workspaceId,
+        },
+        start: (id, client) =>
+          restartMcpSignInAction(target, name, connection.revision, id, client),
+      })
+    }
+    if (!sealing || !bearer) {
+      return reauthenticateMcpAction(
+        { organizationId, workspaceId },
+        name,
+        crypto.randomUUID(),
+        connection.revision,
+        token
+      )
+    }
+    const actions = {
+      prepare: sealing.prepareReplacementAction,
+      submit: (id: string, envelope: string) => sealing.submitReplacementAction(name, id, envelope),
+    }
+    const result = await saveSealed(actions, {
+      credential: { token },
+      expected: {
+        configuration: credentialDestination({
+          name,
+          endpoint: connection.endpoint,
+          location: bearer.location ?? {},
+        }),
+        installationId: sealing.installationId,
+        kind: "mcp_connection",
+        purpose: "replace",
+        workspaceId,
       },
-      retry: false,
-      staleTime: 30_000,
+      settings: { expectedRevision, name },
     })
-  )
+    if (result.error) return { error: result.error }
+    const { credential } = result
+    setSavedId(credential.id)
+    // A disconnected cluster cannot be read again, but this much is known.
+    queryClient.setQueryData(connectionQuery.queryKey, (data) => data && { ...data, credential })
+    return { success: true }
+  }
+
+  function submit(connection: McpConnectionDetail, expectedRevision: string) {
+    setError(undefined)
+    setSuccess(false)
+    startTransition(async () => {
+      const result = await reauthenticate(connection, expectedRevision)
+      if ("error" in result) {
+        setError(result.error)
+        if (result.error.code === "credential_changed") await query.refetch()
+        return
+      }
+      setToken("")
+      setClientSecret("")
+      if ("oauth" in result) {
+        popup.open(result.oauth, {
+          onError: (message) => setError({ code: "oauth_failed", message }),
+          onSuccess: () => {
+            setSuccess(true)
+            void query.refetch()
+            router.refresh()
+          },
+        })
+        return
+      }
+      setSuccess(true)
+      await query.refetch()
+      router.refresh()
+    })
+  }
 
   let body: React.ReactNode = <McpDetailsSkeleton />
   if (query.data) {
     const connection = query.data
     const { bearer, oauth } = connection.auth
+    const { credential } = connection
+    const newer = credential?.state === "active" && credential.id !== replaces ? credential : null
+    let saved = success ? "Credentials replaced." : ""
+    if (sealing && bearer) {
+      saved = ""
+      if (
+        success &&
+        credential?.id === savedId &&
+        credential.state === "active" &&
+        !credential.problem
+      )
+        saved = `${sealing.clusterName} now uses the new token.`
+    }
     let authentication: React.ReactNode = (
       <p className="text-sm text-muted-foreground">No authentication metadata.</p>
     )
@@ -146,6 +309,16 @@ export function McpViewSheet({
           <dl className="space-y-3">
             <DetailRow label="Name" value={connection.name} />
             <DetailRow label="Endpoint" value={connection.endpoint.url} />
+            <DetailRow
+              label="Status"
+              value={
+                <span className="flex flex-wrap items-center gap-2">
+                  <Status {...statuses.mcp[connection.status]} />
+                  <CredentialProgress credential={connection.credential} />
+                  {connection.status === "Error" ? connection.message : null}
+                </span>
+              }
+            />
           </dl>
         </section>
 
@@ -167,38 +340,7 @@ export function McpViewSheet({
             className="flex flex-col items-start gap-3"
             onSubmit={(event) => {
               event.preventDefault()
-              setError("")
-              setSuccess(false)
-              startTransition(async () => {
-                const result = await reauthenticateMcpAction(
-                  { organizationId, workspaceId },
-                  name,
-                  connection.resource_version,
-                  token,
-                  clientId || undefined,
-                  clientSecret || undefined
-                )
-                setToken("")
-                setClientSecret("")
-                if ("error" in result) {
-                  setError(result.error.message)
-                  return
-                }
-                if ("oauth" in result) {
-                  popup.open(result.oauth, {
-                    onError: setError,
-                    onSuccess: () => {
-                      setSuccess(true)
-                      void query.refetch()
-                      router.refresh()
-                    },
-                  })
-                  return
-                }
-                setSuccess(true)
-                await query.refetch()
-                router.refresh()
-              })
+              submit(connection, replaces)
             }}
           >
             <h2 className="text-sm font-medium">Re-authenticate</h2>
@@ -211,7 +353,10 @@ export function McpViewSheet({
                   autoComplete="new-password"
                   required
                   value={token}
-                  onChange={(event) => setToken(event.target.value)}
+                  onChange={(event) => {
+                    if (!token) setReplaces(credential?.id ?? "")
+                    setToken(event.target.value)
+                  }}
                 />
               </Field>
             ) : (
@@ -252,18 +397,40 @@ export function McpViewSheet({
             {error ? (
               <Alert variant="destructive">
                 <CircleAlert aria-hidden="true" />
-                <AlertDescription>{error}</AlertDescription>
+                <AlertDescription>
+                  <p>{error.message}</p>
+                  {error.code === "credential_changed" && newer && token ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={pending}
+                      onClick={() => {
+                        setReplaces(newer.id)
+                        submit(connection, newer.id)
+                      }}
+                    >
+                      Replace the newer token
+                    </Button>
+                  ) : null}
+                </AlertDescription>
               </Alert>
             ) : null}
-            {success ? (
+            {saved ? (
               <p role="status" className="text-sm text-success-foreground">
-                Credentials replaced.
+                {saved}
               </p>
             ) : null}
-            <Button className="self-end" type="submit" disabled={pending || Boolean(popup.flowId)}>
-              <FingerprintPattern data-icon="inline-start" />
-              {pending ? "Connecting…" : "Re-authenticate"}
-            </Button>
+            <div className="self-end">
+              <FeatureButton
+                requires={oauth ? "Authorizations" : []}
+                type="submit"
+                disabled={pending || Boolean(popup.flowId)}
+              >
+                <FingerprintPattern data-icon="inline-start" />
+                {pending ? "Connecting..." : "Re-authenticate"}
+              </FeatureButton>
+            </div>
           </form>
         ) : null}
         <section className="space-y-3">
@@ -271,27 +438,11 @@ export function McpViewSheet({
           {authentication}
         </section>
 
-        <section className="space-y-3">
-          <h2 className="text-sm font-medium">Discovered tools</h2>
-          {connection.tools.length > 0 ? (
-            <div className="flex flex-wrap gap-2">
-              {connection.tools.map((tool) => (
-                <span
-                  key={tool.name}
-                  className="inline-flex items-center rounded-md bg-secondary px-2 py-1 text-xs text-secondary-foreground"
-                >
-                  {tool.name}
-                </span>
-              ))}
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground">No tools discovered yet.</p>
-          )}
-        </section>
+        <DiscoveredTools connection={connection} />
       </>
     )
   }
-  if (query.error) {
+  if (query.error && !(sealing && query.data)) {
     body = (
       <Alert variant="destructive">
         <CircleAlert aria-hidden="true" />
@@ -308,7 +459,16 @@ export function McpViewSheet({
           <SheetTitle>MCP connection</SheetTitle>
           <SheetDescription className="sr-only">View MCP connection</SheetDescription>
         </SheetHeader>
-        <SheetBody className="space-y-6">{body}</SheetBody>
+        <SheetBody className="space-y-6">
+          {sealing && query.data && query.error ? (
+            <Alert>
+              <CircleAlert aria-hidden="true" />
+              <AlertTitle>Showing the last loaded details</AlertTitle>
+              <AlertDescription>{query.error.message}</AlertDescription>
+            </Alert>
+          ) : null}
+          {body}
+        </SheetBody>
       </SheetContent>
     </Sheet>
   )

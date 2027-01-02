@@ -18,14 +18,14 @@ package workflowrun
 
 import (
 	"context"
-	"encoding/json"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	admissionv1 "k8s.io/api/admission/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
-	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -33,18 +33,16 @@ import (
 // Defaulter applies defaults to WorkflowRun resources.
 //
 // +kubebuilder:object:generate=false
-type Defaulter struct {
-	gatewayClient *gatewayapi.ClientWithResponses
-	tokenPath     string
-}
+type Defaulter struct{ definitions workflow.Definitions }
 
 var _ admission.Defaulter[*agentzv1alpha1.WorkflowRun] = &Defaulter{}
 
 // NewDefaulter builds a WorkflowRun defaulter.
-func NewDefaulter(gatewayClient *gatewayapi.ClientWithResponses, tokenPath string) *Defaulter {
-	return &Defaulter{gatewayClient: gatewayClient, tokenPath: tokenPath}
+func NewDefaulter(definitions workflow.Definitions) *Defaulter {
+	return &Defaulter{definitions: definitions}
 }
 
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflows,verbs=get;list;watch
 // +kubebuilder:webhook:path=/mutate-agentz-accuknox-com-v1alpha1-workflowrun,mutating=true,failurePolicy=fail,sideEffects=None,groups=agentz.accuknox.com,resources=workflowruns,verbs=create;update,versions=v1alpha1,name=mworkflowrun-v1alpha1.kb.io,admissionReviewVersions=v1
 
 // Default applies defaults to a WorkflowRun resource and, on create, freezes
@@ -57,33 +55,36 @@ func (d *Defaulter) Default(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 	if request.Operation != admissionv1.Create {
 		return nil
 	}
-	if len(run.Spec.Definition.Raw) == 0 {
-		if err := d.freeze(ctx, run); err != nil {
-			return err
+	key := workflow.RunRevision(run)
+	if owner := metav1.GetControllerOf(run); owner != nil && owner.Kind == "Workflow" {
+		key.UID = string(owner.UID)
+	}
+	if run.Labels[agentzv1alpha1.WorkflowRunLabelEvaluation] == "" {
+		key.ID = ""
+	}
+	gk := run.GroupVersionKind().GroupKind()
+	definition, err := d.definitions.Load(ctx, key, gk, run.Name, field.NewPath("spec", "workflowName"))
+	if err != nil {
+		return err
+	}
+	err = workflow.ValidateWorkflowInputs(definition.Workflow, gk, run.Name, run.Spec.Inputs.Raw, field.NewPath("spec", "inputs"))
+	if err != nil {
+		return err
+	}
+	run.Spec.Revision = definition.Key.ID
+	run.Spec.WorkflowUID = definition.Key.UID
+	run.Spec.NodeNames = make([]string, len(definition.Nodes))
+	for i, node := range definition.Nodes {
+		run.Spec.NodeNames[i] = node.Name
+	}
+	if run.Spec.Delivery != nil {
+		controllerutil.AddFinalizer(run, agentzv1alpha1.WorkflowRunSessionFinalizer)
+	}
+	if run.Spec.ScheduleRef != nil {
+		run.Spec.WorkKey = workflow.WorkKey(definition.Workflow, run.Spec.Inputs.Raw)
+		if run.Annotations[agentzv1alpha1.WorkflowRunAnnotationBaselineKey] != run.Spec.WorkKey {
+			run.Spec.Baseline = ""
 		}
 	}
-	// A changed prompt or inputs makes the previous observation no baseline.
-	key := run.Annotations[agentzv1alpha1.WorkflowRunAnnotationBaselineKey]
-	if key != "" && key != workflow.WorkKey(run.Spec.Definition.Raw, run.Spec.Inputs.Raw) {
-		run.Spec.Baseline = ""
-	}
-	return nil
-}
-
-func (d *Defaulter) freeze(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
-	definition, err := workflow.Load(
-		ctx, d.gatewayClient, d.tokenPath, run.Namespace,
-		run.GroupVersionKind().GroupKind(), run.Name,
-		run.Spec.AgentName, run.Spec.WorkflowName,
-		field.NewPath("spec", "workflowName"),
-	)
-	if err != nil {
-		return err
-	}
-	raw, err := json.Marshal(definition)
-	if err != nil {
-		return err
-	}
-	run.Spec.Definition = apiextensionsv1.JSON{Raw: raw}
 	return nil
 }

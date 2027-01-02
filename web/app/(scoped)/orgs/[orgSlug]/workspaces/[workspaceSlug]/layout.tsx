@@ -19,6 +19,7 @@ import { ThemeSync } from "@/components/theme-sync"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
 import { getWorkspaceScope, resolveWorkspace } from "@/data/workspaces"
 import { signInURL } from "@/lib/sign-in-redirect"
+import { WorkspaceFeatures, WorkspaceHealthBanner } from "@/features/workspaces/workspace-health"
 import { WorkspaceState } from "@/features/workspaces/workspace-state"
 import { ChatActivityProvider } from "@/features/chat/display"
 import { RequestError } from "@/components/request-error"
@@ -147,6 +148,23 @@ async function WorkspaceContent({
     result.workspace.id,
   ])
   const selectionHistory = history.filter(([scope]) => scope === selectionScope)
+  const placed = Boolean(result.workspace.installation_id) && result.workspace.state === "ready"
+  let content = children
+  if (placed) {
+    content = <WorkspaceFeatures workspaceId={result.workspace.id}>{children}</WorkspaceFeatures>
+  }
+  if (result.workspace.state !== "ready") {
+    content = (
+      <>
+        <AdministrationPageHeader title={result.workspace.name} />
+        <WorkspaceState
+          canRetry={result.scope.organization.superadmin}
+          orgSlug={result.scope.organization.slug}
+          workspace={result.workspace}
+        />
+      </>
+    )
+  }
   return (
     <PageSelectionProvider
       key={selectionScope}
@@ -186,20 +204,8 @@ async function WorkspaceContent({
             {result.workspace.type === "coding" && result.workspace.state === "ready" ? (
               <CodingActivity workspaceId={result.workspace.id} />
             ) : null}
-            <AdministrationLayout>
-              {result.workspace.state === "ready" ? (
-                children
-              ) : (
-                <>
-                  <AdministrationPageHeader title={result.workspace.name} />
-                  <WorkspaceState
-                    canRetry={result.scope.organization.superadmin}
-                    orgSlug={result.scope.organization.slug}
-                    workspace={result.workspace}
-                  />
-                </>
-              )}
-            </AdministrationLayout>
+            {placed ? <WorkspaceHealthBanner workspaceId={result.workspace.id} /> : null}
+            <AdministrationLayout>{content}</AdministrationLayout>
           </AppShell>
         </ChatActivityProvider>
       </FileWorkspaceProvider>

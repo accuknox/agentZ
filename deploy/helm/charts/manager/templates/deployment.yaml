@@ -3,7 +3,9 @@
 {{- $controlPlane := .Values.global.controlPlane | default dict }}
 {{- $umbrella := dig "agentz" "umbrella" false (.Values.global | default dict) }}
 {{- $gatewayURL := .Values.config.gatewayURL }}
-{{- if and $umbrella (not $gatewayURL) }}
+{{- if .Values.config.worker }}
+{{- $gatewayURL = printf "http://%s.%s.svc.cluster.local:8091" (include "worker.runtimeName" .) .Release.Namespace }}
+{{- else if and $umbrella (not $gatewayURL) }}
 {{- $gatewayName := printf "%sgateway" (include "manager.namespacedPrefix" .Release) | trunc 63 | trimSuffix "-" }}
 {{- $gatewayURL = printf "http://%s.%s.svc.cluster.local:8090" $gatewayName .Release.Namespace }}
 {{- end }}
@@ -85,6 +87,9 @@ spec:
             - --controller-image={{ default $image .Values.config.controllerImage }}
             - --agent-nix-store-size={{ .Values.config.agentNixStoreSize }}
             - --resources-file=/etc/agentz/resources.yaml
+            {{- if .Values.config.worker }}
+            - --worker
+            {{- end }}
             - --gateway-url={{ required "manager.config.gatewayURL is required for standalone installs" $gatewayURL }}
             - --delegation-trace-port={{ .Values.config.delegationTracePort }}
             - --inference-max-buffer-size={{ .Values.config.inferenceMaxBufferSize }}

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -286,14 +287,20 @@ func (s *Service) authorizeStream(ctx context.Context) (context.Context, context
 		}
 		if err != nil {
 			return nil, nil, apiutil.NewError(
-				http.StatusServiceUnavailable, "authorization_unavailable", "Stream authorization is unavailable", err,
+				http.StatusServiceUnavailable,
+				"authorization_unavailable",
+				"Stream authorization is unavailable",
+				err,
 			)
 		}
 		deadline = expiry
 	}
 	if auth.authority == nil || auth.authority != s.streams.authority.Load() {
 		return nil, nil, apiutil.NewError(
-			http.StatusServiceUnavailable, "authorization_unavailable", "Stream authorization is unavailable", nil,
+			http.StatusServiceUnavailable,
+			"authorization_unavailable",
+			"Stream authorization is unavailable",
+			nil,
 		)
 	}
 	var cancel context.CancelFunc
@@ -351,6 +358,14 @@ func (s *Service) listenForStreamNotifications(ctx context.Context) error {
 	if err := queries.GatewayListenExternalAgents(ctx); err != nil {
 		return err
 	}
+	if err := queries.GatewayListenClusters(ctx); err != nil {
+		return err
+	}
+	if err := queries.GatewayListenClusterHealth(ctx); err != nil {
+		return err
+	}
+	// A cluster may have been disconnected while nothing was listening.
+	s.clusters.Recheck(ctx)
 	s.streams.resetAuthority(ctx)
 	defer func() { s.streams.authority.Swap(nil).cancel() }()
 	nudge(s.delegation.wake)
@@ -369,6 +384,16 @@ func (s *Service) listenForStreamNotifications(ctx context.Context) error {
 			}
 			s.streams.resetAuthority(ctx)
 			nudge(s.delegation.wake)
+		case "agentz_clusters":
+			installation, err := uuid.Parse(notification.Payload)
+			if err != nil {
+				return fmt.Errorf("parse cluster notification: %w", err)
+			}
+			// A slow database must not hold up every other subscriber.
+			go s.clusters.Recheck(ctx, installation)
+			s.streams.clusters.publish(notification.Payload)
+		case "agentz_cluster_health":
+			s.streams.clusters.publish(notification.Payload)
 		case "agentz_coding":
 			s.streams.coding.publish(notification.Payload)
 		case "agentz_external_agents":

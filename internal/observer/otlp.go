@@ -84,10 +84,10 @@ const (
 type traceReceiver struct {
 	tracev1.UnimplementedTraceServiceServer
 
-	out   chan<- event
-	stats *stats
-	addr  string
-	app   bool
+	export exportFunc
+	stats  *stats
+	addr   string
+	app    bool
 }
 
 type mcpToolResult struct {
@@ -128,19 +128,15 @@ func (r *traceReceiver) run(ctx context.Context, cfg Config) error {
 	return nil
 }
 
-// Export queues valid spans and accounts for rejected telemetry.
+// Export hands over valid spans and accounts for rejected telemetry.
 func (r *traceReceiver) Export(ctx context.Context, req *tracev1.ExportTraceServiceRequest) (*tracev1.ExportTraceServiceResponse, error) {
-	events, rejected := traceEventsFromOTLPRequest(req, r.app)
-	for _, ev := range events {
-		if err := sendEvent(ctx, r.out, ev); err != nil {
-			return nil, err
-		}
+	rejected, err := r.export(ctx, req, r.app)
+	if err != nil {
+		return nil, err
 	}
 	if rejected > 0 {
 		atomic.AddUint64(&r.stats.filtered, uint64(rejected))
-	}
-	atomic.AddUint64(&r.stats.received, uint64(len(events)+rejected))
-	if rejected > 0 {
+		atomic.AddUint64(&r.stats.received, uint64(rejected))
 		return &tracev1.ExportTraceServiceResponse{
 			PartialSuccess: &tracev1.ExportTracePartialSuccess{
 				RejectedSpans: int64(rejected),

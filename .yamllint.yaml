@@ -4,6 +4,7 @@ ignore:
 - web/
 - opencode/
 - deploy/helm/
+- deploy/worker/
 rules:
   indentation:
     indent-sequences: false

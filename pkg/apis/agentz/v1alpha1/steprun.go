@@ -27,10 +27,38 @@ type StepRunSpec struct {
 	Environment SandboxEnvironment `json:"environment"`
 }
 
+// ChatStepReceiptState is how far a finished attempt has reached its chat.
+type ChatStepReceiptState string
+
+const (
+	// ChatStepReceiving means an inline tool call claimed the attempt.
+	ChatStepReceiving ChatStepReceiptState = "Receiving"
+	// ChatStepReceived means the native session admitted the attempt.
+	ChatStepReceived ChatStepReceiptState = "Received"
+	// ChatStepPending means a continuing input still has to claim the attempt.
+	ChatStepPending ChatStepReceiptState = "Pending"
+	// ChatStepSending means a continuation awaits the control plane's reply.
+	ChatStepSending ChatStepReceiptState = "Sending"
+	// ChatStepQueued means the control plane queued the continuation.
+	ChatStepQueued ChatStepReceiptState = "Queued"
+	// ChatStepSuppressed means the attempt must not reach the chat.
+	ChatStepSuppressed ChatStepReceiptState = "Suppressed"
+)
+
+// ChatStepReceipt tracks an inline tool receipt or the continuing input
+// that owns a finished attempt on a worker.
+type ChatStepReceipt struct {
+	// +kubebuilder:validation:Enum=Receiving;Received;Pending;Sending;Queued;Suppressed
+	State   ChatStepReceiptState `json:"state"`
+	Message string               `json:"message,omitempty"`
+	Call    string               `json:"call,omitempty"`
+}
+
 // StepRunStatus reports whether a StepRun still has batches running.
 type StepRunStatus struct {
-	Active    bool         `json:"active,omitempty"`
-	IdleSince *metav1.Time `json:"idleSince,omitempty"`
+	Receipts  map[string]ChatStepReceipt `json:"receipts,omitempty"`
+	Active    bool                       `json:"active,omitempty"`
+	IdleSince *metav1.Time               `json:"idleSince,omitempty"`
 }
 
 // +kubebuilder:object:root=true

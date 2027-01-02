@@ -30,15 +30,16 @@ import {
   useFormState,
   useWatch,
   type Control,
-  type FieldPath,
   type FieldPathByValue,
 } from "react-hook-form"
 import { ProviderAdvanced, TextField } from "./provider-advanced"
 import { FormSection } from "./provider-form"
 
-const baseURLFields: Partial<
-  Record<InferenceProviderKind, FieldPath<InferenceProviderWriteDiscriminatorWritable>>
-> = { OpenAI: "openai.base_url", Anthropic: "anthropic.base_url", Gemini: "gemini.base_url" }
+const baseURLFields: Partial<Record<InferenceProviderKind, "openai" | "anthropic" | "gemini">> = {
+  OpenAI: "openai",
+  Anthropic: "anthropic",
+  Gemini: "gemini",
+}
 const touched = { shouldDirty: true, shouldValidate: true }
 
 function connectionFields(kind: InferenceProviderKind) {
@@ -52,7 +53,9 @@ function connectionFields(kind: InferenceProviderKind) {
 export function ConnectionFields({
   kind,
   baseURLTemplate,
+  byoc,
 }: {
+  byoc: boolean
   kind: InferenceProviderKind
   baseURLTemplate?: string
 }) {
@@ -165,11 +168,7 @@ export function ConnectionFields({
         </>
       )}
       {(override || isCompatibleKind) && (
-        <ProviderAdvanced
-          key={kind}
-          compatibleField={isCompatibleKind ? compatibleField : undefined}
-          override={override}
-        />
+        <ProviderAdvanced key={kind} field={override ?? compatibleField} byoc={byoc} />
       )}
     </FormSection>
   )

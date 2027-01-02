@@ -266,7 +266,7 @@ function StepSheet({
           </Tabs>
         ) : (
           <p className="p-4 text-sm text-muted-foreground">
-            {attempt.error ? `Could not load step: ${attempt.error.message}` : "Loading step…"}
+            {attempt.error ? `Could not load step: ${attempt.error.message}` : "Loading step..."}
           </p>
         )}
       </SheetContent>

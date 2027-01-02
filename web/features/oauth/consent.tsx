@@ -1,5 +1,6 @@
 "use client"
 
+import { useOnHide } from "@/hooks/use-on-hide"
 import dynamic from "next/dynamic"
 import { useEffect, useState, useTransition } from "react"
 import Image from "next/image"
@@ -46,8 +47,8 @@ import {
   apiKeyModel,
   delegationModelCompatibility,
   delegationRequiresModel,
-  type APIKeyModel,
 } from "@/lib/validation/delegation"
+import type { CreatedAPIKey } from "@/features/applications/api-keys"
 import type { DelegationCatalog, LensApp } from "@/lib/gateway/client"
 import type { DelegationRequest } from "@/lib/delegation"
 import { approveConsentAction, delegationWorkspaceAction, denyDeviceConsentAction } from "./actions"
@@ -119,10 +120,12 @@ export function Consent({
     !selection.models.length && delegationRequiresModel(client.agent, request.type, scopes)
   const [error, setError] = useState<string>()
   const [expiresInDays, setExpiresInDays] = useState<(typeof apiKeyExpiries)[number]>("90")
-  const [created, setCreated] = useState<{ key: string; models: APIKeyModel[] }>()
+  const [created, setCreated] = useState<CreatedAPIKey>()
   const [pending, startTransition] = useTransition()
   const [loadError, setLoadError] = useState<string>()
   const [loading, startLoading] = useTransition()
+  useOnHide(() => setCreated(undefined))
+
   const selectedMcp = selection.mcp.reduce(
     (counts, connection) => ({
       tools: counts.tools + connection.tools.length,
@@ -138,7 +141,7 @@ export function Consent({
     [selectedMcp.resources, "MCP resource"],
   ] as const
   const [label, pendingLabel] =
-    request.type === "api_key" ? ["Create API key", "Creating…"] : ["Authorize", "Connecting…"]
+    request.type === "api_key" ? ["Create API key", "Creating..."] : ["Authorize", "Connecting..."]
   const visibleCatalogs = Object.entries(catalogs).filter(
     ([id]) =>
       id === workspaceId ||
@@ -330,7 +333,7 @@ export function Consent({
               )}
               {loading ? (
                 <div role="status" className="flex flex-col gap-4">
-                  <span className="sr-only">Loading workspace resources…</span>
+                  <span className="sr-only">Loading workspace resources...</span>
                   {[inference ? "Models" : null, mcp ? "MCP connections" : null]
                     .filter((label) => label !== null)
                     .map((label) => (
@@ -381,7 +384,7 @@ export function Consent({
                           placeholder={
                             catalog.models.length ? "Select models" : "No models available"
                           }
-                          searchPlaceholder="Search models or providers…"
+                          searchPlaceholder="Search models or providers..."
                           emptyMessage="No matching models."
                           options={catalog.models.map((model) => {
                             const compatibility = delegationModelCompatibility(client.agent, model)
@@ -439,7 +442,7 @@ export function Consent({
                               id={`mcp-${connection.id}`}
                               disabled={pending || loading}
                               placeholder="Select tools, prompts, and resources"
-                              searchPlaceholder="Search tools, prompts, and resources…"
+                              searchPlaceholder="Search tools, prompts, and resources..."
                               emptyMessage="No matching tools, prompts, or resources."
                               options={mcpKinds.flatMap((capability) =>
                                 connection[capability].map((name) => ({
@@ -554,7 +557,7 @@ export function Consent({
             startTransition(async () => {
               try {
                 if (request.type === "api_key") {
-                  router.push("/settings/applications")
+                  router.replace("/settings/applications")
                   return
                 }
                 if (request.type === "device_code") {
@@ -641,7 +644,13 @@ export function Consent({
         </Button>
       </div>
       {request.type === "api_key" ? (
-        <APIKeyCreated created={created} onClose={() => router.push("/settings/applications")} />
+        <APIKeyCreated
+          created={created}
+          onClose={() => {
+            setCreated(undefined)
+            router.replace("/settings/applications")
+          }}
+        />
       ) : (
         <p className="text-center text-sm leading-relaxed text-muted-foreground">
           {request.type === "device_code"

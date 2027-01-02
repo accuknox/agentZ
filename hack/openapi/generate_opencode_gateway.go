@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"go/format"
@@ -17,11 +19,11 @@ import (
 )
 
 const (
-	baseSpecPath    = "openapi/base.yaml"
-	outputSpecPath  = "openapi/gateway.yaml"
-	routesPath      = "internal/gateway/opencode.routes.gen.go"
-	upstreamSpecURL = "https://raw.githubusercontent.com/anomalyco/opencode/5b287daab0190091d5b88c9b2397d5def38cdef7/packages/protocol/openapi.json"
-	opencodePrefix  = "/api/opencode/{agentName}"
+	baseSpecPath       = "openapi/base.yaml"
+	outputSpecPath     = "openapi/gateway.yaml"
+	routesPath         = "internal/native/opencode.routes.gen.go"
+	upstreamSpecSHA256 = "bc555d388c3f484b42544a012652fdd915fba1b00309881570ae176f09b1e6da"
+	opencodePrefix     = "/api/opencode/{agentName}"
 )
 
 // opencodeName namespaces upstream components. Effect suffixes alternate
@@ -49,6 +51,9 @@ type routeSpec struct {
 	Path      string
 	Operation string
 	ID        string
+	Query     []string
+	Body      string
+	Websocket bool
 }
 
 type operationCapability struct {
@@ -60,7 +65,7 @@ var baseOperationCapabilities = map[string][]string{
 	"inference:use":              {"getDelegatedCatalog", "exportExternalAgentTraces"},
 	"agent.author":               {"createAgent"},
 	"agent.delete_shared_secret": {"deleteSecret"},
-	"agent.read_shared_secret":   {"listSecrets", "watchSecrets"},
+	"agent.read_shared_secret":   {"listSecrets", "watchSecrets", "getSecretCredential"},
 	"agent.use_shared": {
 		"runBrowser", "streamBrowser", "uploadBrowserFile",
 		"listChatBackground",
@@ -150,6 +155,7 @@ var baseOperationCapabilities = map[string][]string{
 		"transferAgentOwner",
 		"updateAgent",
 		"updateChatSessionPreference",
+		"updateDashboard",
 		"updateWorkflowSchedule",
 		"upsertAgentShare",
 		"watchAgents",
@@ -161,10 +167,29 @@ var baseOperationCapabilities = map[string][]string{
 		"writeAgentFile",
 		"writeAgentFileRaw",
 	},
-	"agent.write_shared_secret":   {"putSecret"},
-	"api_key.workflow_invoke":     {"invokeWorkflowWebhook"},
-	"guardrail_connection.create": {"createGuardrailConnection"},
-	"guardrail_connection.modify": {"updateGuardrailConnection"},
+	"agent.write_shared_secret": {
+		"putSecret",
+		"prepareSecretCredential",
+		"discoverSecretAuthorization",
+		"startSecretAuthorization",
+		"submitSecretCredential",
+		"cancelSecretCredential",
+	},
+	"api_key.workflow_invoke": {"invokeWorkflowWebhook"},
+	"guardrail_connection.create": {
+		"createGuardrailConnection",
+		"prepareGuardrailConnectionCredential",
+		"getGuardrailConnectionCredential",
+		"submitGuardrailConnectionCredential",
+		"cancelGuardrailConnectionCredential",
+	},
+	"guardrail_connection.modify": {
+		"updateGuardrailConnection",
+		"prepareGuardrailConnectionReplacement",
+		"getGuardrailConnectionReplacement",
+		"submitGuardrailConnectionReplacement",
+		"cancelGuardrailConnectionReplacement",
+	},
 	"guardrail_connection.delete": {"deleteGuardrailConnection"},
 	"guardrail_connection.read": {
 		"getGuardrailConnection",
@@ -195,9 +220,23 @@ var baseOperationCapabilities = map[string][]string{
 		"listInferencePools",
 		"watchInferencePools",
 	},
-	"inference_provider.create": {"createInferenceProvider", "createInferenceProviderOAuthTicket"},
+	"inference_provider.create": {
+		"createInferenceProvider",
+		"startInferenceProviderAuthorization",
+		"prepareInferenceProviderCredential",
+		"getInferenceProviderCredential",
+		"submitInferenceProviderCredential",
+		"cancelInferenceProviderCredential",
+	},
 	"inference_provider.delete": {"deleteInferenceProvider"},
-	"inference_provider.modify": {"updateInferenceProvider", "reauthenticateInferenceProviderOAuthTicket"},
+	"inference_provider.modify": {
+		"updateInferenceProvider",
+		"startInferenceProviderReauthorization",
+		"prepareInferenceProviderReplacement",
+		"getInferenceProviderReplacement",
+		"submitInferenceProviderReplacement",
+		"cancelInferenceProviderReplacement",
+	},
 	"inference_provider.read": {
 		"getInferenceProvider",
 		"getInferenceProviderUsage",
@@ -207,8 +246,23 @@ var baseOperationCapabilities = map[string][]string{
 		"refreshInferenceProviderModels",
 		"watchInferenceProviders",
 	},
-	"mcp_connection.create": {"createMCPConnection"},
-	"mcp_connection.modify": {"reauthenticateMCPConnection"},
+	"mcp_connection.create": {
+		"createMCPConnection",
+		"discoverMCPConnectionAuthorization",
+		"startMCPConnectionAuthorization",
+		"prepareMCPConnectionCredential",
+		"getMCPConnectionCredential",
+		"submitMCPConnectionCredential",
+		"cancelMCPConnectionCredential",
+	},
+	"mcp_connection.modify": {
+		"reauthenticateMCPConnection",
+		"startMCPConnectionReauthorization",
+		"prepareMCPConnectionReplacement",
+		"getMCPConnectionReplacement",
+		"submitMCPConnectionReplacement",
+		"cancelMCPConnectionReplacement",
+	},
 	"mcp_connection.delete": {"deleteMCPConnection"},
 	"mcp_connection.read":   {"getMCPConnection", "listMCPConnections", "watchMCPConnections"},
 	"observability.read": {
@@ -233,6 +287,18 @@ var baseOperationCapabilities = map[string][]string{
 		"listTraceSessions",
 	},
 	"organization.administer": {
+		"listClusters",
+		"watchClusters",
+		"getCluster",
+		"getClusterReadiness",
+		"listClusterInheritedResources",
+		"createClusterEnrollment",
+		"approveClusterEncryptionKey",
+		"replaceClusterEncryptionKey",
+		"disconnectCluster",
+		"deleteCluster",
+		"abandonCluster",
+		"setClusterPlacement",
 		"listCopilotStudioIntegrations",
 		"getCopilotStudioIntegration",
 		"createCopilotStudioIntegration",
@@ -244,9 +310,18 @@ var baseOperationCapabilities = map[string][]string{
 		"retryWorkspace",
 		"updateWorkspaceLifecycle",
 	},
+	// Each sign-in keeps the permission of the resource it is for, which its
+	// handler checks again.
 	"organization.member": {
+		"listUnavailableClusterFeatures",
+		"completeAuthorization",
+		"getAuthorization",
+		"submitAuthorizationClient",
+		"pollAuthorization",
+		"cancelAuthorization",
 		"getDelegationCatalog",
 		"watchExternalAgents",
+		"watchWorkspaceHealth",
 		"listCopilotStudioAgents",
 		"ensureTenant",
 		"getTenant",
@@ -278,6 +353,54 @@ var baseOperationCapabilities = map[string][]string{
 	},
 }
 
+//go:embed operations.yaml
+var operationContracts []byte
+
+var operationClasses = []string{
+	"cp", "index", "detail", "coordinate", "control", "seal", "local", "return", "excluded",
+	"bytes", "live", "automation", "diagnostics", "nativeSecrets", "nativeNetwork", "nativeSpace", "tickets", "rpc",
+}
+
+// loadClasses maps each reviewed operation ID to its class in operations.yaml.
+func loadClasses() (map[string]string, error) {
+	var groups map[string][]string
+	if err := yaml.UnmarshalStrict(operationContracts, &groups); err != nil {
+		return nil, err
+	}
+	classes := make(map[string]string)
+	for group, ids := range groups {
+		if !slices.Contains(operationClasses, group) {
+			return nil, fmt.Errorf("unknown operation classification %q", group)
+		}
+		for _, id := range ids {
+			if classes[id] != "" {
+				return nil, fmt.Errorf("invalid or duplicate classification for %q", id)
+			}
+			classes[id] = group
+		}
+	}
+	return classes, nil
+}
+
+// checkCoverage requires every gateway operation to be classified exactly once.
+func checkCoverage(doc map[string]any, classes map[string]string) error {
+	remaining := maps.Clone(classes)
+	for path, raw := range doc["paths"].(map[string]any) {
+		item := raw.(map[string]any)
+		for _, method := range pathMethods(item) {
+			id := item[method].(map[string]any)["operationId"].(string)
+			if remaining[id] == "" {
+				return fmt.Errorf("unclassified or duplicate operation %s %s (%q)", method, path, id)
+			}
+			delete(remaining, id)
+		}
+	}
+	if len(remaining) != 0 {
+		return fmt.Errorf("classified operations missing from gateway: %v", slices.Sorted(maps.Keys(remaining)))
+	}
+	return nil
+}
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "generate opencode gateway spec: %v\n", err)
@@ -294,6 +417,20 @@ func run() error {
 		return err
 	}
 
+	// The runtime in flake.nix uses the same exact plugin release.
+	plugin, err := readYAML("opencode/config/package.json")
+	if err != nil {
+		return err
+	}
+	client, err := readYAML("web/package.json")
+	if err != nil {
+		return err
+	}
+	version, _ := ensureMap(plugin, "devDependencies")["@opencode/plugin"].(string)
+	if version == "" || ensureMap(client, "dependencies")["@opencode/client"] != version {
+		return fmt.Errorf("OpenCode client and plugin must pin the same release")
+	}
+	upstreamSpecURL := "https://raw.githubusercontent.com/anomalyco/opencode/v" + version + "/packages/protocol/openapi.json"
 	upstream, err := fetchJSON(upstreamSpecURL)
 	if err != nil {
 		return err
@@ -316,22 +453,29 @@ func run() error {
 	}
 	rewriteRefs(base, externalRefs)
 	mergeSpec(base, rewritten)
+	classes, err := loadClasses()
+	if err != nil {
+		return err
+	}
+	if err := checkCoverage(base, classes); err != nil {
+		return err
+	}
 
 	if err := writeYAML(outputSpecPath, base); err != nil {
 		return err
 	}
-	return writeRoutesGo(routesPath, routes)
+	return writeRoutesGo(routesPath, routes, classes)
 }
 
 func readYAML(path string) (map[string]any, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read base spec: %w", err)
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 
 	var out map[string]any
 	if err := yaml.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("decode base spec: %w", err)
+		return nil, fmt.Errorf("decode %s: %w", path, err)
 	}
 	return out, nil
 }
@@ -352,6 +496,9 @@ func fetchJSON(rawURL string) (map[string]any, error) {
 		return nil, fmt.Errorf("read upstream spec: %w", err)
 	}
 
+	if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != upstreamSpecSHA256 {
+		return nil, fmt.Errorf("unreviewed OpenCode schema at %s (SHA256 %s)", rawURL, got)
+	}
 	var out map[string]any
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("decode upstream spec: %w", err)
@@ -416,11 +563,35 @@ func rewriteOpenCode(doc map[string]any) (map[string]any, []routeSpec, error) {
 			if _, ok := responses["409"]; !ok {
 				responses["409"] = map[string]any{"$ref": "#/components/responses/Conflict"}
 			}
+			var query []string
+			params, _ := op["parameters"].([]any)
+			for _, raw := range params {
+				p := raw.(map[string]any)
+				if p["in"] != "query" {
+					continue
+				}
+				name := p["name"].(string)
+				if name == "location" {
+					name = "location[directory]"
+				}
+				query = append(query, name)
+			}
+			var media string
+			if body, ok := op["requestBody"].(map[string]any); ok {
+				types := slices.Collect(maps.Keys(body["content"].(map[string]any)))
+				if len(types) != 1 {
+					return nil, nil, fmt.Errorf("review native content types for %s", operationID)
+				}
+				media = types[0]
+			}
 			routes = append(routes, routeSpec{
 				Method:    strings.ToUpper(method),
 				Path:      gatewayPath,
 				Operation: operation,
 				ID:        operationID,
+				Query:     query,
+				Body:      media,
+				Websocket: op["x-websocket"] == true,
 			})
 		}
 	}
@@ -628,7 +799,7 @@ func filterTags(tagsAny any, paths map[string]any) []any {
 
 func pathMethods(item map[string]any) []string {
 	var out []string
-	methods := []string{"get", "post", "put", "patch", "delete", "head", "options"}
+	methods := []string{"get", "post", "put", "patch", "delete", "head", "options", "trace"}
 	for _, method := range methods {
 		if _, ok := item[method]; ok {
 			out = append(out, method)
@@ -1077,17 +1248,30 @@ func writeYAML(path string, doc map[string]any) error {
 	return os.WriteFile(path, raw, 0o644)
 }
 
-func writeRoutesGo(path string, routes []routeSpec) error {
+func writeRoutesGo(path string, routes []routeSpec, classes map[string]string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
 
 	var buf bytes.Buffer
-	buf.WriteString("package gateway\n\n")
+	buf.WriteString("package native\n\n")
 	buf.WriteString("// Code generated by hack/openapi. DO NOT EDIT.\n")
-	buf.WriteString("var opencodeRoutes = []opencodeRoute{\n")
+	buf.WriteString("var Routes = []Route{\n")
 	for _, route := range routes {
-		fmt.Fprintf(&buf, "\t{Method: %q, Path: %q, Operation: %q, ID: %q},\n", route.Method, route.Path, route.Operation, route.ID)
+		fmt.Fprintf(&buf, "\t{Method: %q, Path: %q, Operation: %q, ID: %q", route.Method, route.Path, route.Operation, route.ID)
+		if classes[route.ID] == "nativeSecrets" {
+			buf.WriteString(", Secret: true")
+		}
+		if len(route.Query) != 0 {
+			fmt.Fprintf(&buf, ", Query: %#v", route.Query)
+		}
+		if route.Body != "" {
+			fmt.Fprintf(&buf, ", Body: %q", route.Body)
+		}
+		if route.Websocket {
+			buf.WriteString(", Websocket: true")
+		}
+		buf.WriteString("},\n")
 	}
 	buf.WriteString("}\n")
 

@@ -10,7 +10,9 @@ import {
   PromptInputButton,
   usePromptInputAttachments,
 } from "@/components/ai-elements/prompt-input"
+import { useUnsupported } from "@/components/cluster-features"
 import { InputGroupAddon } from "@/components/ui/input-group"
+import { DisabledReason } from "@/components/ui/tooltip"
 import { useFileWorkspace } from "./file-workspace-store"
 import {
   queryOptions,
@@ -211,16 +213,19 @@ export function PromptInputAttachmentsDisplay({ agentName }: { agentName: string
 
 export function PromptInputAttachmentButton({ disabled }: { disabled?: boolean }) {
   const attachments = usePromptInputAttachments()
+  const unsupported = useUnsupported("AgentFiles")
 
   return (
-    <PromptInputButton
-      aria-label="Attach files"
-      className="size-8"
-      disabled={disabled}
-      onClick={attachments.openFileDialog}
-      tooltip="Add photos & files"
-    >
-      <PaperclipIcon aria-hidden="true" />
-    </PromptInputButton>
+    <DisabledReason reason={unsupported}>
+      <PromptInputButton
+        aria-label="Attach files"
+        className="size-8"
+        disabled={disabled || unsupported !== undefined}
+        onClick={attachments.openFileDialog}
+        tooltip={unsupported ? undefined : "Add photos & files"}
+      >
+        <PaperclipIcon aria-hidden="true" />
+      </PromptInputButton>
+    </DisabledReason>
   )
 }

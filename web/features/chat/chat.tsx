@@ -1,6 +1,7 @@
 "use client"
 
 import { useAgentReadiness } from "@/components/agent-readiness"
+import { useUnsupported } from "@/components/cluster-features"
 import { type PromptInputMessage } from "@/components/ai-elements/prompt-input"
 import { type ChatSessionPreference, type CodingTextRequest } from "@/lib/gateway/client"
 import type { SessionInfo } from "@opencode/client"
@@ -14,7 +15,13 @@ import { AgentPicker, type ChatAgent } from "./agent-picker"
 import { ChatComposer, ChatControls } from "./chat-composer"
 import { ChatContext } from "./chat-context"
 import { chatActivityRow, ChatTimeline } from "./chat-timeline"
-import { createReadyGate, createSubmitHandler, followUpDelivery, useReadyGate } from "./delivery"
+import {
+  createReadyGate,
+  createSubmitHandler,
+  followUpDelivery,
+  remoteChatNotice,
+  useReadyGate,
+} from "./delivery"
 import { ChatActivityContext, ChatFollowUpContext, useRegisterVisibleChat } from "./display"
 import { RevertDock } from "./docks"
 import { ModelSelector } from "./model-selector"
@@ -67,7 +74,6 @@ export default function Chat(props: ChatProps) {
     initial: props.agents.find((agent) => agent.name === agentName)?.status,
     wakeOnOpen: Boolean(sessionId),
   })
-  const live = readiness.kind === "idle"
   const { draft, user, promoteDraft } = useChatDraft(props)
   const { composerRef, draftKey } = draft
   const userID = user?.id
@@ -91,15 +97,28 @@ export default function Chat(props: ChatProps) {
     sendState,
     pending: pendingMessages,
   } = send
+  const unsupported = useUnsupported("Conversations", "Interactive", "AgentLifecycle")
+  const offline =
+    unsupported !== undefined || send.remote?.connected === false || Boolean(agent?.observed_at)
+  const live = readiness.kind === "idle" && !offline
+  const remoteMessage = remoteChatNotice(send.remote, send.stopSaved, offline, unsupported)
   const rememberAgent = useRememberAgent(workspaceId, userID, props.chatPreferences)
-  const chat = useChatHistory(identity, send.resolvedSessionID, userID, readiness, send.stepsActive)
+  const chat = useChatHistory(
+    identity,
+    send.resolvedSessionID,
+    userID,
+    readiness,
+    send.stepsActive,
+    offline
+  )
   const { history, paging, isBusy, isPending, blocked, pane, waitingReason } = chat
   const background = useBackgroundTasks(
     workspaceId,
     agentName,
     send.resolvedSessionID,
     coding,
-    history.messages
+    history.messages,
+    send.remote?.connected === false
   )
   const {
     selector,
@@ -182,7 +201,7 @@ export default function Chat(props: ChatProps) {
     (!sessionId && sendState === "submitted")
   const loading = (live || coding) && isPending
   const modeMissing = coding && !modeControl.available
-  const unavailable = chat.sessionUnavailable || isStopping || revertPending
+  const unavailable = offline || chat.sessionUnavailable || isStopping || revertPending
   const submitDisabled =
     inputDisabled ||
     unavailable ||
@@ -211,6 +230,17 @@ export default function Chat(props: ChatProps) {
     { sendMessage: send.sendMessage, followSubmission, clearRecoveredInput }
   )
 
+  let notice = chat.notice ?? modelNotice
+  if (activityNotice && activityRow) notice = undefined
+  if (remoteMessage) {
+    notice = {
+      message: remoteMessage,
+      ...(offline && hasSession && send.canStop && !isStopping
+        ? { action: "Request Stop", onClick: () => void handleStop() }
+        : {}),
+    }
+  }
+
   function pickAgent(name: string) {
     // Picking an Agent is intent to use it, unlike its preselection.
     wakePicked(name)
@@ -229,7 +259,7 @@ export default function Chat(props: ChatProps) {
         <ChatTimeline
           showStarter={showStarter}
           visible={pane !== "wake"}
-          showHistorySkeleton={pane === "hold" || showHistorySkeleton}
+          showHistorySkeleton={!offline && (pane === "hold" || showHistorySkeleton)}
           rows={rows}
           timelineRows={timelineRows}
           activity={activityRow}
@@ -242,13 +272,26 @@ export default function Chat(props: ChatProps) {
           paging={paging}
           scroll={scroll}
         >
+          {offline && !history.messages.length && send.remote?.recent_inputs?.length ? (
+            <section aria-label="Saved messages" className="space-y-4 text-sm">
+              <h2 className="font-medium text-muted-foreground">Recently delivered messages</h2>
+              {send.remote.recent_inputs.toReversed().map((item, index) => (
+                <div key={index} className="space-y-1">
+                  <p className="text-xs text-muted-foreground">
+                    {item.author} · {new Date(item.created_at).toLocaleString()}
+                  </p>
+                  <p className="wrap-anywhere whitespace-pre-wrap">{item.prompt || "Attachment"}</p>
+                </div>
+              ))}
+            </section>
+          ) : null}
           <ChatQueue
             {...queued}
             error={queueError}
             onUpdate={updateInput}
             onRestore={restoreInput}
             editingID={queueEdit?.queueEdit?.item.id}
-            editDisabled={blocked || Boolean(queueEdit)}
+            editDisabled={offline || isStopping || blocked || Boolean(queueEdit)}
             sendDisabled={blocked || isStopping || !canSubmit || !live}
             asleep={!live}
             onEdit={beginQueueEdit}
@@ -272,15 +315,17 @@ export default function Chat(props: ChatProps) {
             />
           }
           requests={
-            <ApprovalRequests
-              key={chat.requests.permissionRequest?.id ?? chat.requests.formRequest?.id}
-              {...chat.requests}
-            />
+            !offline && (
+              <ApprovalRequests
+                key={chat.requests.permissionRequest?.id ?? chat.requests.formRequest?.id}
+                {...chat.requests}
+              />
+            )
           }
           recoveredError={recoveredError}
-          notice={activityNotice && activityRow ? undefined : (chat.notice ?? modelNotice)}
+          notice={notice}
           statusRow={
-            chat.statusShown ? (
+            !offline && chat.statusShown ? (
               <AgentStatusRow
                 className={showStarter ? "absolute top-full left-0 mt-5" : "mb-4"}
                 name={agentName}
@@ -308,6 +353,7 @@ export default function Chat(props: ChatProps) {
               submitDisabled,
               busy:
                 running ||
+                send.remote?.active ||
                 send.stepsActive ||
                 isStopping ||
                 queue.some((item) => item.state !== "recovered"),

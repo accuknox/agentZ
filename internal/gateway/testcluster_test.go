@@ -1,0 +1,113 @@
+package gateway
+
+import (
+	"context"
+	"net"
+	"testing"
+
+	"github.com/google/uuid"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kruntime "k8s.io/apimachinery/pkg/runtime"
+	kubefake "k8s.io/client-go/kubernetes/fake"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/accuknox/agentz/internal/link"
+	workerruntime "github.com/accuknox/agentz/internal/runtime"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+)
+
+// testClusters runs each installation's real runtime over an in-memory link.
+type testClusters map[uuid.UUID]*testCluster
+
+// testCluster drops every request while it is offline.
+type testCluster struct {
+	grpc.ClientConnInterface
+	offline bool
+}
+
+func (c testClusters) Conn(id uuid.UUID) grpc.ClientConnInterface {
+	if cluster := c[id]; cluster != nil {
+		return cluster
+	}
+	return &testCluster{offline: true}
+}
+
+func (testClusters) Recheck(context.Context, ...uuid.UUID) {}
+
+func (testClusters) Serve(context.Context, link.Identity, net.Listener, net.Listener) error {
+	return nil
+}
+
+func (c *testCluster) NewStream(ctx context.Context, desc *grpc.StreamDesc, method string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+	if c.offline {
+		return nil, status.Error(codes.Unavailable, "This cluster is not connected")
+	}
+	return c.ClientConnInterface.NewStream(ctx, desc, method, opts...)
+}
+
+func (c *testCluster) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	if c.offline {
+		return status.Error(codes.Unavailable, "This cluster is not connected")
+	}
+	return c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+}
+
+// newTestCluster serves objects to the runtime. interceptors stand in for
+// what the API server does.
+func newTestCluster(t *testing.T, organizationID string, installation uuid.UUID, interceptors interceptor.Funcs, objects ...ctrlclient.Object) *testCluster {
+	t.Helper()
+	scheme := kruntime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	org := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, organizationID)
+	tenant := &agentzv1alpha1.Tenant{
+		ObjectMeta: metav1.ObjectMeta{Name: org, UID: "tenant"},
+		Spec:       agentzv1alpha1.TenantSpec{OrganizationID: organizationID},
+	}
+	for _, obj := range objects {
+		if ws, ok := obj.(*agentzv1alpha1.Workspace); ok {
+			owner := metav1.NewControllerRef(tenant, agentzv1alpha1.SchemeGroupVersion.WithKind("Tenant"))
+			ws.OwnerReferences = []metav1.OwnerReference{*owner}
+		}
+	}
+	identity := &agentzv1alpha1.Installation{
+		ObjectMeta: metav1.ObjectMeta{Name: agentzv1alpha1.InstallationName},
+		Spec: agentzv1alpha1.InstallationSpec{
+			Identity: &agentzv1alpha1.InstallationIdentity{
+				OrganizationID: organizationID,
+				InstallationID: installation.String(),
+			},
+		},
+	}
+	kube := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithInterceptorFuncs(interceptors).
+		WithStatusSubresource(&agentzv1alpha1.Installation{}, &agentzv1alpha1.WorkflowRun{}).
+		WithObjects(append(objects, tenant, identity)...).
+		Build()
+	server := grpc.NewServer()
+	workerruntime.Register(t.Context(), server, workerruntime.Config{Client: kube, APIReader: kube, Kube: kubefake.NewClientset()})
+	listener := bufconn.Listen(1 << 20)
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+	dial := func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }
+	insecureCredentials := grpc.WithTransportCredentials(insecure.NewCredentials())
+	conn, err := grpc.NewClient("passthrough:///runtime", insecureCredentials, grpc.WithContextDialer(dial))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return &testCluster{ClientConnInterface: conn}
+}

@@ -1,0 +1,60 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "google/protobuf/empty.proto";
+import "internal/runtime/runtimepb/conversations.proto";
+import "internal/runtime/runtimepb/contract.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+service StepExecution {
+  option (contract) = 1;
+
+  rpc Inspect(StepInspection) returns (stream StepSnapshot) {
+    option (bulk) = true;
+  }
+  rpc Pending(StepDestination) returns (stream StepResult) {
+    option (bulk) = true;
+  }
+  rpc Acknowledge(StepAcknowledgement) returns (google.protobuf.Empty);
+}
+
+message StepInspection {
+  ConversationRef conversation = 1;
+  string workflow_run = 2;
+  bool detail = 3;
+  repeated string step_ids = 4;
+  repeated string names = 5;
+  uint64 offset = 6;
+  uint64 limit = 7;
+}
+
+message StepSnapshot {
+  bytes status_json = 1;
+  bytes delivery_json = 2;
+}
+
+message StepDestination {
+  string installation_id = 1;
+  string organization_id = 2;
+}
+
+message StepReceipt {
+  ConversationRef conversation = 1;
+  string run_uid = 2;
+  string delivery_id = 3;
+}
+
+message StepResult {
+  StepReceipt receipt = 1;
+  string input_id = 2;
+  string actor_id = 3;
+  repeated string step_ids = 4;
+  string summary = 5;
+}
+
+message StepAcknowledgement {
+  StepReceipt receipt = 1;
+  bool suppressed = 2;
+}

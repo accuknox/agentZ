@@ -249,6 +249,7 @@ func compileEventTrailFilters(filters []gatewayapi.EventTrailFilter) (eventTrail
 				switch gatewayapi.EventTrailTargetType(value) {
 				case gatewayapi.EventTrailTargetWorkflow, gatewayapi.EventTrailTargetOrganization,
 					gatewayapi.EventTrailTargetOrganizationMembership,
+					gatewayapi.EventTrailTargetCluster,
 					gatewayapi.EventTrailTargetTeam,
 					gatewayapi.EventTrailTargetMCPConnection,
 					gatewayapi.EventTrailTargetInferenceProvider,
@@ -302,10 +303,10 @@ func (s *Service) authorizeEventTrailRead(ctx context.Context, workspaceID strin
 		WorkspaceID:    workspaceID,
 	})
 	if !allowed {
-		return eventTrailAccess{}, apiutil.Forbidden(
-			"administrative authority is required for the selected scope",
-			fmt.Errorf("user %q cannot administer the selected event trail scope", claims.UserID),
-		)
+		return eventTrailAccess{}, apiutil.Forbidden("administrative authority is required for the selected scope", fmt.Errorf(
+			"user %q cannot administer the selected event trail scope",
+			claims.UserID,
+		))
 	}
 	if workspaceID != "" {
 		workspace, err := s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{

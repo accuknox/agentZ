@@ -18,7 +18,6 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,7 +25,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -68,28 +66,18 @@ func TriggerDeadline(timeoutSeconds int32) *int64 {
 
 // Config defines one CronJob-triggered WorkflowRun request.
 type Config struct {
-	Namespace      string
-	JobName        string
-	ScheduleName   string
-	AgentName      string
-	WorkflowName   string
-	InputsJSON     string
-	TimeoutSeconds int32
+	Namespace    string
+	JobName      string
+	ScheduleName string
+	// ScheduleUID stops a trigger left by a deleted schedule from starting a run
+	// of one that reuses its name.
+	ScheduleUID string
 }
 
 // RunSchedule creates a WorkflowRun for one schedule tick.
 func RunSchedule(ctx context.Context, cfg Config) error {
 	slog.InfoContext(ctx, "starting workflow schedule trigger",
-		"namespace", cfg.Namespace, "schedule", cfg.ScheduleName,
-		"agent", cfg.AgentName, "workflow", cfg.WorkflowName, "timeoutSeconds", cfg.TimeoutSeconds)
-
-	rawInputs := json.RawMessage("null")
-	if cfg.InputsJSON != "" {
-		rawInputs = json.RawMessage(cfg.InputsJSON)
-	}
-	if !json.Valid(rawInputs) {
-		return errors.New("inputs json is invalid")
-	}
+		"namespace", cfg.Namespace, "schedule", cfg.ScheduleName)
 
 	scheme := runtime.NewScheme()
 	err := agentzv1alpha1.AddToScheme(scheme)
@@ -106,18 +94,35 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("create kubernetes client: %w", err)
 	}
 
+	return runTick(ctx, k8sClient, cfg)
+}
+
+// runTick admits a tick from one read of its schedule, so the run never mixes
+// two versions of it.
+func runTick(ctx context.Context, k8sClient client.Client, cfg Config) error {
 	schedule := &agentzv1alpha1.WorkflowSchedule{}
 	key := types.NamespacedName{Namespace: cfg.Namespace, Name: cfg.ScheduleName}
-	err = k8sClient.Get(ctx, key, schedule)
+	err := k8sClient.Get(ctx, key, schedule)
 	if err != nil {
 		return fmt.Errorf("get workflow schedule: %w", err)
 	}
 
-	run := ScheduledRun(schedule, cfg.JobName)
-	run.Spec.AgentName = cfg.AgentName
-	run.Spec.WorkflowName = cfg.WorkflowName
-	run.Spec.Inputs = apiextensionsv1.JSON{Raw: rawInputs}
-	run.Spec.TimeoutSeconds = cfg.TimeoutSeconds
+	if string(schedule.UID) != cfg.ScheduleUID {
+		slog.InfoContext(ctx, "schedule was replaced", "schedule", schedule.Name, "job", cfg.JobName)
+		return nil
+	}
+
+	run := TickRun(schedule, cfg.JobName, TickTime(schedule.Name, cfg.JobName))
+	if schedule.Spec.Suspend || schedule.Spec.RunAt != nil || !schedule.DeletionTimestamp.IsZero() {
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(run), &agentzv1alpha1.WorkflowRun{})
+		if apierrors.IsNotFound(err) {
+			slog.InfoContext(ctx, "schedule no longer runs on this tick", "schedule", schedule.Name, "job", cfg.JobName)
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("get workflow run: %w", err)
+		}
+	}
 
 	previous, err := activeScheduledRun(ctx, k8sClient, schedule, run)
 	if err != nil {
@@ -126,7 +131,9 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 	if previous != "" {
 		slog.InfoContext(ctx, "skipping schedule tick while a workflow run is active", "schedule", schedule.Name, "workflowRun", previous)
 		return recordSkip(ctx, k8sClient, schedule, run, fmt.Sprintf(
-			"Skipped this run because the previous run, %s, was still going when it was due. Space the schedule out so each run can finish before the next is due.", previous))
+			"Skipped this run because the previous run, %s, was still going when it was due. Space the schedule out so each run can finish before the next is due.",
+			previous,
+		))
 	}
 
 	err = k8sClient.Create(ctx, run)
@@ -145,9 +152,9 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 	slog.InfoContext(ctx, "created workflow run", "namespace", run.Namespace, "schedule", cfg.ScheduleName, "workflowRun", run.Name)
 
 	waitCtx := ctx
-	if cfg.TimeoutSeconds > 0 {
+	if timeout := run.Spec.TimeoutSeconds; timeout > 0 {
 		var cancel context.CancelFunc
-		waitCtx, cancel = context.WithTimeout(ctx, runLifetime(cfg.TimeoutSeconds))
+		waitCtx, cancel = context.WithTimeout(ctx, runLifetime(timeout))
 		defer cancel()
 	}
 	run, err = waitForRun(waitCtx, k8sClient, client.ObjectKeyFromObject(run))
@@ -264,7 +271,17 @@ func waitForRun(ctx context.Context, k8sClient client.Client, key types.Namespac
 	}
 }
 
-// ScheduledRun binds one schedule tick to a stable trigger identity and destination.
+// TickRun is the run of schedule's occurrence at, or of an occurrence whose
+// time is unknown when at is zero.
+func TickRun(schedule *agentzv1alpha1.WorkflowSchedule, name string, at time.Time) *agentzv1alpha1.WorkflowRun {
+	run := ScheduledRun(schedule, name)
+	if !at.IsZero() {
+		run.Annotations[agentzv1alpha1.WorkflowRunAnnotationScheduledFor] = at.UTC().Format(time.RFC3339)
+	}
+	return run
+}
+
+// ScheduledRun binds one run of schedule to a stable trigger identity and destination.
 func ScheduledRun(schedule *agentzv1alpha1.WorkflowSchedule, name string) *agentzv1alpha1.WorkflowRun {
 	run := &agentzv1alpha1.WorkflowRun{
 		ObjectMeta: metav1.ObjectMeta{
@@ -289,6 +306,9 @@ func ScheduledRun(schedule *agentzv1alpha1.WorkflowSchedule, name string) *agent
 		},
 	}
 
+	if owner := metav1.GetControllerOf(schedule); owner != nil {
+		run.Spec.WorkflowUID = string(owner.UID)
+	}
 	if key := schedule.Status.ObservationKey; key != "" {
 		run.Annotations[agentzv1alpha1.WorkflowRunAnnotationBaselineKey] = key
 	}

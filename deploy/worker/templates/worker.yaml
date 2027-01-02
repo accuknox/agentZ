@@ -1,0 +1,425 @@
+{{- if .Values.manager.enabled }}
+{{- $name := include "worker.runtimeName" . }}
+{{- $clusterName := printf "%s-runtime" .Release.Name }}
+{{- $delegations := include "manager.delegationNamespace" .Subcharts.manager }}
+{{- $image := include "worker.image" (dict "image" .Values.manager.image "chart" .Chart) }}
+{{- $agent := .Values.worker.spireAgent }}
+{{- $security := dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "capabilities" (dict "drop" (list "ALL")) }}
+{{- /* SPIRE issues the cluster's identity only to this user. Nothing else in the pod may use it. */}}
+{{- $workerUser := 10001 }}
+{{- $agentUser := 10002 }}
+{{- $identity := printf "%sconnector" (include "worker.namespacedPrefix" .Release) | trunc 63 | trimSuffix "-" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $clusterName }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["installations"]
+    resourceNames: ["agentz"]
+    verbs: ["patch"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["stepruns"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources:
+      - guardrailconnections
+      - guardrailpolicies
+      - mcpconnections
+      - sandboxes
+      - skills
+      - workflows
+      - workflowschedules
+      - workspaces
+    verbs: ["get", "list", "create", "update", "delete"]
+  # Starts, cancels and removes workflow runs.
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["workflowruns"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["workflowruns/status"]
+    verbs: ["patch"]
+  # Lets a workflow hold back its own deletion until its runs are gone.
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["agents/finalizers", "workflows/finalizers", "workflowschedules/finalizers"]
+    verbs: ["update"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["installations", "tenants", "agents"]
+    verbs: ["get", "list", "watch"]
+  # Reserves, activates and removes Agent secrets, and adds their placeholders.
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "delete"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["agents"]
+    verbs: ["update"]
+  # Publishes the encryption key's fingerprint.
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["installations/status"]
+    verbs: ["patch"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+  {{- if $delegations }}
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
+    verbs: ["list"]
+  - apiGroups: ["agentgateway.dev"]
+    resources: ["agentgatewaybackends", "agentgatewaypolicies"]
+    verbs: ["list"]
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnetworkpolicies"]
+    verbs: ["list"]
+  {{- end }}
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["clusterqueues"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["subjectaccessreviews"]
+    verbs: ["create"]
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $clusterName }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $clusterName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+# Finds the Kubernetes API's addresses, which provider sign-ins must not reach.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $clusterName }}
+  namespace: default
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: ["kubernetes"]
+    verbs: ["get"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $clusterName }}
+  namespace: default
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $clusterName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: worker
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: tools
+      port: 8091
+      targetPort: tools
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: worker
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              control-plane: controller-manager
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        - namespaceSelector:
+            matchExpressions:
+              - {key: agentz.accuknox.com/workspace, operator: Exists}
+          podSelector:
+            matchExpressions:
+              - {key: agentz.accuknox.com/agent, operator: Exists}
+      ports:
+        - port: tools
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $identity }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+  annotations:
+    # A reinstalled worker keeps its identity.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.worker.identityVolume.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.worker.identityVolume.size }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "worker.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+    app.kubernetes.io/name: worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        {{- include "worker.labels" . | nindent 8 }}
+        app.kubernetes.io/name: worker
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The SPIRE Agent reads the worker's user from its process.
+      shareProcessNamespace: true
+      {{- with .Values.global.controlPlane.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.manager.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: {{ $agentUser }}
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: enroll
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.manager.image.pullPolicy }}
+          command: ["/agentz"]
+          args: ["worker", "enroll"]
+          securityContext:
+            {{- toYaml (merge (dict "runAsUser" $agentUser "runAsGroup" $agentUser) $security) | nindent 12 }}
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          volumeMounts:
+            - name: invitation
+              mountPath: /run/agentz/invitation
+              readOnly: true
+            - name: kubernetes
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            - name: identity
+              mountPath: /var/lib/agentz/spire
+            - name: enrollment
+              mountPath: /run/agentz/enrollment
+      containers:
+        - name: spire-agent
+          image: "{{ $agent.image.repository }}:{{ $agent.image.tag }}"
+          imagePullPolicy: {{ $agent.image.pullPolicy }}
+          args: ["-config", "/run/agentz/enrollment/agent.conf"]
+          {{- with .Values.controlPlane.proxyURL }}
+          env:
+            - name: HTTPS_PROXY
+              value: {{ . | quote }}
+          {{- end }}
+          securityContext:
+            {{- toYaml (merge (dict "runAsUser" $agentUser "runAsGroup" $agentUser) $security) | nindent 12 }}
+          resources:
+            {{- toYaml $agent.resources | nindent 12 }}
+          volumeMounts:
+            - name: identity
+              mountPath: /var/lib/agentz/spire
+            - name: enrollment
+              mountPath: /run/agentz/enrollment
+              readOnly: true
+            - name: sockets
+              mountPath: /run/spire/sockets
+        - name: worker
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.manager.image.pullPolicy }}
+          command: ["/agentz"]
+          args:
+            - worker
+            - run
+            - --worker-version={{ .Chart.AppVersion }}
+            {{- with .Values.controlPlane.proxyURL }}
+            - --gateway-proxy={{ trimPrefix "http://" . }}
+            {{- end }}
+            - --manager-service-account={{ include "manager.serviceAccountName" .Subcharts.manager }}
+            {{- if $delegations }}
+            - --delegation-namespace={{ $delegations }}
+            - --service-account={{ $name }}
+            - --inference-secret-store-name={{ include "manager.inferenceSecretStoreName" .Subcharts.manager }}
+            {{- end }}
+            - --gateway-audience={{ .Values.manager.config.managerGatewayTokenAudience }}
+            - --skills-s3-endpoint={{ .Values.manager.config.skillsS3Endpoint }}
+            - --skills-s3-region={{ .Values.manager.config.skillsS3Region }}
+            - --skills-s3-bucket={{ .Values.manager.config.skillsS3Bucket }}
+            {{- with .Values.worker.filesPublicEndpoint }}
+            - --files-public-endpoint={{ . }}
+            {{- end }}
+            - --observer-addr={{ include "worker.observerName" . }}.{{ .Release.Namespace }}.svc.cluster.local:8092
+            - --openbao-addr={{ .Values.manager.config.openBaoAddr }}
+            {{- with .Values.preflight.monitoring.prometheus }}
+            - --prometheus-addr={{ . }}
+            {{- end }}
+            - --openbao-k8s-auth-role={{ .Values.worker.openBaoK8sAuthRole }}
+          env:
+            - name: AGENTZ_SKILLS_S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.secretName }}
+                  key: AGENTZ_SKILLS_S3_ACCESS_KEY_ID
+            - name: AGENTZ_SKILLS_S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.secretName }}
+                  key: AGENTZ_SKILLS_S3_SECRET_ACCESS_KEY
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - name: tools
+              containerPort: 8091
+          livenessProbe:
+            tcpSocket: {port: tools}
+          readinessProbe:
+            tcpSocket: {port: tools}
+          securityContext:
+            {{- toYaml (merge (dict "runAsUser" $workerUser "runAsGroup" $workerUser) $security) | nindent 12 }}
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          volumeMounts:
+            - name: enrollment
+              mountPath: /run/agentz/enrollment
+              readOnly: true
+            - name: sockets
+              mountPath: /run/spire/sockets
+              readOnly: true
+            - name: kubernetes
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            - name: observer
+              mountPath: /var/run/secrets/agentz/observer
+              readOnly: true
+      volumes:
+        - name: invitation
+          secret:
+            secretName: {{ .Values.controlPlane.invitationSecretName }}
+        - name: identity
+          persistentVolumeClaim:
+            claimName: {{ $identity }}
+        - name: enrollment
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: sockets
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: observer
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: agentz-observer
+                  path: token
+        - name: kubernetes
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+      {{- toYaml (pick .Values.global.controlPlane "nodeSelector" "tolerations") | nindent 6 }}
+{{- end }}

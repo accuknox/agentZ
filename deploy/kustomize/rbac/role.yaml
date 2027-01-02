@@ -42,6 +42,12 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - persistentvolumes
+  verbs:
+  - get
+- apiGroups:
+  - ""
+  resources:
   - pods/status
   verbs:
   - patch
@@ -88,11 +94,13 @@ rules:
   - patch
   - publish-dashboard-data
   - put-artifact
+  - query-dashboard
   - receive-steps
   - set-workflowrun-status
   - start-workflow-run
   - submit-steps
   - update
+  - update-dashboard
   - update-workflow-schedule
   - watch
 - apiGroups:
@@ -106,6 +114,8 @@ rules:
   - secrets/finalizers
   - skills/finalizers
   - workflowruns/finalizers
+  - workflows/finalizers
+  - workflowschedules/finalizers
   verbs:
   - update
 - apiGroups:
@@ -116,6 +126,7 @@ rules:
   - guardrailpolicies/status
   - inferencepools/status
   - inferenceproviders/status
+  - installations/status
   - mcpconnections/status
   - sandboxes/status
   - secrets/status
@@ -137,6 +148,7 @@ rules:
   - sandboxes
   - skills
   - workflowruns
+  - workflows
   verbs:
   - create
   - delete
@@ -163,6 +175,15 @@ rules:
   - get
   - list
   - update
+  - watch
+- apiGroups:
+  - agentz.accuknox.com
+  resources:
+  - installations
+  - workspaces
+  verbs:
+  - get
+  - list
   - watch
 - apiGroups:
   - agentz.accuknox.com
@@ -196,19 +217,12 @@ rules:
   resources:
   - tenants
   verbs:
+  - create
   - get
   - list
   - patch
   - update
   - use
-  - watch
-- apiGroups:
-  - agentz.accuknox.com
-  resources:
-  - workspaces
-  verbs:
-  - get
-  - list
   - watch
 - apiGroups:
   - apps
@@ -296,6 +310,14 @@ rules:
   - get
   - list
   - update
+  - watch
+- apiGroups:
+  - discovery.k8s.io
+  resources:
+  - endpointslices
+  verbs:
+  - get
+  - list
   - watch
 - apiGroups:
   - events.k8s.io

@@ -1,5 +1,5 @@
+import { FeatureButton } from "@/components/cluster-features"
 import { CopyButton } from "@/components/interior/copy-button"
-import { LoadingButton } from "@/components/interior/loading-button"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
@@ -54,20 +54,23 @@ export function ProviderSubscription({
       return
     }
 
+    const { id } = subscriptionOAuth
     let cancelled = false
     let timer: ReturnType<typeof setTimeout>
     const poll = (interval: number) => {
       timer = setTimeout(() => {
-        void pollInferenceProviderOAuthAction(scope).then((result) => {
-          if (cancelled) {
-            return
-          }
-          if (result.status === "pending") {
-            poll(result.interval)
-            return
-          }
-          onChange(result)
-        })
+        void pollInferenceProviderOAuthAction(scope, id)
+          .catch(() => ({ status: "pending" as const }))
+          .then((result) => {
+            if (cancelled) {
+              return
+            }
+            if (result.status === "pending") {
+              poll(interval)
+              return
+            }
+            onChange(result)
+          })
       }, interval * 1000)
     }
     poll(subscriptionOAuth.interval)
@@ -85,6 +88,7 @@ export function ProviderSubscription({
     startTransition(async () => {
       const result = await startInferenceProviderOAuthAction(
         scope,
+        crypto.randomUUID(),
         kind,
         provider ? { id: provider.id, resourceVersion: provider.resource_version } : undefined
       )
@@ -138,16 +142,17 @@ export function ProviderSubscription({
                 </div>
               </div>
               {!signingIn && (
-                <LoadingButton
+                <FeatureButton
+                  requires="Authorizations"
                   className="ml-auto"
                   pending={subscriptionOAuth.status === "starting"}
-                  pendingLabel="Connecting…"
+                  pendingLabel="Connecting..."
                   type="button"
                   onClick={connectSubscription}
                   disabled={pending || subscriptionOAuth.status === "starting"}
                 >
                   {provider ? "Sign in again" : "Connect"}
-                </LoadingButton>
+                </FeatureButton>
               )}
             </div>
             {signingIn && (
@@ -215,7 +220,8 @@ export function ProviderSubscription({
                     <Spinner aria-hidden className="size-3" /> Waiting for Codex sign-in
                   </p>
                 )}
-                <Button
+                <FeatureButton
+                  requires="Authorizations"
                   type="button"
                   size="sm"
                   variant="ghost"
@@ -223,18 +229,19 @@ export function ProviderSubscription({
                   onClick={connectSubscription}
                 >
                   Start again
-                </Button>
+                </FeatureButton>
                 {subscriptionOAuth.status === "authorization" && (
-                  <LoadingButton
+                  <FeatureButton
+                    requires="Authorizations"
                     type="button"
                     size="sm"
                     pending={pending}
-                    pendingLabel="Completing sign-in…"
+                    pendingLabel="Completing sign-in..."
                     disabled={pending || !claudeCallback.trim()}
                     onClick={completeClaudeSignIn}
                   >
                     Complete sign-in
-                  </LoadingButton>
+                  </FeatureButton>
                 )}
               </div>
             )}

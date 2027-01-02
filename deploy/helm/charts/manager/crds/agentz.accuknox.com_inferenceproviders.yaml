@@ -60,17 +60,23 @@ spec:
               anthropic:
                 description: Anthropic configures native Anthropic.
                 properties:
+                  allowPrivateEndpoint:
+                    description: AllowPrivateEndpoint permits private destinations on a customer cluster.
+                    type: boolean
                   baseURL:
                     description: BaseURL overrides the native Anthropic endpoint when set.
                     format: uri
                     maxLength: 2048
                     type: string
+                  skipTLSVerify:
+                    description: SkipTLSVerify explicitly disables upstream TLS certificate verification.
+                    type: boolean
                 type: object
               anthropicCompatible:
                 description: AnthropicCompatible configures a custom Anthropic-compatible endpoint.
                 properties:
                   allowPrivateEndpoint:
-                    description: AllowPrivateEndpoint explicitly permits private endpoints or plain HTTP.
+                    description: AllowPrivateEndpoint permits private destinations on a customer cluster.
                     type: boolean
                   authHeader:
                     description: AuthHeader is the lowercase destination header for the API key.
@@ -259,11 +265,17 @@ spec:
               gemini:
                 description: Gemini configures native Gemini.
                 properties:
+                  allowPrivateEndpoint:
+                    description: AllowPrivateEndpoint permits private destinations on a customer cluster.
+                    type: boolean
                   baseURL:
                     description: BaseURL overrides the native Gemini endpoint when set.
                     format: uri
                     maxLength: 2048
                     type: string
+                  skipTLSVerify:
+                    description: SkipTLSVerify explicitly disables upstream TLS certificate verification.
+                    type: boolean
                 type: object
               kind:
                 description: Kind selects the immutable provider configuration arm.
@@ -439,7 +451,6 @@ spec:
                   - message: maximum output tokens cannot exceed context tokens
                     rule: '!has(self.limits.output) || self.limits.output <= self.limits.context'
                 maxItems: 500
-                minItems: 1
                 type: array
                 x-kubernetes-list-map-keys:
                 - id
@@ -447,17 +458,23 @@ spec:
               openAI:
                 description: OpenAI configures native OpenAI.
                 properties:
+                  allowPrivateEndpoint:
+                    description: AllowPrivateEndpoint permits private destinations on a customer cluster.
+                    type: boolean
                   baseURL:
                     description: BaseURL overrides the native OpenAI endpoint when set.
                     format: uri
                     maxLength: 2048
                     type: string
+                  skipTLSVerify:
+                    description: SkipTLSVerify explicitly disables upstream TLS certificate verification.
+                    type: boolean
                 type: object
               openAICompatible:
                 description: OpenAICompatible configures a custom OpenAI-compatible endpoint.
                 properties:
                   allowPrivateEndpoint:
-                    description: AllowPrivateEndpoint explicitly permits private endpoints or plain HTTP.
+                    description: AllowPrivateEndpoint permits private destinations on a customer cluster.
                     type: boolean
                   authHeader:
                     description: AuthHeader is the lowercase destination header for the API key.
@@ -675,6 +692,25 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              discovery:
+                description: InferenceDiscovery is a bounded response from the namespace's restricted probe.
+                properties:
+                  error:
+                    type: string
+                  generation:
+                    format: int64
+                    type: integer
+                  models:
+                    items:
+                      type: string
+                    maxItems: 500
+                    type: array
+                  request:
+                    type: string
+                required:
+                - generation
+                - request
+                type: object
               modelCount:
                 description: ModelCount is the number of enabled upstream models.
                 type: integer

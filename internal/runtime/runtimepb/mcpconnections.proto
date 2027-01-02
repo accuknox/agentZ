@@ -1,0 +1,66 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "google/protobuf/timestamp.proto";
+import "internal/runtime/runtimepb/configuration.proto";
+import "internal/runtime/runtimepb/contract.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+// MCPConnections manages connections to MCP servers. On a customer cluster
+// their credentials are only ever sent through Credentials, which also
+// activates a connection that needs one.
+service MCPConnections {
+  option (contract) = 1;
+
+  rpc List(ListMCPConnectionsRequest) returns (MCPConnectionPage);
+  // Stage creates a connection that nothing contacts or uses.
+  rpc Stage(MCPConnectionWrite) returns (MCPConnectionRecord);
+  // Save activates a staged connection, or switches its credential.
+  rpc Save(MCPConnectionWrite) returns (MCPConnectionRecord);
+  rpc Resolve(ConfigurationChange) returns (MCPConnectionRecord);
+  rpc Delete(ConfigurationChange) returns (MCPConnectionDeletion);
+}
+
+message ListMCPConnectionsRequest {
+  ConfigurationScope scope = 1;
+  // name selects one connection with its tools, a page at a time.
+  string name = 2;
+  string page_token = 3;
+}
+
+message MCPConnectionPage {
+  repeated MCPConnectionRecord items = 1;
+  string next_page_token = 2;
+}
+
+message MCPConnectionWrite {
+  ConfigurationChange change = 1;
+  // agentz/v1alpha1.MCPConnectionSpec without credential references. Only
+  // Stage reads it, because a connection's server never changes.
+  bytes spec_json = 2;
+  // credential_revision is already stored. Customer clusters refuse it.
+  string credential_revision = 3;
+}
+
+message MCPConnectionRecord {
+  string name = 1;
+  string resource_id = 2;
+  string uid = 3;
+  int64 generation = 4;
+  string decision = 5;
+  google.protobuf.Timestamp created_at = 6;
+  bytes spec_json = 7;
+  // status_json is agentz/v1alpha1.MCPConnectionStatus without the catalog.
+  bytes status_json = 8;
+  bool staged = 9;
+  int64 tool_count = 10;
+  repeated string tools = 11;
+  // sandboxes use the connection. Only a lookup by name reports them.
+  repeated string sandboxes = 12;
+}
+
+message MCPConnectionDeletion {
+  bool complete = 1;
+}

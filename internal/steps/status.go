@@ -29,9 +29,11 @@ const (
 	mainContainer = "main"
 	waitContainer = "wait"
 	// InadmissibleReason is the pod status reason of a step Kueue can never
-	// admit.
-	InadmissibleReason = "Inadmissible"
-	interrupted        = "Interrupted by the cluster before it finished"
+	// admit, and UnschedulableReason that of one no node took in time. The pod's
+	// status message explains either in the user's terms.
+	InadmissibleReason  = "Inadmissible"
+	UnschedulableReason = "Unschedulable"
+	interrupted         = "Interrupted by the cluster before it finished"
 )
 
 func ofRun(run *agentzv1alpha1.StepRun) []ctrlclient.ListOption {
@@ -227,6 +229,9 @@ func canceling(step *gatewayapi.RunStep, confirmed bool) {
 	if confirmed {
 		step.Status = gatewayapi.StepStatusCanceled
 		step.Reason = new("Its batch was canceled")
+		if step.StartedAt != nil {
+			step.Reason = new("Its batch was canceled while it ran. Changes it made in external systems may remain")
+		}
 		return
 	}
 	if step.Status == gatewayapi.StepStatusFailed {
@@ -295,7 +300,7 @@ func observe(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod, p
 					step.Result = &value
 				}
 			case tokensParam:
-				if tokens, err := strconv.ParseInt(value, 10, 64); err == nil {
+				if tokens, err := strconv.ParseInt(value, 10, 64); err == nil && tokens >= 0 {
 					step.Tokens = &tokens
 				}
 			}
@@ -359,8 +364,8 @@ func failure(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod) s
 		if started == nil || started.Sub(pod.Status.StartTime.Time) > agentzv1alpha1.StepStartupSeconds*time.Second {
 			return "Could not start within " + clock(agentzv1alpha1.StepStartupSeconds)
 		}
-	case InadmissibleReason:
-		return "Can never start because it needs more than the organization's whole step quota"
+	case InadmissibleReason, UnschedulableReason:
+		return pod.Status.Message
 	case "":
 	default:
 		return interrupted
@@ -407,18 +412,22 @@ func clock(seconds int) string {
 // queued distinguishes a pod Kueue has not admitted yet from one that holds
 // quota and is still starting.
 func queued(step *gatewayapi.RunStep, pod *corev1.Pod, position map[types.UID]int) {
-	gated, p, waiting := true, 0, false
-	if pod != nil {
-		gated = slices.ContainsFunc(pod.Spec.SchedulingGates, func(gate corev1.PodSchedulingGate) bool {
-			return gate.Name == admissionGate
-		})
-		p, waiting = position[pod.UID]
-	}
-	if !gated && !waiting {
-		step.Status = gatewayapi.StepStatusRunning
+	step.Status = gatewayapi.StepStatusQueued
+	if pod == nil {
+		step.Reason = new("Waiting to start")
 		return
 	}
-	step.Status = gatewayapi.StepStatusQueued
+	gated := slices.ContainsFunc(pod.Spec.SchedulingGates, func(gate corev1.PodSchedulingGate) bool {
+		return gate.Name == admissionGate
+	})
+	p, waiting := position[pod.UID]
+	if !gated && !waiting {
+		step.Status = gatewayapi.StepStatusRunning
+		if cause := Unschedulable(pod); cause != "" {
+			step.Reason = &cause
+		}
+		return
+	}
 	step.Reason = new("Waiting for capacity")
 	if waiting {
 		step.QueuePosition = &p

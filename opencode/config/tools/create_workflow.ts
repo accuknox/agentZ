@@ -1,6 +1,7 @@
 import type { Info } from "@opencode/plugin/promise/tool"
 
 import { agentName, createWorkflow, gatewayError, zCreateWorkflowRequest } from "../lib/gateway"
+import { operationID } from "../lib/operation"
 
 const { shape } = zCreateWorkflowRequest
 const input = zCreateWorkflowRequest.extend({
@@ -29,13 +30,14 @@ const input = zCreateWorkflowRequest.extend({
 export default {
   name: "create_workflow",
   description:
-    "Create or replace a saved workflow, a graph of nodes and edges that runs unattended. Load the workflow-creator skill first.",
+    "Create or replace a saved workflow, a graph of nodes and edges that runs unattended. Load the workflow-creator skill first. Requires an AgentZ connection.",
   input,
   options: { codemode: false },
   async execute(body, context) {
     await context.progress({ title: `Create workflow ${body.workflow_name}` })
     const result = await createWorkflow({
       path: { agentName: agentName() },
+      headers: { "Idempotency-Key": operationID(context, "create_workflow") },
       body,
       signal: context.signal,
     })

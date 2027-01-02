@@ -1,11 +1,11 @@
-import { sandboxAllowedHostSchema } from "@/lib/validation/sandbox"
+import { privateAllowedHostSchema, sandboxAllowedHostSchema } from "@/lib/validation/sandbox"
 import {
   type GuardrailAssignment,
   type SandboxInference,
   type ResourceReference,
 } from "@/lib/gateway/client"
-import { LoadingButton } from "@/components/interior/loading-button"
-import type { Route } from "next"
+import { FeatureButton } from "@/components/cluster-features"
+import { targetHref } from "@/lib/resource-target"
 import { useRouter } from "@bprogress/next/app"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { ArrowLeft, Box, CircleAlert, Plus, X } from "lucide-react"
@@ -31,9 +31,11 @@ import {
 } from "@/components/ui/input-group"
 import { saveSandboxAction, type SandboxActionScope } from "@/features/sandboxes/actions"
 import type { FormState } from "@/data/types"
+import { useAttempt } from "@/hooks/use-attempt"
 import {
   type SandboxWizardMode,
   allowedHostsStepSchema,
+  privateHostsStepSchema,
   type SandboxIdentity,
   type SelectedMcpConnectionRef,
   type AllowedHostsStepValues,
@@ -76,13 +78,13 @@ export function AllowedHostsStep({
   const [draftError, setDraftError] = React.useState<string>()
   const [state, setState] = React.useState<FormState>({})
   const form = useForm<AllowedHostsStepValues>({
-    resolver: zodResolver(allowedHostsStepSchema),
+    resolver: zodResolver(scope.privateHosts ? privateHostsStepSchema : allowedHostsStepSchema),
     defaultValues: {
       allowedHosts: initialAllowedHosts,
     },
   })
   const submitLabel = mode === "update" ? "Update sandbox" : "Create sandbox"
-  const pendingLabel = mode === "update" ? "Updating…" : "Creating…"
+  const pendingLabel = mode === "update" ? "Updating..." : "Creating..."
   const hosts = useWatch({
     control: form.control,
     name: "allowedHosts",
@@ -113,7 +115,8 @@ export function AllowedHostsStep({
   }
 
   function addHost() {
-    const parsed = sandboxAllowedHostSchema.safeParse(draft)
+    const schema = scope.privateHosts ? privateAllowedHostSchema : sandboxAllowedHostSchema
+    const parsed = schema.safeParse(draft)
     if (!parsed.success) {
       setDraftError(parsed.error.issues[0]?.message ?? "Host is invalid")
       return
@@ -126,13 +129,14 @@ export function AllowedHostsStep({
     form.clearErrors("allowedHosts")
   }
 
+  const operation = useAttempt()
   const pending = form.formState.isSubmitting
   const submitAction = form.handleSubmit(async ({ allowedHosts }) => {
     if (draft.trim()) {
       setDraftError("Add or clear the host before submitting")
       return
     }
-    const result = await saveSandboxAction(scope, mode, {
+    const values = {
       name: identity.name,
       guardrails,
       packages,
@@ -140,7 +144,19 @@ export function AllowedHostsStep({
       inference,
       mcpConnectionRefs,
       allowedHosts,
-    })
+    }
+    let result: FormState
+    try {
+      result = await saveSandboxAction(scope, mode, values, operation(values))
+    } catch {
+      result = {
+        error: {
+          code: "save_unconfirmed",
+          message:
+            "Save unconfirmed. Your draft is still here. Retry to check whether it was saved.",
+        },
+      }
+    }
     setState(result)
     const messages = result.error?.errors
       ?.filter((error) => isHostField(error.field))
@@ -153,8 +169,8 @@ export function AllowedHostsStep({
       })
     }
     if (result.success) {
-      toast.success(mode === "update" ? "Sandbox updated" : "Sandbox created")
-      router.push(scope.basePath as Route)
+      toast.success("Sandbox saved")
+      router.push(targetHref(scope.basePath, scope.installationId))
     }
   })
   return (
@@ -256,6 +272,16 @@ export function AllowedHostsStep({
           <CircleAlert aria-hidden="true" />
           <AlertDescription>
             <p className="font-medium">{generalError.message}</p>
+            {mode === "update" && generalError.code === "configuration_conflict" ? (
+              <a
+                className="underline"
+                href={targetHref(`${scope.basePath}/update/${identity.name}`, scope.installationId)}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Review the latest configuration in a new tab
+              </a>
+            ) : null}
             {generalError.errors && generalError.errors.length > 0 ? (
               <ul className="mt-2 flex list-disc flex-col gap-1 pl-5">
                 {generalError.errors.map((error) => (
@@ -273,10 +299,10 @@ export function AllowedHostsStep({
           <ArrowLeft data-icon="inline-start" />
           Previous
         </Button>
-        <LoadingButton pending={pending} type="submit">
+        <FeatureButton requires="Sandboxes" pending={pending} type="submit">
           <Box data-icon="inline-start" />
           {pending ? pendingLabel : submitLabel}
-        </LoadingButton>
+        </FeatureButton>
       </StepActions>
     </form>
   )

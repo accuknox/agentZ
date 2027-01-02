@@ -61,12 +61,14 @@ async function userGatewayClient(
   return createClient({ baseUrl: serverGatewayBaseURL(), auth: token })
 }
 
+type CopilotRefresh = { refresh_grant_id: string; client_id: string }
+
 /** delegationCatalog reads current resource permissions without changing the user's active organization. */
 export async function delegationCatalog(
   organizationId: string,
   workspaceId: string,
   user: Pick<typeof schema.users.$inferSelect, "id" | "name">,
-  includeUnavailable = false
+  mode: "access" | "consent" | CopilotRefresh = "consent"
 ) {
   const client = await userGatewayClient(organizationId, user, workspaceId).catch(
     (error: unknown) => {
@@ -82,12 +84,12 @@ export async function delegationCatalog(
   const result = await getDelegationCatalog({
     client,
     headers: { "X-AgentZ-Workspace-ID": workspaceId },
-    query: { include_unavailable: includeUnavailable },
+    query: typeof mode === "object" ? mode : { include_unavailable: mode === "access" },
   })
   if (result.error) {
     // The gateway authenticates a server-issued bearer before checking access.
     // A rejected bearer leaves the user's grant unverified.
-    if (result.response?.status === 401)
+    if (!result.response || result.response.status === 401 || result.response.status >= 500)
       throw new APIError("SERVICE_UNAVAILABLE", {
         error: "temporarily_unavailable",
         message: "Delegation access could not be verified. Try again.",
@@ -138,7 +140,7 @@ export async function externalAgentAccess(
       error: "access_denied",
       message: "Use externally permission is no longer available in this workspace.",
     })
-  return agent
+  return { ...agent, installationId: result.data.installation_id }
 }
 
 /** checkDelegationSelection rechecks ownership and permissions, including capability availability for new consent. */
@@ -146,7 +148,7 @@ export async function checkDelegationSelection(
   organizationId: string,
   selection: DelegationCatalog,
   user: Pick<typeof schema.users.$inferSelect, "id" | "name">,
-  mode: "consent" | "access"
+  mode: "consent" | "access" | CopilotRefresh
 ) {
   const approved: DelegationCatalog = { models: [], mcp: [] }
   if (selection.models.length > 256 || selection.mcp.length > 32) {
@@ -199,8 +201,24 @@ export async function checkDelegationSelection(
   const workspaceIds = new Set(
     [...selection.models, ...selection.mcp].map((item) => item.workspace_id)
   )
+  if (workspaceIds.size > 1) {
+    const placements = await getDB()
+      .selectDistinct({ installation: schema.workspaces.installationId })
+      .from(schema.workspaces)
+      .where(
+        and(
+          eq(schema.workspaces.organizationId, organizationId),
+          inArray(schema.workspaces.id, [...workspaceIds])
+        )
+      )
+    if (placements.length !== 1)
+      throw new APIError("FORBIDDEN", {
+        error: "access_denied",
+        message: "Choose models and MCP servers on one cluster or all on Hosted.",
+      })
+  }
   for (const workspaceId of workspaceIds) {
-    const catalog = await delegationCatalog(organizationId, workspaceId, user, mode === "access")
+    const catalog = await delegationCatalog(organizationId, workspaceId, user, mode)
     for (const [index, model] of selection.models.entries()) {
       if (model.workspace_id !== workspaceId) continue
       const current = catalog.models.find((item) => item.id === model.id)
@@ -403,6 +421,21 @@ async function approvedDelegation(clientId: string, userId: string, grantId?: st
 export function agentZOAuthProvider(issuer: string) {
   const refreshTokenHash = defineRequestState(() => "")
   const tokenSelection = defineRequestState<DelegationCatalog | undefined>(() => undefined)
+  const currentRefresh = async () => {
+    const token = await refreshTokenHash.get()
+    const tokens = schema.oauthRefreshTokens
+    const [refresh] = await getDB()
+      .select({
+        clientId: tokens.clientId,
+        userId: tokens.userId,
+        referenceId: tokens.referenceId,
+        resources: tokens.resources,
+      })
+      .from(tokens)
+      .where(eq(tokens.token, token))
+    if (!refresh) throw new APIError("BAD_REQUEST", { error: "invalid_grant" })
+    return refresh
+  }
   const inferenceResource = `${issuer}/api/inference/v1`
   const mcpResource = `${issuer}/api/mcp`
   const delegationTokenClaims = async ({
@@ -411,7 +444,9 @@ export function agentZOAuthProvider(issuer: string) {
     referenceId,
     scopes,
     resources,
-  }: Pick<OAuthClaimExtensionInput, "user" | "referenceId" | "scopes" | "resources"> & {
+    grantType,
+  }: Pick<OAuthClaimExtensionInput, "referenceId" | "scopes" | "resources" | "grantType"> & {
+    user?: { id: string } | null
     client: Pick<OAuthClaimExtensionInput["client"], "clientId">
   }) => {
     const current = await approvedDelegation(client.clientId, user?.id ?? "", referenceId ?? "")
@@ -426,13 +461,23 @@ export function agentZOAuthProvider(issuer: string) {
     }
     let selection = grant.selection
     try {
-      await externalAgentAccess(client.clientId, user)
+      const agent = await externalAgentAccess(client.clientId, current.user)
       if (grant.organizationId) {
+        const directExport =
+          grantType === "refresh_token" &&
+          (agent?.kind === "github-copilot-cli" || agent?.kind === "github-copilot-desktop") &&
+          agent.organizationId === grant.organizationId &&
+          agent.installationId &&
+          resources?.length === 1 &&
+          resources[0] === inferenceResource &&
+          scopes.includes("inference:use") &&
+          !scopes.includes("mcp:use") &&
+          !grant.selection.mcp.length
         selection = await checkDelegationSelection(
           grant.organizationId,
           grant.selection,
-          user,
-          "access"
+          current.user,
+          directExport ? { refresh_grant_id: grant.id, client_id: grant.clientId } : "access"
         )
       }
     } catch (error) {
@@ -478,12 +523,7 @@ export function agentZOAuthProvider(issuer: string) {
         })
       }
       if (grantType === "refresh_token") {
-        const token = await refreshTokenHash.get()
-        const [refresh] = await getDB()
-          .select()
-          .from(schema.oauthRefreshTokens)
-          .where(eq(schema.oauthRefreshTokens.token, token))
-        if (!refresh) throw new APIError("BAD_REQUEST", { error: "invalid_grant" })
+        const refresh = await currentRefresh()
         if (!refresh.resources?.length)
           await delegationTokenClaims({
             user,
@@ -581,7 +621,9 @@ export function agentZOAuthProvider(issuer: string) {
               user,
               "access"
             )
-          } catch {
+          } catch (error) {
+            if (error instanceof APIError && error.body?.error === "temporarily_unavailable")
+              throw error
             reusable = undefined
           }
         }
@@ -739,6 +781,27 @@ export function agentZOAuthProvider(issuer: string) {
       after: [
         ...provider.hooks.after,
         {
+          matcher: (ctx) =>
+            ctx.path === "/oauth2/token" && ctx.body?.grant_type === "refresh_token",
+          handler: createAuthMiddleware(async (ctx) => {
+            // Better Auth replays a lost rotation response without running claim hooks.
+            if (await tokenSelection.get()) return
+            const response = z
+              .object({ access_token: z.string(), scope: z.string() })
+              .safeParse(ctx.context.returned)
+            if (!response.success) return
+            const refresh = await currentRefresh()
+            await delegationTokenClaims({
+              grantType: "refresh_token",
+              user: { id: refresh.userId },
+              client: { clientId: refresh.clientId },
+              referenceId: refresh.referenceId ?? undefined,
+              resources: refresh.resources ?? undefined,
+              scopes: response.data.scope.split(" "),
+            })
+          }),
+        },
+        {
           matcher: (ctx) => ctx.path === "/oauth2/introspect",
           handler: createAuthMiddleware(async (ctx) => {
             // Native introspection skips claim extensions, so check the live grant too.
@@ -784,7 +847,9 @@ export function agentZOAuthProvider(issuer: string) {
                   current.user,
                   "access"
                 )
-              } catch {
+              } catch (error) {
+                if (error instanceof APIError && error.body?.error === "temporarily_unavailable")
+                  throw error
                 return ctx.json({ active: false })
               }
             }

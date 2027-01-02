@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/gwreq"
@@ -17,59 +17,61 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// trackQueue pauses the run's timeout while every outstanding step waits in
-// the queue.
-func (r *Reconciler) trackQueue(ctx context.Context, run *agentzv1alpha1.WorkflowRun, all []gatewayapi.RunStep) error {
-	queued := false
-	for _, step := range all {
-		if steps.Finished(step.Status) {
-			continue
-		}
-		queued = step.Status == gatewayapi.StepStatusQueued
-		if !queued {
-			break
-		}
-	}
-	if queued == (run.Status.QueuedSince != nil) {
-		return nil
-	}
-	now := metav1.Now()
-	return r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {
-		switch {
-		case queued && status.QueuedSince == nil:
-			status.QueuedSince = &now
-		case !queued && status.QueuedSince != nil:
-			status.Queued.Duration += now.Sub(status.QueuedSince.Time)
-			status.QueuedSince = nil
-		}
-	})
-}
-
 // timedOut reports why a live run is out of time, or "" while it has time
 // left. A run gets its timeout once from creation to start, which covers
 // waking its Agent, and again from its start to execute, not counting time
-// every outstanding step spent queued.
-func timedOut(run *agentzv1alpha1.WorkflowRun) string {
+// every outstanding step spent waiting for capacity.
+func (r *Reconciler) timedOut(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (string, error) {
 	if run.Spec.TimeoutSeconds == 0 || run.Status.Phase.Terminal() {
-		return ""
+		return "", nil
 	}
 	timeout := time.Duration(run.Spec.TimeoutSeconds) * time.Second
-	status := &run.Status
 	now := time.Now()
-	if status.StartedAt == nil {
+	if run.Status.StartedAt == nil {
 		if now.Sub(run.CreationTimestamp.Time) > timeout {
-			return fmt.Sprintf("The run did not start within its %ds timeout, usually because its agent was busy or waking up. Run it again, or raise the timeout.", run.Spec.TimeoutSeconds)
+			return fmt.Sprintf(
+				"The run did not start within its %ds timeout, usually because its agent was busy or waking up. Run it again, or raise the timeout.",
+				run.Spec.TimeoutSeconds,
+			), nil
 		}
-		return ""
+		return "", nil
 	}
-	queued := status.Queued.Duration
-	if status.QueuedSince != nil {
-		queued += now.Sub(status.QueuedSince.Time)
+	started := run.Status.StartedAt.Time
+	overdue := now.Sub(started) - timeout
+	if overdue <= 0 {
+		return "", nil
 	}
-	if now.Sub(status.StartedAt.Time)-queued > timeout {
-		return fmt.Sprintf("The run did not finish within its %ds timeout. Raise the timeout, or give each run less to do.", run.Spec.TimeoutSeconds)
+	waited, err := r.capacityWait(ctx, run, started, now)
+	if err != nil {
+		return "", fmt.Errorf("measure time without capacity: %w", err)
 	}
-	return ""
+	if overdue <= waited {
+		return "", nil
+	}
+	return fmt.Sprintf(
+		"The run did not finish within its %ds timeout. Raise the timeout, or give each run less to do.",
+		run.Spec.TimeoutSeconds,
+	), nil
+}
+
+func (r *Reconciler) capacityWait(ctx context.Context, run *agentzv1alpha1.WorkflowRun, from, to time.Time) (time.Duration, error) {
+	child, err := steps.ForWorkflow(ctx, r.APIReader, run)
+	if err != nil {
+		return 0, err
+	}
+	batches, pods, err := steps.List(ctx, r.APIReader, child)
+	if err != nil {
+		return 0, err
+	}
+	var workloads []kueue.Workload
+	for i := range batches {
+		found, err := workloadsOf(ctx, r, &batches[i])
+		if err != nil {
+			return 0, err
+		}
+		workloads = append(workloads, found...)
+	}
+	return steps.CapacityWait(batches, pods, workloads, from, to)
 }
 
 // notify delivers each finished step's result into the run's session once,

@@ -6,22 +6,18 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/http/httputil"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -78,72 +74,69 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 		apiutil.WriteError(w, r, mapGatewayStoreError("get browser session", err))
 		return
 	}
-	if wake {
-		if err := s.wakeAgent(ctx, access.namespace, agent); err != nil {
+	query := r.URL.Query()
+	viewer := query.Get("viewer")
+	if !utf8.ValidString(viewer) || utf8.RuneCountInString(viewer) > 2048 {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_viewer", "Invalid browser viewer ID", nil))
+		return
+	}
+	hash := sha256.Sum256([]byte(viewer))
+	call := &pb.BrowserCall{Session: session, ViewerHash: hash[:], TabId: query.Get("tabId")}
+	switch r.Method {
+	case http.MethodPost:
+		call.Action = pb.BrowserCall_RUN
+		call.StatusOnly = !wake
+	case http.MethodGet:
+		call.Action = pb.BrowserCall_VIEW
+		call.Artifact = query.Get("artifact")
+	case http.MethodPut:
+		r.Body = interactiveUpload{r.Body, http.NewResponseController(w)}
+		call.Action = pb.BrowserCall_UPLOAD
+		call.Name, call.Locator = query.Get("name"), query.Get("locator")
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+			_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil || params["boundary"] == "" {
+				apiutil.WriteError(w, r, apiutil.BadRequest("Missing multipart boundary", err))
+				return
+			}
+			call.MultipartBoundary = params["boundary"]
+		}
+	}
+	endpoint := &nativeEndpoint{s: s, browser: call}
+	switch {
+	case access.installationID != "":
+		endpoint.ref, apiErr = s.agentRef(ctx, access, agent)
+		if apiErr != nil {
+			apiutil.WriteError(w, r, apiErr)
+			return
+		}
+	default:
+		if wake {
+			if err := s.wakeAgent(ctx, access.namespace, agent); err != nil {
+				apiutil.WriteError(w, r, mapGatewayStoreError("get browser agent", err))
+				return
+			}
+		}
+		resolved, err := s.kube.resolver.resolveAgent(ctx, access.namespace, agent)
+		if err != nil {
 			apiutil.WriteError(w, r, mapGatewayStoreError("get browser agent", err))
 			return
 		}
-	}
-	resolved, err := s.kube.resolver.resolveAgent(ctx, access.namespace, agent)
-	if err != nil {
-		apiutil.WriteError(w, r, mapGatewayStoreError("get browser agent", err))
-		return
-	}
-	if !resolved.Agent.Spec.Browser.Enabled {
-		apiErr := apiutil.NewError(http.StatusConflict, "browser_disabled", "Browser use is disabled for this agent", nil)
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	secret := &corev1.Secret{}
-	key := types.NamespacedName{
-		Namespace: resolved.Agent.Namespace,
-		Name:      agent + agentzv1alpha1.BrowserSecretSuffix,
-	}
-	err = s.kube.client.Get(ctx, key, secret)
-	if err != nil {
-		apiErr := apiutil.NewError(http.StatusServiceUnavailable, "browser_unavailable", "Browser is starting", err)
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	owner := metav1.GetControllerOf(secret)
-	if owner == nil || owner.UID != resolved.Agent.UID {
-		apiErr := apiutil.NewError(http.StatusServiceUnavailable, "browser_unavailable", "Browser credential is starting", nil)
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	token := string(secret.Data[agentzv1alpha1.BrowserGatewayTokenKey])
-	if token == "" {
-		apiErr := apiutil.NewError(http.StatusServiceUnavailable, "browser_unavailable", "Browser credential is unavailable", nil)
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	viewer := r.URL.Query().Get("viewer")
-	if !utf8.ValidString(viewer) || utf8.RuneCountInString(viewer) > 2048 {
-		err := apiutil.NewError(http.StatusBadRequest, "invalid_viewer", "Invalid browser viewer ID", nil)
-		apiutil.WriteError(w, r, err)
-		return
-	}
-	// Viewer IDs are opaque query values. Hash them to a fixed-size header.
-	viewerID := fmt.Sprintf("%s:%x", access.userID, sha256.Sum256([]byte(viewer)))
-	target := &url.URL{
-		Scheme: "http",
-		Host:   fmt.Sprintf("%s.%s.svc.cluster.local:%d", agent, access.namespace, agentzv1alpha1.BrowserPort),
-	}
-	if s.cfg.BrowserTargetOverride != "" {
-		override, err := url.Parse("http://" + s.cfg.BrowserTargetOverride)
-		if err != nil {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-			return
+		endpoint.localBrowser = resolved.Agent
+		endpoint.ref = &pb.AgentRef{
+			Scope: access.configurationScope(),
+			Name:  agent,
+			Uid:   string(resolved.Agent.UID),
 		}
-		target = override
 	}
-	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-		agentWake := make(chan struct{}, 1)
-		agents := s.kube.resolver.agents.watch(ctx, access.namespace, func(agt *agentzv1alpha1.Agent) bool {
-			return agt.Name == agent
-		}, agentWake)
+	upgrade := strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+	if upgrade || call.Action == pb.BrowserCall_UPLOAD || call.Artifact != "" {
 		chatEvents := make(chan struct{}, 1)
 		s.streams.chat.subscribe(ctx, access.workspaceID+"/"+access.userID, chatEvents)
+		if endpoint.localBrowser != nil {
+			named := func(agt *agentzv1alpha1.Agent) bool { return agt.Name == agent }
+			s.kube.resolver.agents.notify(ctx, access.namespace, named, chatEvents)
+		}
 		go func() {
 			ticker := time.NewTicker(15 * time.Second)
 			defer ticker.Stop()
@@ -151,28 +144,18 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 				select {
 				case <-ctx.Done():
 					return
-				case <-agentWake:
-					for _, c := range agents.take() {
-						if c.deleted || !c.object.Spec.Browser.Enabled || c.object.UID != resolved.Agent.UID {
-							cancel()
-							return
-						}
-					}
-					continue
 				case <-chatEvents:
 				case <-ticker.C:
 				}
 				check, done := context.WithTimeout(ctx, 5*time.Second)
-				current, err := s.kube.resolver.resolveAgent(check, access.namespace, agent)
-				active := err == nil && current.Agent.Spec.Browser.Enabled
-				if !active || current.Agent.UID != resolved.Agent.UID {
-					done()
-					cancel()
-					return
+				current, _, _, err := s.chatAccess(check, agent, session)
+				valid := err == nil && current.workspaceID == access.workspaceID && current.installationID == access.installationID
+				if valid && endpoint.localBrowser != nil {
+					resolved, err := s.kube.resolver.resolveAgent(check, access.namespace, agent)
+					valid = err == nil && resolved.Agent.Spec.Browser.Enabled && resolved.Agent.UID == endpoint.localBrowser.UID
 				}
-				_, _, _, err = s.chatAccess(check, agent, session)
 				done()
-				if err != nil {
+				if !valid {
 					cancel()
 					return
 				}
@@ -180,35 +163,28 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 		}()
 	}
 	proxy := httputil.ReverseProxy{
-		Transport: s.agents.http.Transport,
-		Rewrite: func(req *httputil.ProxyRequest) {
-			req.SetURL(target)
-			req.Out.URL.Path = "/"
-			req.Out.URL.RawPath = ""
-			query := req.Out.URL.Query()
-			query.Set("session", session)
-			req.Out.URL.RawQuery = query.Encode()
-			req.Out.Header.Set("Authorization", "Bearer "+token)
-			req.Out.Header.Set("X-Browser-Viewer", viewerID)
-			req.Out.Header.Set("X-Browser-Caller", session)
-			req.Out.Header.Del("Origin")
-			req.Out.Header.Del("Cookie")
-		},
+		Transport:  endpoint,
+		BufferPool: &proxyBuffers,
+		Rewrite:    func(req *httputil.ProxyRequest) { req.Out.URL.RawQuery = "" },
 		ModifyResponse: func(response *http.Response) error {
-			if response.StatusCode == http.StatusSwitchingProtocols {
-				body := response.Body
-				context.AfterFunc(ctx, func() {
-					_ = body.Close()
-				})
+			pty := r.Header.Get("Sec-WebSocket-Protocol") == "agentz.pty"
+			if response.StatusCode == http.StatusSwitchingProtocols && pty {
+				response.Header.Set("Sec-WebSocket-Protocol", "agentz.pty")
 			}
 			response.Header.Set("Cache-Control", "no-store")
 			response.Header.Set("X-Content-Type-Options", "nosniff")
 			return nil
 		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			apiErr := apiutil.NewError(http.StatusBadGateway, "browser_unavailable", "Browser is unavailable", err)
+		// Use the outer writer: a canceled stream's own writer drops the reason it failed.
+		ErrorHandler: func(_ http.ResponseWriter, r *http.Request, err error) {
+			apiErr, ok := errors.AsType[*apiutil.APIError](err)
+			if !ok {
+				apiErr = apiutil.NewError(http.StatusBadGateway, "browser_unavailable", "Browser is unavailable", err)
+			}
 			apiutil.WriteError(w, r, apiErr)
 		},
 	}
-	proxy.ServeHTTP(w, r.WithContext(ctx))
+	writer, release := newInteractiveWriter(ctx, w)
+	defer release()
+	proxy.ServeHTTP(writer, r.WithContext(ctx))
 }

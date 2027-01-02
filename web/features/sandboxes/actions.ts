@@ -11,28 +11,39 @@ import {
   updateSandbox,
   type McpConnectionRef,
 } from "@/lib/gateway/client"
-import { createSandboxFormSchema } from "@/lib/validation/sandbox"
+import { createPrivateSandboxFormSchema, createSandboxFormSchema } from "@/lib/validation/sandbox"
 import type { FormState } from "@/data/types"
 import * as z from "zod"
 import { zSandboxName } from "@/lib/gateway/client/zod.gen"
 import { sandboxesTag, skillsTag } from "@/data/cache"
 import type { GatewayScope } from "@/lib/gateway/call"
 
-export type SandboxActionScope = GatewayScope & { basePath: string }
+export type SandboxActionScope = GatewayScope & {
+  basePath: string
+  /** The sandbox runs on a customer cluster. The gateway makes the final check. */
+  privateHosts?: boolean
+  revision?: string
+}
 
 export async function deleteSandboxFormAction(
   scope: SandboxActionScope,
   name: string,
   _: FormState,
-  _formData: FormData
+  formData: FormData
 ): Promise<FormState> {
   const sandboxName = zSandboxName.safeParse(name)
   if (!sandboxName.success) {
     return { error: { code: "INVALID_FORM", message: "Invalid sandbox name" } }
   }
 
+  const call = serverCall(scope)
   const result = await deleteSandbox({
-    ...serverCall(scope.workspaceId, scope.organizationId),
+    ...call,
+    headers: {
+      ...call.headers,
+      "Idempotency-Key": String(formData.get("operation") ?? crypto.randomUUID()),
+      "If-Match": String(formData.get("revision") ?? ""),
+    },
     path: { sandboxName: sandboxName.data },
   })
   if (result.error) {
@@ -48,11 +59,12 @@ export async function deleteSandboxFormAction(
 export async function saveSandboxAction(
   scope: SandboxActionScope,
   mode: "create" | "update",
-  values: z.input<typeof createSandboxFormSchema>
+  values: z.input<typeof createSandboxFormSchema>,
+  operation = crypto.randomUUID()
 ): Promise<FormState> {
   const result = await gatewayAction(
     scope,
-    createSandboxFormSchema,
+    scope.privateHosts ? createPrivateSandboxFormSchema : createSandboxFormSchema,
     values,
     "Sandbox configuration is invalid",
     [sandboxesTag, skillsTag],
@@ -72,9 +84,15 @@ export async function saveSandboxAction(
         packages: values.packages,
         skills: values.skills,
       }
+      const headers = { ...call.headers, "Idempotency-Key": operation }
       return mode === "update"
-        ? updateSandbox({ ...call, path: { sandboxName: values.name }, body })
-        : createSandbox({ ...call, body: { name: values.name, ...body } })
+        ? updateSandbox({
+            ...call,
+            headers: { ...headers, "If-Match": scope.revision ?? "" },
+            path: { sandboxName: values.name },
+            body,
+          })
+        : createSandbox({ ...call, headers, body: { name: values.name, ...body } })
     }
   )
   return result.error ? { error: result.error } : { success: true }

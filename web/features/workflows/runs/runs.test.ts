@@ -104,3 +104,11 @@ test("a run started after the page loaded becomes the last run", () => {
     ["two"]
   )
 })
+
+test("delivery settles after successful execution without reopening it", () => {
+  const pending = run("one", { status: "Succeeded", delivery_status: "Pending" })
+  const rejected = run("one", { status: "Succeeded", delivery_status: "Undeliverable" })
+  const page = { ...running, matches: () => true }
+  assert.deepEqual(currentRuns([pending], seen([rejected]), page), [rejected])
+  assert.deepEqual(currentRuns([rejected], seen([pending]), page), [rejected])
+})

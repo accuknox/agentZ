@@ -44,10 +44,10 @@ export const sandboxNameSchema = z
  * spelling, while the API receives the canonical hostname/CIDR representation.
  */
 
-function parseSandboxHost(value: string, ctx: z.RefinementCtx) {
+const parseSandboxHost = (allowPrivate: boolean) => (value: string, ctx: z.RefinementCtx) => {
   const host = parseHost(value, false)
   const message = host
-    ? tenantHostError(host)
+    ? tenantHostError(host, allowPrivate)
     : "Use a hostname, *.hostname, **.hostname, or CIDR range"
   if (!host || message) {
     ctx.addIssue({ code: "custom", message })
@@ -56,12 +56,21 @@ function parseSandboxHost(value: string, ctx: z.RefinementCtx) {
   return host
 }
 
-export const sandboxAllowedHostSchema = z
-  .string({ error: "Host is required" })
-  .trim()
-  .min(1, "Host is required")
-  .max(253, "Host must be at most 253 characters")
-  .transform(parseSandboxHost)
+const hostSchema = (allowPrivate: boolean) =>
+  z
+    .string({ error: "Host is required" })
+    .trim()
+    .min(1, "Host is required")
+    .max(253, "Host must be at most 253 characters")
+    .transform(parseSandboxHost(allowPrivate))
+
+export const sandboxAllowedHostSchema = hostSchema(false)
+export const privateAllowedHostSchema = hostSchema(true)
+
+const hostList = (host: typeof sandboxAllowedHostSchema) =>
+  z
+    .array(host, { error: "Allowed hosts must be a list" })
+    .transform((hosts) => Array.from(new Set(hosts)).sort())
 
 const modelRef = zSandboxInference.shape.default_model.extend({
   provider: z.string().trim().pipe(zSandboxInference.shape.default_model.shape.provider),
@@ -113,13 +122,16 @@ export const createSandboxFormSchema = z.object({
           tools: ref.tools.toSorted((a, b) => a.name.localeCompare(b.name)),
         }))
     ),
-  allowedHosts: z
-    .array(sandboxAllowedHostSchema, { error: "Allowed hosts must be a list" })
-    .transform((hosts) => Array.from(new Set(hosts)).sort()),
+  allowedHosts: hostList(sandboxAllowedHostSchema),
   inference: zSandboxInference.extend({
     models: z.array(modelRef).min(1).max(500),
     default_model: modelRef,
     small_model: modelRef.optional(),
     attachment_model: modelRef.optional(),
   }),
+})
+
+/** A sandbox on a customer cluster can also name private destinations. */
+export const createPrivateSandboxFormSchema = createSandboxFormSchema.extend({
+  allowedHosts: hostList(privateAllowedHostSchema),
 })

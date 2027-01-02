@@ -31,5 +31,6 @@ COPY --from=builder /workspace/internal/gateway/db/migrations /internal/gateway/
 COPY --from=builder /workspace/internal/observer/db/migrations /internal/observer/db/migrations
 COPY --from=builder /workspace/internal/gateway/workflow/db/migrations /internal/gateway/workflow/db/migrations
 COPY --from=builder /workspace/internal/gateway/dashboard/db/migrations /internal/gateway/dashboard/db/migrations
+COPY --from=builder /workspace/internal/platform/db/migrations /internal/platform/db/migrations
 USER 65532:65532
 ENTRYPOINT ["/agentz"]

@@ -169,7 +169,7 @@ export function CodingChat({
       )}
       createSession={async ({ text, model, onProgress }) => {
         void rememberAgent(agentName)
-        onProgress(draft.checkout === "new" ? "Preparing worktree…" : "Opening checkout…")
+        onProgress(draft.checkout === "new" ? "Preparing worktree..." : "Opening checkout...")
         const result = await prepareCodingCheckout({
           baseUrl: await getGatewayBaseURL(),
           headers: { "X-AgentZ-Workspace-ID": workspaceId },
@@ -185,7 +185,7 @@ export function CodingChat({
         })
         if (result.error) throw new Error(result.error.message)
         const worktree = result.data
-        onProgress("Starting chat…")
+        onProgress("Starting chat...")
         const client = await createAgentOpencodeClient(agentName, workspaceId)
         const session = await (
           draft.sessionID

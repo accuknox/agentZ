@@ -12,7 +12,17 @@ import { browserCall } from "@/lib/gateway/call"
 import { useId, useState } from "react"
 import { useParams } from "next/navigation"
 import { infiniteQueryOptions, useInfiniteQuery } from "@tanstack/react-query"
-import { ChevronDown, RefreshCw, CircleAlert, TriangleAlert } from "lucide-react"
+import {
+  BrickWallShield,
+  ChevronDown,
+  CircleAlert,
+  Folder,
+  History,
+  LayoutTemplate,
+  MapPin,
+  RefreshCw,
+  TriangleAlert,
+} from "lucide-react"
 
 import { type GuardrailActionScope } from "@/features/guardrails/actions"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -174,10 +184,19 @@ type ResourcePickerProps = {
   onSelect: (resource: GuardrailDiscoveredResource) => void
 }
 
+const resourceIcons = {
+  guardrails: BrickWallShield,
+  versions: History,
+  projects: Folder,
+  locations: MapPin,
+  templates: LayoutTemplate,
+}
+
 function ResourcePicker(props: ResourcePickerProps) {
   const { connection, disabled, kind, label, parent, scope, value, validationVisible, onSelect } =
     props
 
+  const Icon = resourceIcons[kind]
   const id = useId()
   const { orgSlug } = useParams<{ orgSlug: string }>()
   const { data: actor } = authClient.useSession()
@@ -188,7 +207,7 @@ function ResourcePicker(props: ResourcePickerProps) {
         "guardrail-resources",
         orgSlug,
         actor?.user.id,
-        scope.workspaceId,
+        scope,
         connection.scope,
         connection.name,
         connection.status.revision,
@@ -197,7 +216,7 @@ function ResourcePicker(props: ResourcePickerProps) {
       ],
       queryFn: async ({ pageParam, signal }) => {
         const result = await discoverGuardrailConnectionResources({
-          ...browserCall(scope.workspaceId, signal),
+          ...browserCall(scope, signal),
           path: { name: connection.name },
           body: {
             scope: connection.scope,
@@ -249,7 +268,10 @@ function ResourcePicker(props: ResourcePickerProps) {
             type="button"
             variant="outline"
           >
-            <span className="truncate">{selected?.label ?? (value || `Select ${label}`)}</span>
+            <Icon aria-hidden data-icon="inline-start" />
+            <span className="flex-1 truncate text-left">
+              {selected?.label ?? (value || `Select ${label}`)}
+            </span>
             <ChevronDown data-icon="inline-end" />
           </Button>
         </PopoverTrigger>
@@ -258,14 +280,17 @@ function ResourcePicker(props: ResourcePickerProps) {
           className="w-(--radix-popover-trigger-width) max-w-[calc(100vw-3rem)] p-0"
         >
           <Command>
-            <CommandInput aria-label={`Search ${label}`} placeholder="Search loaded resources…" />
+            <CommandInput aria-label={`Search ${label}`} placeholder="Search loaded resources..." />
             <CommandList id={`${id}-list`}>
               {query.isPending ? (
                 <div role="status" aria-label="Loading resources" className="p-1">
                   {[0, 1, 2].map((index) => (
-                    <div key={index} className="flex flex-col px-2 py-1.5">
-                      <Skeleton className="h-5 w-1/2" />
-                      <Skeleton className="h-4 w-3/4" />
+                    <div key={index} className="flex items-center gap-2 px-2 py-1.5">
+                      <Skeleton className="size-4" />
+                      <div className="flex flex-1 flex-col gap-2">
+                        <Skeleton className="h-4 w-1/2" />
+                        <Skeleton className="h-3 w-3/4" />
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -289,6 +314,7 @@ function ResourcePicker(props: ResourcePickerProps) {
                     }}
                     value={resource.id}
                   >
+                    <Icon aria-hidden />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate">{resource.label}</span>
                       <span className="block truncate text-xs text-muted-foreground">
@@ -324,7 +350,7 @@ function ResourcePicker(props: ResourcePickerProps) {
                 type="button"
                 variant="outline"
               >
-                {query.isFetchingNextPage ? "Loading…" : "Load more"}
+                {query.isFetchingNextPage ? "Loading..." : "Load more"}
               </Button>
             ) : null}
           </div>

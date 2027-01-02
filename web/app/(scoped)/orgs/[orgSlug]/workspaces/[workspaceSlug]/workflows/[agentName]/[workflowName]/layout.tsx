@@ -18,6 +18,7 @@ import { getWorkflowCachedQuery } from "@/data/workflow.queries"
 import { resolveWorkspace } from "@/data/workspaces"
 import { workflowPath } from "@/lib/workflow-routes"
 import { LastRun } from "@/features/workflows/last-run"
+import { Publication, runnable } from "@/features/workflows/publication"
 import { RunNow } from "@/features/workflows/run-now"
 import { WorkflowActions } from "@/features/workflows/workflow-actions"
 import { WorkflowBreadcrumb } from "@/features/workflows/workflow-breadcrumb"
@@ -125,7 +126,7 @@ async function Header({ params }: Pick<Props, "params">) {
           <RunNow
             title={title}
             contract={{ inputs: workflow.inputs ?? {}, arbitrary_json: workflow.arbitrary_json }}
-            disabled={!canUse}
+            disabled={!canUse || !runnable(workflow.publication)}
             startWorkflowRunAction={startWorkflowRunAction.bind(
               null,
               { basePath: workspacePath, workspaceId },
@@ -161,6 +162,7 @@ async function Header({ params }: Pick<Props, "params">) {
               <RelativeDateTime value={nextRunAt} />
             </span>
           ) : null}
+          {workflow.publication ? <Publication publication={workflow.publication} /> : null}
         </>
       }
       tabs={tabs}

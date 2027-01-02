@@ -33,6 +33,7 @@ import (
 	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/skill"
 	"github.com/accuknox/agentz/internal/tool"
@@ -118,6 +119,8 @@ func podCreateFailure(dep *appsv1.Deployment) error {
 
 // RuntimeConfig configures controller-side launch defaults.
 type RuntimeConfig struct {
+	// Destinations decides which private hosts a Sandbox may name.
+	Destinations          networkpolicy.Destinations
 	BrowserImage          string
 	BrowserSeccompProfile string
 	AgentDefaultImage     string
@@ -145,15 +148,11 @@ func (r *Reconciler) traceEndpoint(agt *agentzv1alpha1.Agent) string {
 	return cmp.Or(agt.Spec.Telemetry.TraceEndpoint, r.Config.TraceEndpoint)
 }
 
-const (
-	agentPodName     = "agentz-agent"
-	sinjectorPodName = "agentz-sinjector"
-	sinjectorLabel   = "agentz.accuknox.com/sinjector"
-)
+const sinjectorLabel = "agentz.accuknox.com/sinjector"
 
 func selectorLabels(agt *agentzv1alpha1.Agent) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":      agentPodName,
+		"app.kubernetes.io/name":      agentzv1alpha1.AgentAppName,
 		"app.kubernetes.io/instance":  agt.Name,
 		agentzv1alpha1.AgentLabel:     agt.Name,
 		"agentz.accuknox.com/managed": "true",
@@ -163,7 +162,7 @@ func selectorLabels(agt *agentzv1alpha1.Agent) map[string]string {
 func skillsJobLabels(agt *agentzv1alpha1.Agent) map[string]string {
 	labels := make(map[string]string, len(agt.Labels)+4)
 	maps.Copy(labels, agt.Labels)
-	labels["app.kubernetes.io/name"] = "agentz-agent-skills"
+	labels["app.kubernetes.io/name"] = "agent-skills"
 	labels["app.kubernetes.io/instance"] = agt.Name
 	labels[agentzv1alpha1.AgentSkillsJobLabel] = agt.Name
 	labels["agentz.accuknox.com/managed"] = "true"
@@ -172,7 +171,7 @@ func skillsJobLabels(agt *agentzv1alpha1.Agent) map[string]string {
 
 func sinjectorSelectorLabels(agt *agentzv1alpha1.Agent) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":      sinjectorPodName,
+		"app.kubernetes.io/name":      agentzv1alpha1.SinjectorAppName,
 		"app.kubernetes.io/instance":  agt.Name,
 		sinjectorLabel:                agt.Name,
 		"agentz.accuknox.com/managed": "true",
@@ -317,6 +316,9 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	cfg := envCfg.openCodeConfig()
 	cfg.Agents = map[string]opencodeAgentFile{"build": agent, "general": child, "plan": plan}
 	if general {
+		// keep the home catalog warmed by the startup probe.
+		// Reloading an evicted location briefly serves empty catalogs.
+		cfg.Experimental = map[string]bool{"location_idle_timeout": false}
 		cfg.Agents[workflow.JudgeAgent] = opencodeAgentFile{
 			System:      "{file:" + opencodeJudgePath + "}",
 			Mode:        "primary",
@@ -340,7 +342,8 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 			"create_workflow", "get_workflow", "list_workflows", "delete_workflows",
 			"create_workflow_schedule", "list_workflow_schedules", "delete_workflow_schedule", "update_workflow_schedule",
 			"list_workflow_runs", "get_workflow_run", "start_workflow_run", "cancel_workflow_run",
-			"create_dashboard", "get_dashboard", "list_dashboards", "delete_dashboard", "publish_dashboard_data",
+			"create_dashboard", "get_dashboard", "query_dashboard", "update_dashboard", "list_dashboards", "delete_dashboard",
+			"publish_dashboard_data",
 		)
 	}
 	if !general || !agt.Spec.Memory.Enabled {
@@ -355,7 +358,7 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	}
 	consent := mcp.ConsentActions(envCfg.MCPRefs)
 	if general {
-		consent = append(consent, tool.DeletionActions()...)
+		consent = append(consent, tool.DestructiveActions()...)
 	}
 	for _, action := range consent {
 		cfg.Permissions = append(cfg.Permissions, gatewayapi.OpencodePermissionRule{
@@ -384,6 +387,7 @@ func deny(action, resource string) gatewayapi.OpencodePermissionRule {
 type opencodeConfigFile struct {
 	Schema           string                               `json:"$schema"`
 	Automations      bool                                 `json:"automations"`
+	Experimental     map[string]bool                      `json:"experimental,omitempty"`
 	Model            string                               `json:"model,omitempty"`
 	SmallModel       string                               `json:"small_model,omitempty"`
 	Agents           map[string]opencodeAgentFile         `json:"agents,omitempty"`

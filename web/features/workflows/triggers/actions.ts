@@ -28,22 +28,27 @@ type ScheduleInput = CreateWorkflowScheduleFormValues & { run_at?: string }
 export async function createWorkflowScheduleFormAction(
   scope: WorkflowActionScope,
   agentName: string,
-  input: ScheduleInput
+  input: ScheduleInput,
+  operation: string
 ) {
-  return saveSchedule(scope, agentName, input, false)
+  return saveSchedule(scope, agentName, input, false, operation)
 }
 export async function updateWorkflowScheduleFormAction(
   scope: WorkflowActionScope,
   agentName: string,
-  input: ScheduleInput
+  input: ScheduleInput,
+  operation: string,
+  revision?: string
 ) {
-  return saveSchedule(scope, agentName, input, true)
+  return saveSchedule(scope, agentName, input, true, operation, revision)
 }
 async function saveSchedule(
   scope: WorkflowActionScope,
   agentName: string,
   input: ScheduleInput,
-  editing: boolean
+  editing: boolean,
+  operation: string,
+  revision?: string
 ): Promise<FormState> {
   const identity = scheduleIdentity.safeParse(input)
   const message = "Schedule configuration is invalid"
@@ -78,14 +83,25 @@ async function saveSchedule(
               )
             ),
       }
+      const headers = { ...call.headers, "Idempotency-Key": operation }
       return editing
-        ? updateWorkflowSchedule({ ...call, path: { ...schedulePath, scheduleName: name }, body })
-        : createWorkflowSchedule({ ...call, path: schedulePath, body: { name, ...body } })
+        ? updateWorkflowSchedule({
+            ...call,
+            headers: { ...headers, ...(revision && { "If-Match": revision }) },
+            path: { ...schedulePath, scheduleName: name },
+            body,
+          })
+        : createWorkflowSchedule({
+            ...call,
+            headers,
+            path: schedulePath,
+            body: { name, ...body },
+          })
     }
   )
   return result.error ? { error: result.error } : { success: true }
 }
-/** Pauses or resumes a schedule. */
+/** Pauses or resumes a schedule. A pause can still be waiting for the schedule's cluster. */
 export async function suspendWorkflowScheduleAction(
   scope: WorkflowActionScope,
   agentName: string,
@@ -101,7 +117,7 @@ export async function suspendWorkflowScheduleAction(
     updateTag(workspaceWorkflowsTag(scope.workspaceId))
     updateTag(`${agentWorkflowsTag(agentName)}:${scope.workspaceId}`)
   }
-  return { error: result.error }
+  return { error: result.error, pending: result.data?.pending_change !== undefined }
 }
 
 export async function deleteWorkflowScheduleFormAction(

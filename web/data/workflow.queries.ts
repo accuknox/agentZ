@@ -46,7 +46,6 @@ export async function getWorkflowCachedQuery(
 ) {
   "use cache: private"
 
-  cacheLife("minutes")
   cacheTag(
     `${agentWorkflowsTag(agentName)}:${workspaceId}`,
     workflowTag(agentName, workflowName),
@@ -57,5 +56,8 @@ export async function getWorkflowCachedQuery(
     ...privateCall(workspaceId),
     path: { agentName, workflowName },
   })
+  // A cluster settles a pending change on its own.
+  if (data?.publication?.change?.state === "pending") cacheLife("seconds")
+  else cacheLife("minutes")
   return error ? { error, workflow: undefined } : { workflow: data, error: undefined }
 }

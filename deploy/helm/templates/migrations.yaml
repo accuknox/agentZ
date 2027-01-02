@@ -23,12 +23,11 @@
 {{- if and .Values.observer.enabled (ne $images.gateway $images.observer) }}
 {{- fail "observer.image must match gateway.image when migrations.enabled=true" }}
 {{- end }}
-{{- $name := printf "%s-migrate" .Release.Name }}
 {{- $secretName := required "global.secretName is required" .Values.global.secretName }}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ $name }}
+  name: {{ include "agentz.namespacedPrefix" .Release }}migrate
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "agentz.labels" . | nindent 4 }}

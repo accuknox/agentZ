@@ -9,34 +9,22 @@ import (
 )
 
 type Querier interface {
-	RunEvaluationClaim(ctx context.Context, arg RunEvaluationClaimParams) (WorkflowRunEvaluation, error)
+	RunEvaluationClaim(ctx context.Context, arg RunEvaluationClaimParams) (RunEvaluationClaimRow, error)
 	RunEvaluationCreate(ctx context.Context, arg RunEvaluationCreateParams) (WorkflowRunEvaluation, error)
 	RunEvaluationDelete(ctx context.Context, arg RunEvaluationDeleteParams) (int64, error)
-	RunEvaluationGet(ctx context.Context, arg RunEvaluationGetParams) (WorkflowRunEvaluation, error)
+	RunEvaluationGet(ctx context.Context, arg RunEvaluationGetParams) (RunEvaluationGetRow, error)
+	RunEvaluationIssue(ctx context.Context, arg RunEvaluationIssueParams) (int64, error)
 	RunEvaluationList(ctx context.Context, arg RunEvaluationListParams) ([][]byte, error)
 	RunEvaluationRelease(ctx context.Context, arg RunEvaluationReleaseParams) error
 	RunEvaluationRequestDeletion(ctx context.Context, arg RunEvaluationRequestDeletionParams) error
 	RunEvaluationRetryJudge(ctx context.Context, arg RunEvaluationRetryJudgeParams) (int64, error)
 	RunEvaluationSave(ctx context.Context, arg RunEvaluationSaveParams) (int64, error)
+	RunEvaluationUndelivered(ctx context.Context, arg RunEvaluationUndeliveredParams) error
 	RunEvaluationView(ctx context.Context, arg RunEvaluationViewParams) (RunEvaluationViewRow, error)
-	WorkflowClearNodes(ctx context.Context, arg WorkflowClearNodesParams) error
-	WorkflowCreate(ctx context.Context, arg WorkflowCreateParams) (Workflow, error)
-	WorkflowCreateEdges(ctx context.Context, arg WorkflowCreateEdgesParams) error
-	WorkflowCreateNodes(ctx context.Context, arg WorkflowCreateNodesParams) error
-	WorkflowCreatePreferredSkills(ctx context.Context, arg WorkflowCreatePreferredSkillsParams) error
-	WorkflowCreatePreferredTools(ctx context.Context, arg WorkflowCreatePreferredToolsParams) error
-	WorkflowDeleteMany(ctx context.Context, arg WorkflowDeleteManyParams) (int64, error)
-	WorkflowGet(ctx context.Context, arg WorkflowGetParams) (Workflow, error)
-	WorkflowListEdges(ctx context.Context, arg WorkflowListEdgesParams) ([]WorkflowEdge, error)
-	WorkflowListNodes(ctx context.Context, arg WorkflowListNodesParams) ([]WorkflowNode, error)
-	WorkflowListPreferredSkills(ctx context.Context, arg WorkflowListPreferredSkillsParams) ([]WorkflowNodePreferredSkill, error)
-	WorkflowListPreferredTools(ctx context.Context, arg WorkflowListPreferredToolsParams) ([]WorkflowNodePreferredTool, error)
-	WorkflowListSummaries(ctx context.Context, arg WorkflowListSummariesParams) ([]WorkflowListSummariesRow, error)
+	WorkflowInputSchema(ctx context.Context, arg WorkflowInputSchemaParams) ([]byte, error)
 	WorkflowLockAgent(ctx context.Context, arg WorkflowLockAgentParams) (string, error)
 	WorkflowLockDefinitions(ctx context.Context, arg WorkflowLockDefinitionsParams) ([]WorkflowLockDefinitionsRow, error)
 	WorkflowPurgeAgentData(ctx context.Context, arg WorkflowPurgeAgentDataParams) (bool, error)
-	WorkflowPurgeAgentDefinitions(ctx context.Context, arg WorkflowPurgeAgentDefinitionsParams) (int64, error)
-	WorkflowPurgeAgentNodes(ctx context.Context, arg WorkflowPurgeAgentNodesParams) (int64, error)
 	WorkflowSetLock(ctx context.Context, arg WorkflowSetLockParams) error
 }
 

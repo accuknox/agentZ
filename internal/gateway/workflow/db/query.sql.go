@@ -26,7 +26,10 @@ WHERE id=(
     )
     AND e.delete_requested=$2::boolean
   ORDER BY e.lease_until FOR UPDATE SKIP LOCKED LIMIT 1
-) RETURNING id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, state, request, result, delete_requested, judge_key, lease_token, lease_until, created_at, updated_at
+) RETURNING workflow_run_evaluations.id, workflow_run_evaluations.tenant_namespace, workflow_run_evaluations.workspace_id, workflow_run_evaluations.organization_id, workflow_run_evaluations.owner_id, workflow_run_evaluations.agent_name, workflow_run_evaluations.workflow_name, workflow_run_evaluations.state, workflow_run_evaluations.request, workflow_run_evaluations.result, workflow_run_evaluations.delete_requested, workflow_run_evaluations.run_uids, workflow_run_evaluations.issued, workflow_run_evaluations.cancel_requested, workflow_run_evaluations.judge_key, workflow_run_evaluations.lease_token, workflow_run_evaluations.lease_until, workflow_run_evaluations.created_at, workflow_run_evaluations.updated_at, (
+  SELECT a.kubernetes_uid FROM agents a
+  WHERE a.tenant_namespace=workflow_run_evaluations.tenant_namespace AND a.agent_name=workflow_run_evaluations.agent_name
+)::text AS agent_uid
 `
 
 type RunEvaluationClaimParams struct {
@@ -34,26 +37,35 @@ type RunEvaluationClaimParams struct {
 	Cleanup    bool   `json:"cleanup"`
 }
 
-func (q *Queries) RunEvaluationClaim(ctx context.Context, arg RunEvaluationClaimParams) (WorkflowRunEvaluation, error) {
+type RunEvaluationClaimRow struct {
+	WorkflowRunEvaluation WorkflowRunEvaluation `json:"workflow_run_evaluation"`
+	AgentUid              string                `json:"agent_uid"`
+}
+
+func (q *Queries) RunEvaluationClaim(ctx context.Context, arg RunEvaluationClaimParams) (RunEvaluationClaimRow, error) {
 	row := q.db.QueryRow(ctx, runEvaluationClaim, arg.LeaseToken, arg.Cleanup)
-	var i WorkflowRunEvaluation
+	var i RunEvaluationClaimRow
 	err := row.Scan(
-		&i.ID,
-		&i.TenantNamespace,
-		&i.WorkspaceID,
-		&i.OrganizationID,
-		&i.OwnerID,
-		&i.AgentName,
-		&i.WorkflowName,
-		&i.State,
-		&i.Request,
-		&i.Result,
-		&i.DeleteRequested,
-		&i.JudgeKey,
-		&i.LeaseToken,
-		&i.LeaseUntil,
-		&i.CreatedAt,
-		&i.UpdatedAt,
+		&i.WorkflowRunEvaluation.ID,
+		&i.WorkflowRunEvaluation.TenantNamespace,
+		&i.WorkflowRunEvaluation.WorkspaceID,
+		&i.WorkflowRunEvaluation.OrganizationID,
+		&i.WorkflowRunEvaluation.OwnerID,
+		&i.WorkflowRunEvaluation.AgentName,
+		&i.WorkflowRunEvaluation.WorkflowName,
+		&i.WorkflowRunEvaluation.State,
+		&i.WorkflowRunEvaluation.Request,
+		&i.WorkflowRunEvaluation.Result,
+		&i.WorkflowRunEvaluation.DeleteRequested,
+		&i.WorkflowRunEvaluation.RunUids,
+		&i.WorkflowRunEvaluation.Issued,
+		&i.WorkflowRunEvaluation.CancelRequested,
+		&i.WorkflowRunEvaluation.JudgeKey,
+		&i.WorkflowRunEvaluation.LeaseToken,
+		&i.WorkflowRunEvaluation.LeaseUntil,
+		&i.WorkflowRunEvaluation.CreatedAt,
+		&i.WorkflowRunEvaluation.UpdatedAt,
+		&i.AgentUid,
 	)
 	return i, err
 }
@@ -62,10 +74,10 @@ const runEvaluationCreate = `-- name: RunEvaluationCreate :one
 INSERT INTO workflow_run_evaluations (id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, request, result)
 SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
 WHERE EXISTS (
-  SELECT FROM agents a WHERE a.tenant_namespace=$2 AND a.agent_name=$6 AND a.deleting_at IS NULL
+  SELECT FROM agents a WHERE a.tenant_namespace=$2 AND a.agent_name=$6 AND a.kubernetes_uid=$10 AND a.deleting_at IS NULL
   FOR KEY SHARE
 )
-ON CONFLICT (id) DO NOTHING RETURNING id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, state, request, result, delete_requested, judge_key, lease_token, lease_until, created_at, updated_at
+ON CONFLICT (id) DO NOTHING RETURNING id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, state, request, result, delete_requested, run_uids, issued, cancel_requested, judge_key, lease_token, lease_until, created_at, updated_at
 `
 
 type RunEvaluationCreateParams struct {
@@ -78,6 +90,7 @@ type RunEvaluationCreateParams struct {
 	WorkflowName    string    `json:"workflow_name"`
 	Request         []byte    `json:"request"`
 	Result          []byte    `json:"result"`
+	KubernetesUid   string    `json:"kubernetes_uid"`
 }
 
 func (q *Queries) RunEvaluationCreate(ctx context.Context, arg RunEvaluationCreateParams) (WorkflowRunEvaluation, error) {
@@ -91,6 +104,7 @@ func (q *Queries) RunEvaluationCreate(ctx context.Context, arg RunEvaluationCrea
 		arg.WorkflowName,
 		arg.Request,
 		arg.Result,
+		arg.KubernetesUid,
 	)
 	var i WorkflowRunEvaluation
 	err := row.Scan(
@@ -105,6 +119,9 @@ func (q *Queries) RunEvaluationCreate(ctx context.Context, arg RunEvaluationCrea
 		&i.Request,
 		&i.Result,
 		&i.DeleteRequested,
+		&i.RunUids,
+		&i.Issued,
+		&i.CancelRequested,
 		&i.JudgeKey,
 		&i.LeaseToken,
 		&i.LeaseUntil,
@@ -133,7 +150,9 @@ func (q *Queries) RunEvaluationDelete(ctx context.Context, arg RunEvaluationDele
 }
 
 const runEvaluationGet = `-- name: RunEvaluationGet :one
-SELECT id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, state, request, result, delete_requested, judge_key, lease_token, lease_until, created_at, updated_at FROM workflow_run_evaluations WHERE id=$1 AND tenant_namespace=$2 AND agent_name=$3 AND workflow_name=$4 AND NOT delete_requested
+SELECT e.id, e.tenant_namespace, e.workspace_id, e.organization_id, e.owner_id, e.agent_name, e.workflow_name, e.state, e.request, e.result, e.delete_requested, e.run_uids, e.issued, e.cancel_requested, e.judge_key, e.lease_token, e.lease_until, e.created_at, e.updated_at, a.kubernetes_uid AS agent_uid
+FROM workflow_run_evaluations e JOIN agents a USING (tenant_namespace, agent_name)
+WHERE e.id=$1 AND e.tenant_namespace=$2 AND e.agent_name=$3 AND e.workflow_name=$4 AND NOT e.delete_requested
 `
 
 type RunEvaluationGetParams struct {
@@ -143,14 +162,37 @@ type RunEvaluationGetParams struct {
 	WorkflowName    string    `json:"workflow_name"`
 }
 
-func (q *Queries) RunEvaluationGet(ctx context.Context, arg RunEvaluationGetParams) (WorkflowRunEvaluation, error) {
+type RunEvaluationGetRow struct {
+	ID              uuid.UUID `json:"id"`
+	TenantNamespace string    `json:"tenant_namespace"`
+	WorkspaceID     string    `json:"workspace_id"`
+	OrganizationID  string    `json:"organization_id"`
+	OwnerID         string    `json:"owner_id"`
+	AgentName       string    `json:"agent_name"`
+	WorkflowName    string    `json:"workflow_name"`
+	State           string    `json:"state"`
+	Request         []byte    `json:"request"`
+	Result          []byte    `json:"result"`
+	DeleteRequested bool      `json:"delete_requested"`
+	RunUids         []byte    `json:"run_uids"`
+	Issued          []string  `json:"issued"`
+	CancelRequested bool      `json:"cancel_requested"`
+	JudgeKey        uuid.UUID `json:"judge_key"`
+	LeaseToken      string    `json:"lease_token"`
+	LeaseUntil      time.Time `json:"lease_until"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	AgentUid        string    `json:"agent_uid"`
+}
+
+func (q *Queries) RunEvaluationGet(ctx context.Context, arg RunEvaluationGetParams) (RunEvaluationGetRow, error) {
 	row := q.db.QueryRow(ctx, runEvaluationGet,
 		arg.ID,
 		arg.TenantNamespace,
 		arg.AgentName,
 		arg.WorkflowName,
 	)
-	var i WorkflowRunEvaluation
+	var i RunEvaluationGetRow
 	err := row.Scan(
 		&i.ID,
 		&i.TenantNamespace,
@@ -163,13 +205,37 @@ func (q *Queries) RunEvaluationGet(ctx context.Context, arg RunEvaluationGetPara
 		&i.Request,
 		&i.Result,
 		&i.DeleteRequested,
+		&i.RunUids,
+		&i.Issued,
+		&i.CancelRequested,
 		&i.JudgeKey,
 		&i.LeaseToken,
 		&i.LeaseUntil,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AgentUid,
 	)
 	return i, err
+}
+
+const runEvaluationIssue = `-- name: RunEvaluationIssue :execrows
+UPDATE workflow_run_evaluations SET issued=array_append(issued, $1::text)
+WHERE id = $2 AND lease_token = $3 AND lease_until > now()
+  AND NOT delete_requested AND NOT cancel_requested AND NOT $1::text = ANY(issued)
+`
+
+type RunEvaluationIssueParams struct {
+	Effect     string    `json:"effect"`
+	ID         uuid.UUID `json:"id"`
+	LeaseToken string    `json:"lease_token"`
+}
+
+func (q *Queries) RunEvaluationIssue(ctx context.Context, arg RunEvaluationIssueParams) (int64, error) {
+	result, err := q.db.Exec(ctx, runEvaluationIssue, arg.Effect, arg.ID, arg.LeaseToken)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const runEvaluationList = `-- name: RunEvaluationList :many
@@ -245,7 +311,7 @@ func (q *Queries) RunEvaluationRequestDeletion(ctx context.Context, arg RunEvalu
 }
 
 const runEvaluationRetryJudge = `-- name: RunEvaluationRetryJudge :execrows
-UPDATE workflow_run_evaluations SET result=$5, state='queued', judge_key=gen_random_uuid(), lease_until=now(), updated_at=now()
+UPDATE workflow_run_evaluations SET result=$5, state='queued', judge_key=gen_random_uuid(), issued='{}', lease_until=now(), updated_at=now()
 WHERE id=$1 AND tenant_namespace=$2 AND agent_name=$3 AND workflow_name=$4 AND state='completed' AND updated_at=$6 AND NOT delete_requested
 `
 
@@ -276,23 +342,29 @@ func (q *Queries) RunEvaluationRetryJudge(ctx context.Context, arg RunEvaluation
 const runEvaluationSave = `-- name: RunEvaluationSave :execrows
 UPDATE workflow_run_evaluations SET
   result=$1,
-  state=$2,
+  run_uids=$2,
+  cancel_requested=$3,
+  state=$4,
   updated_at=now(),
   lease_until=now()+interval '5 seconds',
   lease_token=''
-WHERE id=$3 AND lease_token=$4
+WHERE id=$5 AND lease_token=$6 AND NOT delete_requested
 `
 
 type RunEvaluationSaveParams struct {
-	Result     []byte    `json:"result"`
-	State      string    `json:"state"`
-	ID         uuid.UUID `json:"id"`
-	LeaseToken string    `json:"lease_token"`
+	Result          []byte    `json:"result"`
+	RunUids         []byte    `json:"run_uids"`
+	CancelRequested bool      `json:"cancel_requested"`
+	State           string    `json:"state"`
+	ID              uuid.UUID `json:"id"`
+	LeaseToken      string    `json:"lease_token"`
 }
 
 func (q *Queries) RunEvaluationSave(ctx context.Context, arg RunEvaluationSaveParams) (int64, error) {
 	result, err := q.db.Exec(ctx, runEvaluationSave,
 		arg.Result,
+		arg.RunUids,
+		arg.CancelRequested,
 		arg.State,
 		arg.ID,
 		arg.LeaseToken,
@@ -301,6 +373,22 @@ func (q *Queries) RunEvaluationSave(ctx context.Context, arg RunEvaluationSavePa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const runEvaluationUndelivered = `-- name: RunEvaluationUndelivered :exec
+UPDATE workflow_run_evaluations SET issued=array_remove(issued, $1::text)
+WHERE id = $2 AND lease_token = $3
+`
+
+type RunEvaluationUndeliveredParams struct {
+	Effect     string    `json:"effect"`
+	ID         uuid.UUID `json:"id"`
+	LeaseToken string    `json:"lease_token"`
+}
+
+func (q *Queries) RunEvaluationUndelivered(ctx context.Context, arg RunEvaluationUndeliveredParams) error {
+	_, err := q.db.Exec(ctx, runEvaluationUndelivered, arg.Effect, arg.ID, arg.LeaseToken)
+	return err
 }
 
 const runEvaluationView = `-- name: RunEvaluationView :one
@@ -341,551 +429,23 @@ func (q *Queries) RunEvaluationView(ctx context.Context, arg RunEvaluationViewPa
 	return i, err
 }
 
-const workflowClearNodes = `-- name: WorkflowClearNodes :exec
-DELETE FROM workflow_nodes WHERE tenant_namespace= $1 AND agent_name= $2 AND workflow_name= $3
-`
-
-type WorkflowClearNodesParams struct {
-	TenantNamespace string `json:"tenant_namespace"`
-	AgentName       string `json:"agent_name"`
-	WorkflowName    string `json:"workflow_name"`
-}
-
-func (q *Queries) WorkflowClearNodes(ctx context.Context, arg WorkflowClearNodesParams) error {
-	_, err := q.db.Exec(ctx, workflowClearNodes, arg.TenantNamespace, arg.AgentName, arg.WorkflowName)
-	return err
-}
-
-const workflowCreate = `-- name: WorkflowCreate :one
-INSERT INTO workflows(
-  tenant_namespace,
-  agent_name,
-  workflow_name,
-  title,
-  summary,
-  input_schema
-)
-VALUES (
-  $1,
-  $2,
-  $3,
-  $4,
-  $5,
-  $6::jsonb
-)
-ON CONFLICT (tenant_namespace, agent_name, workflow_name) DO UPDATE SET
- title=EXCLUDED.title, summary=EXCLUDED.summary, input_schema=EXCLUDED.input_schema, updated_at=now()
-WHERE $7::boolean
-RETURNING tenant_namespace, agent_name, workflow_name, lock_state, title, summary, input_schema, created_at, updated_at
-`
-
-type WorkflowCreateParams struct {
-	TenantNamespace string `json:"tenant_namespace"`
-	AgentName       string `json:"agent_name"`
-	WorkflowName    string `json:"workflow_name"`
-	Title           string `json:"title"`
-	Summary         string `json:"summary"`
-	InputSchema     []byte `json:"input_schema"`
-	ReplaceExisting bool   `json:"replace_existing"`
-}
-
-func (q *Queries) WorkflowCreate(ctx context.Context, arg WorkflowCreateParams) (Workflow, error) {
-	row := q.db.QueryRow(ctx, workflowCreate,
-		arg.TenantNamespace,
-		arg.AgentName,
-		arg.WorkflowName,
-		arg.Title,
-		arg.Summary,
-		arg.InputSchema,
-		arg.ReplaceExisting,
-	)
-	var i Workflow
-	err := row.Scan(
-		&i.TenantNamespace,
-		&i.AgentName,
-		&i.WorkflowName,
-		&i.LockState,
-		&i.Title,
-		&i.Summary,
-		&i.InputSchema,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const workflowCreateEdges = `-- name: WorkflowCreateEdges :exec
-INSERT INTO workflow_edges(
-  tenant_namespace,
-  agent_name,
-  workflow_name,
-  source_node_name,
-  target_node_name,
-  ordinal,
-  branch_label,
-  condition_summary
-)
-SELECT
-  $1::text,
-  $2::text,
-  $3::text,
-  e.source_node_name,
-  e.target_node_name,
-  e.ordinal,
-  e.branch_label,
-  e.condition_summary
-FROM jsonb_to_recordset($4::jsonb) AS e(
-  source_node_name text,
-  target_node_name text,
-  ordinal int,
-  branch_label text,
-  condition_summary text
-)
-`
-
-type WorkflowCreateEdgesParams struct {
-	TenantNamespace string `json:"tenant_namespace"`
-	AgentName       string `json:"agent_name"`
-	WorkflowName    string `json:"workflow_name"`
-	Edges           []byte `json:"edges"`
-}
-
-func (q *Queries) WorkflowCreateEdges(ctx context.Context, arg WorkflowCreateEdgesParams) error {
-	_, err := q.db.Exec(ctx, workflowCreateEdges,
-		arg.TenantNamespace,
-		arg.AgentName,
-		arg.WorkflowName,
-		arg.Edges,
-	)
-	return err
-}
-
-const workflowCreateNodes = `-- name: WorkflowCreateNodes :exec
-INSERT INTO workflow_nodes(
-  tenant_namespace,
-  agent_name,
-  workflow_name,
-  node_name,
-  ordinal,
-  instructions,
-  goal,
-  done_criteria
-)
-SELECT
-  $1::text,
-  $2::text,
-  $3::text,
-  n.node_name,
-  n.ordinal,
-  n.instructions,
-  n.goal,
-  n.done_criteria
-FROM jsonb_to_recordset($4::jsonb) AS n(
-  node_name text,
-  ordinal int,
-  instructions text,
-  goal text,
-  done_criteria text
-)
-`
-
-type WorkflowCreateNodesParams struct {
-	TenantNamespace string `json:"tenant_namespace"`
-	AgentName       string `json:"agent_name"`
-	WorkflowName    string `json:"workflow_name"`
-	Nodes           []byte `json:"nodes"`
-}
-
-func (q *Queries) WorkflowCreateNodes(ctx context.Context, arg WorkflowCreateNodesParams) error {
-	_, err := q.db.Exec(ctx, workflowCreateNodes,
-		arg.TenantNamespace,
-		arg.AgentName,
-		arg.WorkflowName,
-		arg.Nodes,
-	)
-	return err
-}
-
-const workflowCreatePreferredSkills = `-- name: WorkflowCreatePreferredSkills :exec
-INSERT INTO workflow_node_preferred_skills(
-  tenant_namespace,
-  agent_name,
-  workflow_name,
-  node_name,
-  ordinal,
-  skill_name
-)
-SELECT
-  $1::text,
-  $2::text,
-  $3::text,
-  s.node_name,
-  s.ordinal,
-  s.skill_name
-FROM jsonb_to_recordset($4::jsonb) AS s(
-  node_name text,
-  ordinal int,
-  skill_name text
-)
-`
-
-type WorkflowCreatePreferredSkillsParams struct {
-	TenantNamespace string `json:"tenant_namespace"`
-	AgentName       string `json:"agent_name"`
-	WorkflowName    string `json:"workflow_name"`
-	PreferredSkills []byte `json:"preferred_skills"`
-}
-
-func (q *Queries) WorkflowCreatePreferredSkills(ctx context.Context, arg WorkflowCreatePreferredSkillsParams) error {
-	_, err := q.db.Exec(ctx, workflowCreatePreferredSkills,
-		arg.TenantNamespace,
-		arg.AgentName,
-		arg.WorkflowName,
-		arg.PreferredSkills,
-	)
-	return err
-}
-
-const workflowCreatePreferredTools = `-- name: WorkflowCreatePreferredTools :exec
-INSERT INTO workflow_node_preferred_tools(
-  tenant_namespace,
-  agent_name,
-  workflow_name,
-  node_name,
-  ordinal,
-  tool_name
-)
-SELECT
-  $1::text,
-  $2::text,
-  $3::text,
-  t.node_name,
-  t.ordinal,
-  t.tool_name
-FROM jsonb_to_recordset($4::jsonb) AS t(
-  node_name text,
-  ordinal int,
-  tool_name text
-)
-`
-
-type WorkflowCreatePreferredToolsParams struct {
-	TenantNamespace string `json:"tenant_namespace"`
-	AgentName       string `json:"agent_name"`
-	WorkflowName    string `json:"workflow_name"`
-	PreferredTools  []byte `json:"preferred_tools"`
-}
-
-func (q *Queries) WorkflowCreatePreferredTools(ctx context.Context, arg WorkflowCreatePreferredToolsParams) error {
-	_, err := q.db.Exec(ctx, workflowCreatePreferredTools,
-		arg.TenantNamespace,
-		arg.AgentName,
-		arg.WorkflowName,
-		arg.PreferredTools,
-	)
-	return err
-}
-
-const workflowDeleteMany = `-- name: WorkflowDeleteMany :execrows
-DELETE FROM workflows
-WHERE tenant_namespace = $1 AND agent_name = $2 AND workflow_name = ANY($3::text[])
-`
-
-type WorkflowDeleteManyParams struct {
-	TenantNamespace string   `json:"tenant_namespace"`
-	AgentName       string   `json:"agent_name"`
-	WorkflowNames   []string `json:"workflow_names"`
-}
-
-func (q *Queries) WorkflowDeleteMany(ctx context.Context, arg WorkflowDeleteManyParams) (int64, error) {
-	result, err := q.db.Exec(ctx, workflowDeleteMany, arg.TenantNamespace, arg.AgentName, arg.WorkflowNames)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const workflowGet = `-- name: WorkflowGet :one
-SELECT tenant_namespace, agent_name, workflow_name, lock_state, title, summary, input_schema, created_at, updated_at FROM workflows
+const workflowInputSchema = `-- name: WorkflowInputSchema :one
+SELECT input_schema FROM workflow_publications
 WHERE tenant_namespace = $1 AND agent_name = $2 AND workflow_name = $3
+  AND active_id IS NOT NULL
 `
 
-type WorkflowGetParams struct {
+type WorkflowInputSchemaParams struct {
 	TenantNamespace string `json:"tenant_namespace"`
 	AgentName       string `json:"agent_name"`
 	WorkflowName    string `json:"workflow_name"`
 }
 
-func (q *Queries) WorkflowGet(ctx context.Context, arg WorkflowGetParams) (Workflow, error) {
-	row := q.db.QueryRow(ctx, workflowGet, arg.TenantNamespace, arg.AgentName, arg.WorkflowName)
-	var i Workflow
-	err := row.Scan(
-		&i.TenantNamespace,
-		&i.AgentName,
-		&i.WorkflowName,
-		&i.LockState,
-		&i.Title,
-		&i.Summary,
-		&i.InputSchema,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const workflowListEdges = `-- name: WorkflowListEdges :many
-SELECT
-  id,
-  tenant_namespace,
-  agent_name,
-  workflow_name,
-  source_node_name,
-  target_node_name,
-  ordinal,
-  branch_label,
-  condition_summary,
-  created_at
-FROM workflow_edges
-WHERE tenant_namespace = $1
-  AND agent_name = $2
-  AND workflow_name = $3
-ORDER BY ordinal ASC, id ASC
-`
-
-type WorkflowListEdgesParams struct {
-	TenantNamespace string `json:"tenant_namespace"`
-	AgentName       string `json:"agent_name"`
-	WorkflowName    string `json:"workflow_name"`
-}
-
-func (q *Queries) WorkflowListEdges(ctx context.Context, arg WorkflowListEdgesParams) ([]WorkflowEdge, error) {
-	rows, err := q.db.Query(ctx, workflowListEdges, arg.TenantNamespace, arg.AgentName, arg.WorkflowName)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []WorkflowEdge{}
-	for rows.Next() {
-		var i WorkflowEdge
-		if err := rows.Scan(
-			&i.ID,
-			&i.TenantNamespace,
-			&i.AgentName,
-			&i.WorkflowName,
-			&i.SourceNodeName,
-			&i.TargetNodeName,
-			&i.Ordinal,
-			&i.BranchLabel,
-			&i.ConditionSummary,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const workflowListNodes = `-- name: WorkflowListNodes :many
-SELECT
-  tenant_namespace,
-  agent_name,
-  workflow_name,
-  node_name,
-  ordinal,
-  instructions,
-  goal,
-  done_criteria,
-  created_at,
-  updated_at
-FROM workflow_nodes
-WHERE tenant_namespace = $1
-  AND agent_name = $2
-  AND workflow_name = $3
-ORDER BY ordinal ASC, node_name ASC
-`
-
-type WorkflowListNodesParams struct {
-	TenantNamespace string `json:"tenant_namespace"`
-	AgentName       string `json:"agent_name"`
-	WorkflowName    string `json:"workflow_name"`
-}
-
-func (q *Queries) WorkflowListNodes(ctx context.Context, arg WorkflowListNodesParams) ([]WorkflowNode, error) {
-	rows, err := q.db.Query(ctx, workflowListNodes, arg.TenantNamespace, arg.AgentName, arg.WorkflowName)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []WorkflowNode{}
-	for rows.Next() {
-		var i WorkflowNode
-		if err := rows.Scan(
-			&i.TenantNamespace,
-			&i.AgentName,
-			&i.WorkflowName,
-			&i.NodeName,
-			&i.Ordinal,
-			&i.Instructions,
-			&i.Goal,
-			&i.DoneCriteria,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const workflowListPreferredSkills = `-- name: WorkflowListPreferredSkills :many
-SELECT
-  tenant_namespace,
-  agent_name,
-  workflow_name,
-  node_name,
-  ordinal,
-  skill_name
-FROM workflow_node_preferred_skills
-WHERE tenant_namespace = $1
-  AND agent_name = $2
-  AND workflow_name = $3
-ORDER BY node_name ASC, ordinal ASC
-`
-
-type WorkflowListPreferredSkillsParams struct {
-	TenantNamespace string `json:"tenant_namespace"`
-	AgentName       string `json:"agent_name"`
-	WorkflowName    string `json:"workflow_name"`
-}
-
-func (q *Queries) WorkflowListPreferredSkills(ctx context.Context, arg WorkflowListPreferredSkillsParams) ([]WorkflowNodePreferredSkill, error) {
-	rows, err := q.db.Query(ctx, workflowListPreferredSkills, arg.TenantNamespace, arg.AgentName, arg.WorkflowName)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []WorkflowNodePreferredSkill{}
-	for rows.Next() {
-		var i WorkflowNodePreferredSkill
-		if err := rows.Scan(
-			&i.TenantNamespace,
-			&i.AgentName,
-			&i.WorkflowName,
-			&i.NodeName,
-			&i.Ordinal,
-			&i.SkillName,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const workflowListPreferredTools = `-- name: WorkflowListPreferredTools :many
-SELECT
-  tenant_namespace,
-  agent_name,
-  workflow_name,
-  node_name,
-  ordinal,
-  tool_name
-FROM workflow_node_preferred_tools
-WHERE tenant_namespace = $1
-  AND agent_name = $2
-  AND workflow_name = $3
-ORDER BY node_name ASC, ordinal ASC
-`
-
-type WorkflowListPreferredToolsParams struct {
-	TenantNamespace string `json:"tenant_namespace"`
-	AgentName       string `json:"agent_name"`
-	WorkflowName    string `json:"workflow_name"`
-}
-
-func (q *Queries) WorkflowListPreferredTools(ctx context.Context, arg WorkflowListPreferredToolsParams) ([]WorkflowNodePreferredTool, error) {
-	rows, err := q.db.Query(ctx, workflowListPreferredTools, arg.TenantNamespace, arg.AgentName, arg.WorkflowName)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []WorkflowNodePreferredTool{}
-	for rows.Next() {
-		var i WorkflowNodePreferredTool
-		if err := rows.Scan(
-			&i.TenantNamespace,
-			&i.AgentName,
-			&i.WorkflowName,
-			&i.NodeName,
-			&i.Ordinal,
-			&i.ToolName,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const workflowListSummaries = `-- name: WorkflowListSummaries :many
-SELECT agent_name, workflow_name, title, summary, lock_state, updated_at FROM workflows
-WHERE tenant_namespace = $1 AND agent_name = ANY($2::text[])
-ORDER BY updated_at DESC, agent_name ASC, workflow_name ASC
-`
-
-type WorkflowListSummariesParams struct {
-	TenantNamespace string   `json:"tenant_namespace"`
-	AgentNames      []string `json:"agent_names"`
-}
-
-type WorkflowListSummariesRow struct {
-	AgentName    string                  `json:"agent_name"`
-	WorkflowName string                  `json:"workflow_name"`
-	Title        string                  `json:"title"`
-	Summary      string                  `json:"summary"`
-	LockState    gatewayapi.WorkflowLock `json:"lock_state"`
-	UpdatedAt    time.Time               `json:"updated_at"`
-}
-
-func (q *Queries) WorkflowListSummaries(ctx context.Context, arg WorkflowListSummariesParams) ([]WorkflowListSummariesRow, error) {
-	rows, err := q.db.Query(ctx, workflowListSummaries, arg.TenantNamespace, arg.AgentNames)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []WorkflowListSummariesRow{}
-	for rows.Next() {
-		var i WorkflowListSummariesRow
-		if err := rows.Scan(
-			&i.AgentName,
-			&i.WorkflowName,
-			&i.Title,
-			&i.Summary,
-			&i.LockState,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+func (q *Queries) WorkflowInputSchema(ctx context.Context, arg WorkflowInputSchemaParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, workflowInputSchema, arg.TenantNamespace, arg.AgentName, arg.WorkflowName)
+	var input_schema []byte
+	err := row.Scan(&input_schema)
+	return input_schema, err
 }
 
 const workflowLockAgent = `-- name: WorkflowLockAgent :one
@@ -907,11 +467,12 @@ func (q *Queries) WorkflowLockAgent(ctx context.Context, arg WorkflowLockAgentPa
 }
 
 const workflowLockDefinitions = `-- name: WorkflowLockDefinitions :many
-SELECT agent_name, workflow_name, lock_state FROM workflows
-WHERE tenant_namespace = $1 AND agent_name = $2
-  AND (COALESCE(cardinality($3::text[]), 0) = 0 OR workflow_name = ANY($3::text[]))
-ORDER BY workflow_name
-FOR UPDATE
+SELECT p.agent_name, p.workflow_name, p.lock_state, p.active_etag, (c.outcome = 'pending')::boolean AS publishing
+FROM workflow_publications p JOIN configuration_changes c ON c.operation_id = p.latest_id
+WHERE p.tenant_namespace = $1 AND p.agent_name = $2 AND p.active_id IS NOT NULL
+  AND (COALESCE(cardinality($3::text[]), 0) = 0 OR p.workflow_name = ANY($3::text[]))
+ORDER BY p.workflow_name
+FOR UPDATE OF p
 `
 
 type WorkflowLockDefinitionsParams struct {
@@ -924,6 +485,8 @@ type WorkflowLockDefinitionsRow struct {
 	AgentName    string                  `json:"agent_name"`
 	WorkflowName string                  `json:"workflow_name"`
 	LockState    gatewayapi.WorkflowLock `json:"lock_state"`
+	ActiveEtag   string                  `json:"active_etag"`
+	Publishing   bool                    `json:"publishing"`
 }
 
 func (q *Queries) WorkflowLockDefinitions(ctx context.Context, arg WorkflowLockDefinitionsParams) ([]WorkflowLockDefinitionsRow, error) {
@@ -935,7 +498,13 @@ func (q *Queries) WorkflowLockDefinitions(ctx context.Context, arg WorkflowLockD
 	items := []WorkflowLockDefinitionsRow{}
 	for rows.Next() {
 		var i WorkflowLockDefinitionsRow
-		if err := rows.Scan(&i.AgentName, &i.WorkflowName, &i.LockState); err != nil {
+		if err := rows.Scan(
+			&i.AgentName,
+			&i.WorkflowName,
+			&i.LockState,
+			&i.ActiveEtag,
+			&i.Publishing,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -955,35 +524,8 @@ WITH evaluations AS (
     ORDER BY r.workflow_name, r.created_at DESC LIMIT $3 FOR UPDATE
   ))
   RETURNING 1
-), edges AS (
-  DELETE FROM workflow_edges d
-  WHERE d.ctid = ANY(ARRAY(
-    SELECT r.ctid FROM workflow_edges r
-    WHERE r.tenant_namespace = $1 AND r.agent_name = $2
-    ORDER BY r.workflow_name, r.source_node_name LIMIT $3 FOR UPDATE
-  ))
-  RETURNING 1
-), tools AS (
-  DELETE FROM workflow_node_preferred_tools d
-  WHERE d.ctid = ANY(ARRAY(
-    SELECT r.ctid FROM workflow_node_preferred_tools r
-    WHERE r.tenant_namespace = $1 AND r.agent_name = $2
-    ORDER BY r.workflow_name, r.node_name, r.ordinal LIMIT $3 FOR UPDATE
-  ))
-  RETURNING 1
-), skills AS (
-  DELETE FROM workflow_node_preferred_skills d
-  WHERE d.ctid = ANY(ARRAY(
-    SELECT r.ctid FROM workflow_node_preferred_skills r
-    WHERE r.tenant_namespace = $1 AND r.agent_name = $2
-    ORDER BY r.workflow_name, r.node_name, r.ordinal LIMIT $3 FOR UPDATE
-  ))
-  RETURNING 1
 )
-SELECT (EXISTS (SELECT FROM evaluations)
-    OR EXISTS (SELECT FROM edges)
-    OR EXISTS (SELECT FROM tools)
-    OR EXISTS (SELECT FROM skills))::boolean
+SELECT EXISTS (SELECT FROM evaluations)::boolean
 `
 
 type WorkflowPurgeAgentDataParams struct {
@@ -999,54 +541,8 @@ func (q *Queries) WorkflowPurgeAgentData(ctx context.Context, arg WorkflowPurgeA
 	return column_1, err
 }
 
-const workflowPurgeAgentDefinitions = `-- name: WorkflowPurgeAgentDefinitions :execrows
-DELETE FROM workflows d
-WHERE d.ctid = ANY(ARRAY(
-  SELECT r.ctid FROM workflows r
-  WHERE r.tenant_namespace = $1 AND r.agent_name = $2
-  ORDER BY r.workflow_name LIMIT $3 FOR UPDATE
-))
-`
-
-type WorkflowPurgeAgentDefinitionsParams struct {
-	TenantNamespace string `json:"tenant_namespace"`
-	AgentName       string `json:"agent_name"`
-	BatchSize       int32  `json:"batch_size"`
-}
-
-func (q *Queries) WorkflowPurgeAgentDefinitions(ctx context.Context, arg WorkflowPurgeAgentDefinitionsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, workflowPurgeAgentDefinitions, arg.TenantNamespace, arg.AgentName, arg.BatchSize)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const workflowPurgeAgentNodes = `-- name: WorkflowPurgeAgentNodes :execrows
-DELETE FROM workflow_nodes d
-WHERE d.ctid = ANY(ARRAY(
-  SELECT r.ctid FROM workflow_nodes r
-  WHERE r.tenant_namespace = $1 AND r.agent_name = $2
-  ORDER BY r.workflow_name, r.node_name LIMIT $3 FOR UPDATE
-))
-`
-
-type WorkflowPurgeAgentNodesParams struct {
-	TenantNamespace string `json:"tenant_namespace"`
-	AgentName       string `json:"agent_name"`
-	BatchSize       int32  `json:"batch_size"`
-}
-
-func (q *Queries) WorkflowPurgeAgentNodes(ctx context.Context, arg WorkflowPurgeAgentNodesParams) (int64, error) {
-	result, err := q.db.Exec(ctx, workflowPurgeAgentNodes, arg.TenantNamespace, arg.AgentName, arg.BatchSize)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const workflowSetLock = `-- name: WorkflowSetLock :exec
-UPDATE workflows SET lock_state = $1
+UPDATE workflow_publications SET lock_state = $1
 WHERE tenant_namespace = $2 AND agent_name = $3 AND workflow_name = $4
 `
 

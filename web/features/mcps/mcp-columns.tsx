@@ -11,7 +11,7 @@ import {
   whileHidden,
 } from "@/components/admin-data-grid"
 import { cn } from "@/lib/utils"
-import { Eye, MoreHorizontal, Trash2 } from "lucide-react"
+import { CircleX, Eye, MoreHorizontal, Trash2 } from "lucide-react"
 import type { McpConnectionSummary } from "@/lib/gateway/client"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -25,12 +25,14 @@ import {
 import { UserAvatar } from "@/components/ui/avatar"
 import { Status, statuses } from "@/components/status"
 import type { FormState } from "@/data/types"
+import { CredentialProgress } from "@/features/credentials/credential-progress"
 import { renderMcpServerIcon } from "./catalog"
+import type { McpSealing } from "./sealing"
 
 export const mcpColumnLayout = {
   name: { minWidth: 224 },
   auth_mode: { minWidth: 96, width: 96, hiddenBelow: "@3xl", fold: true },
-  status: { minWidth: 112, width: 112, hiddenBelow: "@md", fold: true },
+  status: { minWidth: 152, width: 152, hiddenBelow: "@md", fold: true },
   endpoint: { contentMaxWidth: 320, minWidth: 200, hiddenBelow: "@4xl" },
   created_by: { minWidth: 96, width: 96, hiddenBelow: "@6xl" },
   last_modified_by: { minWidth: 104, width: 104, hiddenBelow: "@6xl" },
@@ -39,6 +41,7 @@ export const mcpColumnLayout = {
 } satisfies Record<string, AdminColumnLayout>
 
 export function createMcpColumns(actions: {
+  sealing?: McpSealing
   showOrganization: boolean
   onViewAction: (connection: McpConnectionSummary) => void
   deleteMcpAction: (name: string, state: FormState, formData: FormData) => Promise<FormState>
@@ -63,7 +66,9 @@ export function createMcpColumns(actions: {
       header: "Status",
       accessorFn: (row) => row.status,
       cell: ({ row }) => (
-        <Status {...statuses.mcp[row.original.status]} message={row.original.message} />
+        <div className="flex flex-col gap-1">
+          <McpStatus connection={row.original} />
+        </div>
       ),
     },
     {
@@ -101,12 +106,24 @@ export function createMcpColumns(actions: {
       cell: ({ row }) => (
         <McpActions
           connection={row.original}
+          sealing={actions.sealing}
           deleteMcpAction={actions.deleteMcpAction}
           onViewAction={actions.onViewAction}
         />
       ),
     },
   ]
+}
+
+function McpStatus({ connection }: { connection: McpConnectionSummary }) {
+  return (
+    <>
+      {connection.revision ? (
+        <Status {...statuses.mcp[connection.status]} message={connection.message} />
+      ) : null}
+      <CredentialProgress credential={connection.credential} />
+    </>
+  )
 }
 
 function McpNameCell({
@@ -129,8 +146,8 @@ function McpNameCell({
         ) : null}
       </div>
       <div className={cn("flex items-center gap-2", whileHidden(mcpColumnLayout.auth_mode))}>
-        <span className={whileHidden(mcpColumnLayout.status)}>
-          <Status {...statuses.mcp[connection.status]} message={connection.message} />
+        <span className={cn("flex gap-2", whileHidden(mcpColumnLayout.status))}>
+          <McpStatus connection={connection} />
         </span>
         <span className="text-xs text-muted-foreground">{connection.auth_mode}</span>
       </div>
@@ -142,12 +159,19 @@ function McpActions({
   connection,
   deleteMcpAction,
   onViewAction,
+  sealing,
 }: {
   connection: McpConnectionSummary
+  sealing?: McpSealing
   deleteMcpAction: (name: string, state: FormState, formData: FormData) => Promise<FormState>
   onViewAction: (connection: McpConnectionSummary) => void
 }) {
-  const [deleteOpen, setDeleteOpen] = React.useState(false)
+  const [open, setOpen] = React.useState<"cancel" | "delete">()
+  const [operation, setOperation] = React.useState("")
+  const { credential } = connection
+  const canCancel = sealing && credential?.can_cancel
+  if (!connection.revision && !canCancel) return null
+  const close = () => setOpen(undefined)
 
   return (
     <div
@@ -168,16 +192,30 @@ function McpActions({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           <DropdownMenuGroup>
-            <DropdownMenuItem
-              onSelect={() => {
-                onViewAction(connection)
-              }}
-            >
-              <Eye />
-              View
-            </DropdownMenuItem>
-            {connection.can_delete ? (
-              <DropdownMenuItem variant="destructive" onSelect={() => setDeleteOpen(true)}>
+            {connection.revision ? (
+              <DropdownMenuItem
+                onSelect={() => {
+                  onViewAction(connection)
+                }}
+              >
+                <Eye />
+                View
+              </DropdownMenuItem>
+            ) : null}
+            {canCancel ? (
+              <DropdownMenuItem onSelect={() => setOpen("cancel")}>
+                <CircleX />
+                Cancel saved token
+              </DropdownMenuItem>
+            ) : null}
+            {connection.can_delete && connection.revision ? (
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() => {
+                  setOperation(crypto.randomUUID())
+                  setOpen("delete")
+                }}
+              >
                 <Trash2 />
                 Delete
               </DropdownMenuItem>
@@ -186,13 +224,34 @@ function McpActions({
         </DropdownMenuContent>
       </DropdownMenu>
       <ConfirmDeleteDialog
-        open={deleteOpen}
-        onOpenChange={setDeleteOpen}
+        open={open === "delete"}
+        onOpenChange={close}
         title={`Delete ${connection.name}?`}
-        description="Deleting this MCP connection also removes its stored credentials."
+        description={
+          sealing
+            ? `Deleting this MCP connection also removes its stored credentials. If ${sealing.clusterName} is disconnected, agents there can keep using it until it reconnects.`
+            : "Deleting this MCP connection also removes its stored credentials."
+        }
         action={deleteMcpAction.bind(null, connection.name)}
-        success="MCP connection deleted"
+        fields={{ operation, revision: connection.revision }}
+        success={sealing ? "MCP connection removal requested" : "MCP connection deleted"}
       />
+      {canCancel && credential ? (
+        <ConfirmDeleteDialog
+          open={open === "cancel"}
+          onOpenChange={close}
+          title={`Cancel the saved token for ${connection.name}?`}
+          description={
+            credential.purpose === "replace"
+              ? "The encrypted token is discarded unless the cluster is already using it. The current token stays in use."
+              : "The encrypted token and its connection are discarded unless the cluster is already using them."
+          }
+          action={sealing.cancelAction}
+          confirm="Discard token"
+          fields={{ id: credential.id, name: connection.name, purpose: credential.purpose }}
+          success="Cancellation requested"
+        />
+      ) : null}
     </div>
   )
 }

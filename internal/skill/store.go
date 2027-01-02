@@ -22,12 +22,12 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/aws/smithy-go"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
 	// BucketSecretName is the tenant namespace Secret mounted by Agent init containers.
-	BucketSecretName = "agentz-immutable-skills-bucket"
+	BucketSecretName = "immutable-skills-bucket"
 
 	// BucketSecretEndpointKey stores the S3-compatible endpoint URL.
 	BucketSecretEndpointKey = "endpoint"
@@ -43,10 +43,6 @@ const (
 	immutableDir = "immutable-skills"
 	deleteBatch  = 1000
 )
-
-// ErrVersionExists indicates that an immutable version's first object already
-// exists and the version cannot be created conditionally.
-var ErrVersionExists = errors.New("immutable skill version already exists")
 
 // Config contains S3-compatible object storage settings.
 type Config struct {
@@ -189,8 +185,8 @@ func VersionPrefix(namespace, name string, version int64) string {
 }
 
 // StoragePath returns the full S3 URI for one immutable skill version.
-func (c Config) StoragePath(namespace, name string, version int64) string {
-	return "s3://" + c.Bucket + "/" + VersionPrefix(namespace, name, version)
+func (c *Client) StoragePath(namespace, name string, version int64) string {
+	return "s3://" + c.bucket + "/" + VersionPrefix(namespace, name, version)
 }
 
 // DeleteImmutableSkill deletes every stored version of one immutable skill.
@@ -289,48 +285,29 @@ func (c *Client) VersionDescription(ctx context.Context, namespace, name string,
 	return metadata.Description, nil
 }
 
-// UploadVersion conditionally creates one complete immutable skill version.
+// UploadVersion stores one skill version. SKILL.md goes last, so an interrupted
+// upload has no description and can be repeated.
 func (c *Client) UploadVersion(ctx context.Context, namespace string, tree Tree, version int64) error {
 	files := slices.Clone(tree.Files)
-	slices.SortFunc(files, func(a, b File) int {
-		if a.Path == b.Path {
-			return 0
-		}
-		if a.Path == skillFileName {
+	slices.SortStableFunc(files, func(a, b File) int {
+		switch {
+		case a.Path == skillFileName:
+			return 1
+		case b.Path == skillFileName:
 			return -1
 		}
-		if b.Path == skillFileName {
-			return 1
-		}
-		return strings.Compare(a.Path, b.Path)
+		return 0
 	})
 	prefix := VersionPrefix(namespace, tree.Name, version)
-	uploaded := make([]s3types.ObjectIdentifier, 0, len(files))
 	for _, file := range files {
-		key := prefix + file.Path
-		input := &s3.PutObjectInput{
+		_, err := c.s3.PutObject(ctx, &s3.PutObjectInput{
 			Bucket: aws.String(c.bucket),
-			Key:    aws.String(key),
+			Key:    aws.String(prefix + file.Path),
 			Body:   bytes.NewReader(file.Content),
+		})
+		if err != nil {
+			return fmt.Errorf("upload immutable skill version: %w", err)
 		}
-		if len(uploaded) == 0 {
-			input.IfNoneMatch = aws.String("*")
-		}
-		if _, err := c.s3.PutObject(ctx, input); err != nil {
-			var apiErr smithy.APIError
-			if len(uploaded) == 0 && errors.As(err, &apiErr) {
-				code := apiErr.ErrorCode()
-				if code == "PreconditionFailed" || code == "ConditionalRequestConflict" {
-					return errors.Join(ErrVersionExists, err)
-				}
-			}
-			var cleanupErr error
-			if len(uploaded) > 0 {
-				cleanupErr = c.deleteKeys(ctx, uploaded)
-			}
-			return errors.Join(fmt.Errorf("upload immutable skill version: %w", err), cleanupErr)
-		}
-		uploaded = append(uploaded, s3types.ObjectIdentifier{Key: aws.String(key)})
 	}
 	return nil
 }
@@ -447,7 +424,8 @@ func (c *Client) DownloadManifest(ctx context.Context, manifestPath, targetDir s
 	}
 	defer os.RemoveAll(staging)
 
-	for i, item := range manifest.Skills {
+	for i := range manifest.Skills {
+		item := &manifest.Skills[i]
 		if ValidateName(item.Name) != nil {
 			return errors.New("immutable skill name is invalid")
 		}
@@ -457,27 +435,38 @@ func (c *Client) DownloadManifest(ctx context.Context, manifestPath, targetDir s
 		if item.Version < 1 {
 			return errors.New("immutable skill version is invalid")
 		}
-		namespace := item.Namespace
-		if namespace == "" {
-			namespace = manifest.Namespace
+		if item.Namespace == "" {
+			item.Namespace = manifest.Namespace
 		}
-		if len(namespace) > KubernetesDNSLabelMax || !dnsLabel.MatchString(namespace) {
+		if len(item.Namespace) > KubernetesDNSLabelMax || !dnsLabel.MatchString(item.Namespace) {
 			return errors.New("immutable skill namespace is invalid")
 		}
-		storagePath := (Config{Bucket: c.bucket}).StoragePath(namespace, item.Name, item.Version)
-		if item.StoragePath != storagePath {
+		if item.StoragePath != c.StoragePath(item.Namespace, item.Name, item.Version) {
 			return errors.New("immutable skill storage path does not match its identity")
-		}
-		dst := filepath.Join(staging, item.Name)
-		prefix := VersionPrefix(namespace, item.Name, item.Version)
-		if err := c.downloadSkill(ctx, prefix, dst); err != nil {
-			return fmt.Errorf("download immutable skill %q: %w", item.Name, err)
-		}
-		if err := Validate(dst); err != nil {
-			return fmt.Errorf("validate immutable skill %q: %w", item.Name, err)
 		}
 	}
 
+	group, ctx := errgroup.WithContext(ctx)
+	group.SetLimit(4)
+	for _, item := range manifest.Skills {
+		group.Go(func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			dst := filepath.Join(staging, item.Name)
+			prefix := VersionPrefix(item.Namespace, item.Name, item.Version)
+			if err := c.downloadSkill(ctx, prefix, dst); err != nil {
+				return fmt.Errorf("download immutable skill %q: %w", item.Name, err)
+			}
+			if err := Validate(dst); err != nil {
+				return fmt.Errorf("validate immutable skill %q: %w", item.Name, err)
+			}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return err
+	}
 	return replaceDirectory(staging, targetDir)
 }
 

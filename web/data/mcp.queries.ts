@@ -14,7 +14,8 @@ type ListMcpConnectionsQueryResponse = Page<"mcpConnections", McpConnectionSumma
 export async function listMcpConnectionsCachedQuery(
   query?: ListMcpConnectionsData["query"],
   workspaceId?: string,
-  organizationId?: string
+  organizationId?: string,
+  installationId?: string
 ): Promise<ListMcpConnectionsQueryResponse> {
   "use cache: private"
   cacheLife("minutes")
@@ -22,7 +23,7 @@ export async function listMcpConnectionsCachedQuery(
 
   return gatewayPage(
     "mcpConnections",
-    listMcpConnections({ ...privateCall(workspaceId, organizationId), query }),
+    listMcpConnections({ ...privateCall(workspaceId, organizationId, installationId), query }),
     (data) => data.mcp_connections
   )
 }

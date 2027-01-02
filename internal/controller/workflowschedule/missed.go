@@ -100,7 +100,7 @@ func (r *Reconciler) recordMissedTicks(ctx context.Context, schedule *agentzv1al
 	case skip != nil:
 		err = r.extendSkip(ctx, skip, missed.last, location)
 	default:
-		run := workflow.ScheduledRun(schedule, workflow.TickRunName(cronJob.Name, missed.last))
+		run := workflow.TickRun(schedule, workflow.TickRunName(cronJob.Name, missed.last), missed.last)
 		run.Annotations[agentzv1alpha1.WorkflowRunAnnotationSkipped] = missed.reason(blockingRun(runs, missed.first), location)
 		run.Annotations[agentzv1alpha1.WorkflowRunAnnotationSkippedThrough] = missed.last.UTC().Format(time.RFC3339)
 		err = client.IgnoreAlreadyExists(r.Create(ctx, run))
@@ -158,7 +158,11 @@ func (t ticks) reason(blocking string, location *time.Location) string {
 		what = fmt.Sprintf("Skipped %d runs due from %s to %s", t.count, formatTick(t.first, location), formatTick(t.last, location))
 	}
 	if blocking != "" {
-		return fmt.Sprintf("%s because the previous run, %s, was still going. Space the schedule out so each run can finish before the next is due.", what, blocking)
+		return fmt.Sprintf(
+			"%s because the previous run, %s, was still going. Space the schedule out so each run can finish before the next is due.",
+			what,
+			blocking,
+		)
 	}
 	return what + " because it could not start within a minute of its time, usually because the cluster was busy or restarting. Run it now if its result is still needed."
 }

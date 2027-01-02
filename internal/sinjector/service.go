@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -25,6 +26,7 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
 
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/oauth"
 	baoclient "github.com/accuknox/agentz/internal/openbao"
 	secretstore "github.com/accuknox/agentz/internal/secret"
@@ -56,12 +58,15 @@ type Config struct {
 	CACertPath              string
 	CAKeyPath               string
 	AllowedHosts            []string
+	// Private lets AllowedHosts name private destinations.
+	Private networkpolicy.Destinations
 }
 
 type resolver struct {
 	kv            *baoapi.KVv2
 	namespace     string
 	agentName     string
+	allowed       destinations
 	http          *http.Client
 	k8sClient     ctrlclient.Client
 	secrets       ctrlclient.Reader
@@ -82,7 +87,7 @@ func Serve(ctx context.Context, cfg Config) error {
 	if err := validate(cfg); err != nil {
 		return err
 	}
-	allowed, err := parseDestinations(cfg.AllowedHosts)
+	allowed, err := parseDestinations(cfg.AllowedHosts, cfg.Private)
 	if err != nil {
 		return err
 	}
@@ -135,7 +140,8 @@ func Serve(ctx context.Context, cfg Config) error {
 		kv:            baoClient.KVv2(cfg.OpenBaoSecretMountPath),
 		namespace:     namespace,
 		agentName:     cfg.AgentName,
-		http:          http.DefaultClient,
+		allowed:       allowed,
+		http:          oauth.NewHTTPClient(cfg.Private),
 		k8sClient:     k8sClient,
 		secrets:       secrets,
 		probeQueue:    workqueue.NewTypedWithConfig(workqueue.TypedQueueConfig[string]{Name: probeQueueName}),
@@ -258,18 +264,9 @@ func validate(cfg Config) error {
 }
 
 func newProxy(ca *tls.Certificate, resolver secretResolver, allowed destinations) *proxy {
-	dialer := &net.Dialer{
-		Timeout:   30 * time.Second,
-		KeepAlive: 30 * time.Second,
-		Control:   checkPublicAddress,
-	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.DialContext = func(ctx context.Context, _, address string) (net.Conn, error) {
-		network := allowed.network(address)
-		if network == "" {
-			return nil, errors.New("destination is not allowed by the sandbox")
-		}
-		return dialer.DialContext(ctx, network, address)
+		return allowed.dial(ctx, address)
 	}
 	tr.Proxy = nil
 	tr.DisableCompression = true
@@ -280,12 +277,18 @@ func newProxy(ca *tls.Certificate, resolver secretResolver, allowed destinations
 		resolver:  resolver,
 		transport: tr,
 		allowed:   allowed,
-		dialer:    dialer,
 	}
 }
 
 func (r *resolver) resolve(ctx context.Context, name string) (resolvedSecret, error) {
-	rawSecret, err := r.kv.Get(ctx, secretstore.SecretPath(r.namespace, r.agentName, name))
+	secret, err := r.secretForKey(ctx, name)
+	if err != nil {
+		return resolvedSecret{}, err
+	}
+	if !secret.DeletionTimestamp.IsZero() || secret.Spec.Revision == "" {
+		return resolvedSecret{}, fmt.Errorf("secret key %q is not active", name)
+	}
+	rawSecret, err := r.kv.Get(ctx, secretstore.SecretPath(secret, secret.Spec.Revision))
 	if err != nil {
 		status := secretRuntimeStatus{
 			state:     agentzv1alpha1.SecretStateDegraded,
@@ -296,15 +299,15 @@ func (r *resolver) resolve(ctx context.Context, name string) (resolvedSecret, er
 		if errors.Is(err, baoapi.ErrSecretNotFound) {
 			status = acceptedSecretStatus()
 		}
-		r.writeStatusForKey(ctx, name, status)
+		r.recordStatus(ctx, secret, status)
 		return resolvedSecret{}, fmt.Errorf("read openbao secret %q: %w", name, err)
 	}
 	if rawSecret == nil || rawSecret.Data == nil {
-		r.writeStatusForKey(ctx, name, acceptedSecretStatus())
+		r.recordStatus(ctx, secret, acceptedSecretStatus())
 		return resolvedSecret{}, fmt.Errorf("openbao secret %q not found", name)
 	}
 	invalid := func(err error) (resolvedSecret, error) {
-		r.writeStatusForKey(ctx, name, degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()))
+		r.recordStatus(ctx, secret, degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()))
 		return resolvedSecret{}, fmt.Errorf("%w: %s", errBadSecret, name)
 	}
 	typ, err := secretstore.RecordType(rawSecret.Data)
@@ -317,80 +320,78 @@ func (r *resolver) resolve(ctx context.Context, name string) (resolvedSecret, er
 		if err != nil {
 			return invalid(err)
 		}
-		hosts, err := ParseSecretHosts(record.Hosts)
+		hosts, err := ParseSecretHosts(record.Hosts, r.allowed.Destinations)
 		if err != nil {
 			return invalid(err)
 		}
-		if err := validateSecretValue(record.Value); err != nil {
+		if err := ValidateSecretValue(record.Value); err != nil {
 			return invalid(err)
 		}
 		return resolvedSecret{value: record.Value, hosts: hosts}, nil
 	case agentzv1alpha1.SecretTypeOAuth:
-		return r.resolveOAuth(ctx, name, rawSecret.Data)
+		return r.resolveOAuth(ctx, secret, rawSecret)
 	default:
 		return invalid(fmt.Errorf("unsupported secret type %q", typ))
 	}
 }
 
-func (r *resolver) resolveOAuth(ctx context.Context, key string, raw map[string]any) (resolvedSecret, error) {
-	record, err := secretstore.DecodeRecord[secretstore.OAuthRecord](raw)
+func (r *resolver) resolveOAuth(ctx context.Context, secret *agentzv1alpha1.Secret, raw *baoapi.KVSecret) (resolvedSecret, error) {
+	record, err := secretstore.DecodeRecord[secretstore.OAuthRecord](raw.Data)
 	if err != nil {
-		r.writeStatusForKey(ctx, key, degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()))
+		r.recordStatus(ctx, secret, degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()))
 		return resolvedSecret{}, err
 	}
 
-	hosts, err := ParseSecretHosts(record.Hosts)
+	hosts, err := ParseSecretHosts(record.Hosts, r.allowed.Destinations)
 	if err != nil {
-		r.writeStatusForKey(ctx, key, degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()))
+		r.recordStatus(ctx, secret, degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()))
 		return resolvedSecret{}, err
 	}
 	if oauth.TokenUsable(record.Token, time.Now().UTC()) {
 		return resolvedSecret{value: record.Token.AccessToken, hosts: hosts}, nil
 	}
 
-	refreshed, err := r.refreshOAuth(ctx, key, record)
+	renewed, status, err := r.renewOAuth(ctx, secret, record)
+	r.recordStatus(ctx, secret, status)
 	if err != nil {
-		r.writeStatusForKey(ctx, key, degradedSecretStatus(agentzv1alpha1.SecretReasonRefreshFailed, err.Error()))
 		return resolvedSecret{}, err
 	}
-	if refreshed.Token == nil || strings.TrimSpace(refreshed.Token.AccessToken) == "" {
-		r.writeStatusForKey(ctx, key, acceptedSecretStatus())
-		return resolvedSecret{}, fmt.Errorf("oauth refresh did not return an access token")
-	}
-	expiry := refreshed.Token.Expiry.UTC()
-	refreshTime := time.Now().UTC()
-	r.writeStatusForKey(ctx, key, readySecretStatus(&expiry, &refreshTime))
-	return resolvedSecret{value: refreshed.Token.AccessToken, hosts: hosts}, nil
+	return resolvedSecret{value: renewed.Token.AccessToken, hosts: hosts}, nil
 }
 
-func (r *resolver) refreshOAuth(ctx context.Context, key string, record secretstore.OAuthRecord) (secretstore.OAuthRecord, error) {
-	auth := oauth.AuthConfig{
-		TokenEndpoint: record.Config.TokenEndpoint,
-		Resource:      record.Config.Resource,
-		Scopes:        record.Config.Scopes,
+// renewOAuth renews the token of record. The proxy's network policy follows the
+// Sandbox, so a token host outside it is refused before the token is spent.
+func (r *resolver) renewOAuth(ctx context.Context, secret *agentzv1alpha1.Secret, record secretstore.OAuthRecord) (secretstore.OAuthRecord, secretRuntimeStatus, error) {
+	if !r.reachesTokenHost(record) {
+		message := secretstore.TokenHostMessage(record.Config.TokenEndpoint)
+		return record, degradedSecretStatus(agentzv1alpha1.SecretReasonTokenHostNotAllowed, message), errors.New(message)
 	}
-	token, scopes, err := oauth.Refresh(ctx, r.http, auth, record.Record)
+	path := secretstore.SecretPath(secret, secret.Spec.Revision)
+	record, _, err := secretstore.StoredOAuth(r.http).Renew(ctx, r.kv, path)
 	if err != nil {
-		return secretstore.OAuthRecord{}, err
+		return record, degradedSecretStatus(agentzv1alpha1.SecretReasonRefreshFailed, err.Error()), err
 	}
+	expiry, renewedAt := record.Token.Expiry.UTC(), time.Now().UTC()
+	return record, r.oauthReadyStatus(record, &expiry, &renewedAt), nil
+}
 
-	record.Token = token
-	if len(scopes) > 0 {
-		record.Scopes = scopes
-	}
-	record.UpdatedAt = time.Now().UTC()
-
-	data, err := secretstore.RecordData(record)
+func (r *resolver) reachesTokenHost(record secretstore.OAuthRecord) bool {
+	target, err := networkpolicy.URLTarget(record.Config.TokenEndpoint)
 	if err != nil {
-		return secretstore.OAuthRecord{}, err
+		return false
 	}
-	path := secretstore.SecretPath(r.namespace, r.agentName, key)
-	_, err = r.kv.Put(ctx, path, data)
-	if err != nil {
-		return secretstore.OAuthRecord{}, err
-	}
+	_, ok := r.allowed.route(net.JoinHostPort(target.Host, strconv.Itoa(int(target.Port))))
+	return ok
+}
 
-	return record, nil
+// oauthReadyStatus warns while the token still works that it cannot be renewed.
+func (r *resolver) oauthReadyStatus(record secretstore.OAuthRecord, expiry, renewedAt *time.Time) secretRuntimeStatus {
+	status := readySecretStatus(expiry, renewedAt)
+	if record.Token.RefreshToken != "" && !r.reachesTokenHost(record) {
+		status.reason = agentzv1alpha1.SecretReasonTokenHostNotAllowed
+		status.message = secretstore.TokenHostMessage(record.Config.TokenEndpoint)
+	}
+	return status
 }
 
 func podNamespace() (string, error) {

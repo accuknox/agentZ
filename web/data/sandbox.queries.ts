@@ -8,7 +8,7 @@ import { sandboxesTag } from "@/data/cache"
 
 export async function listSandboxesCachedQuery(
   query: ListSandboxesData["query"],
-  { workspaceId, organizationId }: GatewayScope
+  { workspaceId, organizationId, installationId }: GatewayScope
 ): Promise<ListSandboxActionResponse> {
   "use cache: private"
   cacheLife("hours")
@@ -16,14 +16,14 @@ export async function listSandboxesCachedQuery(
 
   return gatewayPage(
     "sandboxes",
-    listSandboxes({ ...privateCall(workspaceId, organizationId), query }),
+    listSandboxes({ ...privateCall(workspaceId, organizationId, installationId), query }),
     (data) => data.sandboxes
   )
 }
 
-export async function findSandbox(name: string, { workspaceId, organizationId }: GatewayScope) {
-  const scope = workspaceId ? "Workspace" : "Organisation"
-  const call = serverCall(workspaceId, organizationId)
+export async function findSandbox(name: string, target: GatewayScope) {
+  const scope = target.workspaceId ? "Workspace" : "Organisation"
+  const call = serverCall(target)
   let page_token: string | undefined
   do {
     const result = await listSandboxes({ ...call, query: { limit: 200, page_token } })

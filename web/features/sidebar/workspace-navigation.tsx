@@ -1,5 +1,6 @@
 "use client"
 
+import { workspacePlacement } from "@/features/workspaces/placement"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import {
@@ -185,8 +186,11 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
                 <p className="truncate font-medium" title={workspace.name}>
                   {workspace.name}
                 </p>
-                <p className="truncate text-xs text-muted-foreground" title={organization.name}>
-                  Workspace settings · {organization.name}
+                <p
+                  className="truncate text-xs text-muted-foreground"
+                  title={workspacePlacement(workspace)}
+                >
+                  Workspace settings · {workspacePlacement(workspace)}
                 </p>
               </div>
             </div>

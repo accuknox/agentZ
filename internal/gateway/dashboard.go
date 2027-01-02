@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/riverqueue/river"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -81,65 +82,50 @@ func (e *dashboardQuotaLimitError) Unwrap() error {
 
 // ListDashboards lists dashboards visible in the selected Workspace.
 func (s *Service) ListDashboards(w http.ResponseWriter, r *http.Request, params gatewayapi.ListDashboardsParams) {
-	s.listDashboards(w, r, params.AgentName, params.PageToken)
+	access, apiErr := s.resolveAgentAccess(r.Context(), "", authorization.OperationListAgents)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	capabilities, err := s.agentCapabilityProjections(r.Context(), access, ptr.Deref(params.AgentName, ""))
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		return
+	}
+	agents := usableAgentNames(nil, capabilities)
+	if len(agents) == 0 {
+		apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListDashboardsResponse{Dashboards: []gatewayapi.DashboardSummary{}})
+		return
+	}
+	s.listDashboards(w, r, dashboarddb.DashboardListParams{
+		TenantNamespace: access.namespace,
+		WorkspaceID:     access.workspaceID,
+		AgentNames:      agents,
+	}, params.PageToken)
 }
 
 // ListAgentDashboards lists dashboards owned by one Agent.
 func (s *Service) ListAgentDashboards(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, params gatewayapi.ListAgentDashboardsParams) {
-	s.listDashboards(w, r, &agentName, params.PageToken)
+	auth, ok := requestAuthState(r.Context())
+	if !ok || auth.tenantNamespace == "" || auth.workspaceID == "" {
+		apiutil.WriteError(w, r, apiutil.Unauthorized("missing dashboard request scope", errBadRequest))
+		return
+	}
+	s.listDashboards(w, r, dashboarddb.DashboardListParams{
+		TenantNamespace: auth.tenantNamespace,
+		WorkspaceID:     auth.workspaceID,
+		AgentNames:      []string{},
+		AgentName:       pgtype.Text{String: agentName, Valid: true},
+	}, params.PageToken)
 }
 
-func (s *Service) listDashboards(w http.ResponseWriter, r *http.Request, agentName *string, token *gatewayapi.PageTokenQuery) {
-	auth, ok := requestAuthState(r.Context())
-	if !ok {
-		apiutil.WriteError(w, r, apiutil.Unauthorized("missing dashboard request scope", errBadRequest))
-		return
-	}
-	agentNames := []string{}
-	if agentName == nil {
-		access, apiErr := s.resolveAgentAccess(r.Context(), "", authorization.OperationListAgents)
-		if apiErr != nil {
-			apiutil.WriteError(w, r, apiErr)
-			return
-		}
-		auth.workspaceID = access.workspaceID
-		auth.tenantNamespace = access.namespace
-		if auth.actorType == requestActorUser {
-			capabilities, err := s.agentCapabilityProjections(r.Context(), access, "")
-			if err != nil {
-				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-				return
-			}
-			agentNames = usableAgentNames(nil, capabilities)
-			if len(agentNames) == 0 {
-				apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListDashboardsResponse{
-					Dashboards:    []gatewayapi.DashboardSummary{},
-					NextPageToken: "",
-				})
-				return
-			}
-		}
-	}
-	if agentName != nil && (auth.tenantNamespace == "" || auth.workspaceID == "") {
-		apiutil.WriteError(w, r, apiutil.Unauthorized("missing dashboard request scope", errBadRequest))
-		return
-	}
-
+func (s *Service) listDashboards(w http.ResponseWriter, r *http.Request, args dashboarddb.DashboardListParams, token *gatewayapi.PageTokenQuery) {
 	cursor, cursorSet, apiErr := decodeCursorPageToken[dashboardPageCursor](token)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-
-	args := dashboarddb.DashboardListParams{
-		AgentNames:      agentNames,
-		TenantNamespace: auth.tenantNamespace,
-		WorkspaceID:     auth.workspaceID,
-		PageSize:        dashboardPageSize + 1,
-	}
-	if agentName != nil {
-		args.AgentName = pgtype.Text{String: *agentName, Valid: true}
-	}
+	args.PageSize = dashboardPageSize + 1
 	if cursorSet {
 		args.CursorCreatedAt = pgtype.Timestamptz{Time: cursor.CreatedAt, Valid: true}
 		args.CursorID = pgtype.UUID{Bytes: cursor.ID, Valid: true}
@@ -170,9 +156,89 @@ func (s *Service) listDashboards(w http.ResponseWriter, r *http.Request, agentNa
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListDashboardsResponse{Dashboards: items, NextPageToken: next})
 }
 
-// CreateDashboard validates and stores an immutable dashboard definition.
-func (s *Service) CreateDashboard(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, _ gatewayapi.CreateDashboardParams) {
-	auth, quota, apiErr := dashboardRequestState(r.Context())
+func checkDashboardWrite(ctx context.Context, tx pgx.Tx, agentName string) *apiutil.APIError {
+	auth, ok := requestAuthState(ctx)
+	if !ok {
+		return resourceForbidden(errBadRequest)
+	}
+	if auth.actorType != requestActorUser {
+		return checkAuthoringWrite(ctx, tx)
+	}
+	q := gatewaydb.New(tx)
+	access := resourceAccess{
+		organizationID: auth.claims.OrganizationID,
+		workspaceID:    auth.workspaceID,
+		userID:         auth.claims.UserID,
+	}
+	effective, err := authorization.New(q).Resolve(ctx, authorization.Subject{
+		OrganizationID: access.organizationID,
+		UserID:         access.userID,
+	})
+	if err != nil {
+		return apiutil.RequestFailed(err)
+	}
+	if !effective.HasAccess(access.scope()) {
+		return resourceForbidden(errBadRequest)
+	}
+	access.effective = effective
+	allowed, err := resolveAgentUseAccess(ctx, q, access, agentName)
+	if err != nil {
+		return apiutil.RequestFailed(err)
+	}
+	if !allowed {
+		return resourceForbidden(errBadRequest)
+	}
+	return nil
+}
+
+func (s *Service) dashboardDelivery(ctx context.Context, auth requestAuth, agent, name string, revision uuid.UUID) *apiutil.APIError {
+	if auth.actorType == requestActorUser {
+		access, apiErr := s.resolveAgentAccess(ctx, agent, authorization.OperationUseSharedAgent)
+		if apiErr != nil {
+			return apiErr
+		}
+		placement := auth.installationID == access.installationID && auth.workspaceUID == access.owner.UID
+		if !placement || auth.tenantNamespace != access.namespace {
+			return resourceForbidden(errBadRequest)
+		}
+	}
+	row, err := s.db.dashboards.DashboardGet(ctx, dashboarddb.DashboardGetParams{
+		TenantNamespace: auth.tenantNamespace,
+		WorkspaceID:     auth.workspaceID,
+		AgentName:       agent,
+		Name:            name,
+	})
+	if err != nil {
+		return mapDashboardStoreError("check dashboard revision", err)
+	}
+	if row.ID != revision {
+		return staleDashboard()
+	}
+	return nil
+}
+
+// CreateDashboard stores a new dashboard definition.
+func (s *Service) CreateDashboard(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, params gatewayapi.CreateDashboardParams) {
+	s.saveDashboard(w, r, agentName, "", uuid.Nil, params.IdempotencyKey)
+}
+
+// UpdateDashboard replaces a definition only while its predecessor is current.
+func (s *Service) UpdateDashboard(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, name gatewayapi.DashboardNamePath, params gatewayapi.UpdateDashboardParams) {
+	s.saveDashboard(w, r, agentName, name, params.Revision, params.IdempotencyKey)
+}
+
+func staleDashboard() *apiutil.APIError {
+	return apiutil.NewError(
+		http.StatusConflict,
+		"stale_dashboard_revision",
+		"This dashboard changed or was removed. Keep your draft and read the current definition before retrying.",
+		errBadRequest,
+	)
+}
+
+func (s *Service) saveDashboard(w http.ResponseWriter, r *http.Request, agentName, name string, revision uuid.UUID, key string) {
+	ctx := r.Context()
+	auth, quota, apiErr := dashboardRequestState(ctx)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -182,21 +248,31 @@ func (s *Service) CreateDashboard(w http.ResponseWriter, r *http.Request, agentN
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
+	if name != "" && (req.Name != name || revision == uuid.Nil) {
+		apiutil.WriteError(w, r, apiutil.BadRequest("Supply the same dashboard name and its current revision", errBadRequest))
+		return
+	}
 	err := validateDashboard(req, quota.WidgetsPerDashboard)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_dashboard",
-			"dashboard definition is invalid", err, "dashboard", err.Error()))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusUnprocessableEntity,
+			"invalid_dashboard",
+			"dashboard definition is invalid",
+			err,
+			"dashboard",
+			err.Error(),
+		))
 		return
 	}
 
-	tx, err := s.db.pool.Begin(r.Context())
+	tx, err := s.db.pool.Begin(ctx)
 	if err != nil {
 		apiutil.WriteError(w, r, mapDashboardStoreError("create dashboard", err))
 		return
 	}
-	defer tx.Rollback(r.Context())
+	defer tx.Rollback(ctx)
 	queries := dashboarddb.New(tx)
-	_, err = queries.DashboardLockAgent(r.Context(), dashboarddb.DashboardLockAgentParams{
+	_, err = queries.DashboardLockAgent(ctx, dashboarddb.DashboardLockAgentParams{
 		TenantNamespace: auth.tenantNamespace,
 		AgentName:       agentName,
 	})
@@ -205,29 +281,92 @@ func (s *Service) CreateDashboard(w http.ResponseWriter, r *http.Request, agentN
 		return
 	}
 
-	count, err := queries.DashboardCountForAgent(r.Context(), dashboarddb.DashboardCountForAgentParams{
-		TenantNamespace: auth.tenantNamespace,
-		WorkspaceID:     auth.workspaceID,
-		AgentName:       agentName,
-	})
+	if apiErr := checkDashboardWrite(ctx, tx, agentName); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	raw, err := json.Marshal([]any{auth.actorType, auth.actorID, auth.workspaceID, revision, req})
 	if err != nil {
-		apiutil.WriteError(w, r, mapDashboardStoreError("count dashboards", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	if count >= int64(quota.DashboardsPerAgent) {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusTooManyRequests, "dashboard_quota_exceeded",
-			"agent dashboard limit reached. Delete a dashboard before retrying", errBadRequest,
-			"name", fmt.Sprintf("agent may own at most %d dashboards", quota.DashboardsPerAgent)))
-		return
-	}
-
-	created, err := queries.DashboardCreate(r.Context(), dashboarddb.DashboardCreateParams{
+	digest := sha256.Sum256(raw)
+	receipt, err := queries.DashboardDefinitionReceipt(ctx, dashboarddb.DashboardDefinitionReceiptParams{
 		TenantNamespace: auth.tenantNamespace,
-		OrganizationID:  auth.organizationID,
-		WorkspaceID:     auth.workspaceID,
 		AgentName:       agentName,
-		Name:            req.Name,
-		Title:           req.Title,
+		IdempotencyKey:  key,
+	})
+	code := http.StatusCreated
+	if name != "" {
+		code = http.StatusOK
+	}
+	if err == nil {
+		if !bytes.Equal(receipt.RequestHash, digest[:]) {
+			apiutil.WriteError(w, r, apiutil.Conflict(
+				"This idempotency key already identifies a different dashboard request",
+				errBadRequest,
+			))
+			return
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+			return
+		}
+		s.writeDashboardDefinition(w, r, auth, agentName, req.Name, receipt.Revision, code)
+		return
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		apiutil.WriteError(w, r, mapDashboardStoreError("read dashboard receipt", err))
+		return
+	}
+	var previous dashboarddb.Dashboard
+	switch {
+	case name != "":
+		previous, err = queries.DashboardBeginEdit(ctx, dashboarddb.DashboardBeginEditParams{
+			TenantNamespace: auth.tenantNamespace,
+			WorkspaceID:     auth.workspaceID,
+			AgentName:       agentName,
+			Name:            name,
+			Revision:        revision,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			apiutil.WriteError(w, r, staleDashboard())
+			return
+		}
+		if err != nil {
+			apiutil.WriteError(w, r, mapDashboardStoreError("edit dashboard", err))
+			return
+		}
+	default:
+		count, err := queries.DashboardCountForAgent(ctx, dashboarddb.DashboardCountForAgentParams{
+			TenantNamespace: auth.tenantNamespace,
+			WorkspaceID:     auth.workspaceID,
+			AgentName:       agentName,
+		})
+		if err != nil {
+			apiutil.WriteError(w, r, mapDashboardStoreError("count dashboards", err))
+			return
+		}
+		if count >= int64(quota.DashboardsPerAgent) {
+			apiutil.WriteError(w, r, apiutil.NewFieldError(
+				http.StatusTooManyRequests,
+				"dashboard_quota_exceeded",
+				"agent dashboard limit reached. Delete a dashboard before retrying",
+				errBadRequest,
+				"name",
+				fmt.Sprintf("agent may own at most %d dashboards", quota.DashboardsPerAgent),
+			))
+			return
+		}
+	}
+	created, err := queries.DashboardCreate(ctx, dashboarddb.DashboardCreateParams{
+		TenantNamespace:   auth.tenantNamespace,
+		OrganizationID:    auth.organizationID,
+		WorkspaceID:       auth.workspaceID,
+		AgentName:         agentName,
+		Name:              req.Name,
+		OriginalCreatedAt: pgtype.Timestamptz{Time: previous.CreatedAt, Valid: name != ""},
+		Title:             req.Title,
 	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapDashboardStoreError("create dashboard", err))
@@ -250,7 +389,28 @@ func (s *Service) CreateDashboard(w http.ResponseWriter, r *http.Request, agentN
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("encode dashboard widgets: %w", err)))
 		return
 	}
-	err = queries.DashboardCreateWidgets(r.Context(), dashboarddb.DashboardCreateWidgetsParams{
+	if name != "" {
+		err = queries.DashboardRetainWidgets(ctx, dashboarddb.DashboardRetainWidgetsParams{
+			TenantNamespace: auth.tenantNamespace,
+			DashboardID:     created.ID,
+			PreviousID:      revision,
+			Widgets:         rawWidgets,
+		})
+		if err == nil {
+			_, err = queries.DashboardDelete(ctx, dashboarddb.DashboardDeleteParams{
+				TenantNamespace: auth.tenantNamespace,
+				WorkspaceID:     auth.workspaceID,
+				AgentName:       agentName,
+				Name:            previous.Name,
+				Revision:        revision,
+			})
+		}
+		if err != nil {
+			apiutil.WriteError(w, r, mapDashboardStoreError("replace dashboard widgets", err))
+			return
+		}
+	}
+	err = queries.DashboardCreateWidgets(ctx, dashboarddb.DashboardCreateWidgetsParams{
 		DashboardID:     created.ID,
 		TenantNamespace: auth.tenantNamespace,
 		Widgets:         rawWidgets,
@@ -259,18 +419,42 @@ func (s *Service) CreateDashboard(w http.ResponseWriter, r *http.Request, agentN
 		apiutil.WriteError(w, r, mapDashboardStoreError("create dashboard widgets", err))
 		return
 	}
-	err = tx.Commit(r.Context())
+	err = queries.DashboardSaveDefinitionReceipt(ctx, dashboarddb.DashboardSaveDefinitionReceiptParams{
+		TenantNamespace: auth.tenantNamespace,
+		AgentName:       agentName,
+		IdempotencyKey:  key,
+		RequestHash:     digest[:],
+		Revision:        created.ID,
+	})
+	if err != nil {
+		apiutil.WriteError(w, r, mapDashboardStoreError("save dashboard receipt", err))
+		return
+	}
+	err = tx.Commit(ctx)
 	if err != nil {
 		apiutil.WriteError(w, r, mapDashboardStoreError("commit dashboard", err))
 		return
 	}
 
-	result, err := s.dashboard(r.Context(), auth, agentName, req.Name)
+	s.writeDashboardDefinition(w, r, auth, agentName, req.Name, created.ID, code)
+}
+
+func (s *Service) writeDashboardDefinition(w http.ResponseWriter, r *http.Request, auth requestAuth, agentName, name string, revision uuid.UUID, code int) {
+	result, err := s.dashboard(r.Context(), auth, agentName, name)
 	if err != nil {
 		apiutil.WriteError(w, r, mapDashboardStoreError("read dashboard", err))
 		return
 	}
-	apiutil.WriteJSON(w, http.StatusCreated, result)
+	if revision != uuid.Nil && result.Revision != revision {
+		apiutil.WriteError(w, r, staleDashboard())
+		return
+	}
+	apiErr := s.dashboardDelivery(r.Context(), auth, agentName, name, result.Revision)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	apiutil.WriteJSON(w, code, result)
 }
 
 // GetDashboard returns one dashboard definition and its widget revisions.
@@ -280,12 +464,7 @@ func (s *Service) GetDashboard(w http.ResponseWriter, r *http.Request, agentName
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	result, err := s.dashboard(r.Context(), auth, agentName, dashboardName)
-	if err != nil {
-		apiutil.WriteError(w, r, mapDashboardStoreError("get dashboard", err))
-		return
-	}
-	apiutil.WriteJSON(w, http.StatusOK, result)
+	s.writeDashboardDefinition(w, r, auth, agentName, dashboardName, uuid.Nil, http.StatusOK)
 }
 
 func (s *Service) dashboard(ctx context.Context, auth requestAuth, agentName, dashboardName string) (gatewayapi.Dashboard, error) {
@@ -327,6 +506,7 @@ func (s *Service) dashboard(ctx context.Context, auth requestAuth, agentName, da
 		}
 	}
 	return gatewayapi.Dashboard{
+		Revision:  stored.ID,
 		AgentName: stored.AgentName,
 		CreatedAt: stored.CreatedAt,
 		Name:      stored.Name,
@@ -336,18 +516,36 @@ func (s *Service) dashboard(ctx context.Context, auth requestAuth, agentName, da
 }
 
 // DeleteDashboard removes a dashboard definition and all stored data.
-func (s *Service) DeleteDashboard(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, dashboardName gatewayapi.DashboardNamePath, _ gatewayapi.DeleteDashboardParams) {
+func (s *Service) DeleteDashboard(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, dashboardName gatewayapi.DashboardNamePath, params gatewayapi.DeleteDashboardParams) {
 	auth, _, apiErr := dashboardRequestState(r.Context())
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	_, err := s.db.dashboards.DashboardDelete(r.Context(), dashboarddb.DashboardDeleteParams{
+	tx, err := s.db.pool.Begin(r.Context())
+	if err != nil {
+		apiutil.WriteError(w, r, mapDashboardStoreError("begin dashboard removal", err))
+		return
+	}
+	defer tx.Rollback(r.Context())
+	if apiErr := checkDashboardWrite(r.Context(), tx, agentName); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	_, err = dashboarddb.New(tx).DashboardDelete(r.Context(), dashboarddb.DashboardDeleteParams{
+		Revision:        params.Revision,
 		TenantNamespace: auth.tenantNamespace,
 		WorkspaceID:     auth.workspaceID,
 		AgentName:       agentName,
 		Name:            dashboardName,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		apiutil.WriteError(w, r, staleDashboard())
+		return
+	}
+	if err == nil {
+		err = tx.Commit(r.Context())
+	}
 	if err != nil {
 		apiutil.WriteError(w, r, mapDashboardStoreError("delete dashboard", err))
 		return
@@ -370,18 +568,23 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	if len(req.Records) == 0 || len(req.Records) > int(quota.Publish.RecordsPerRequest) {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_dashboard_data",
-			"dashboard data is invalid", errBadRequest,
-			"records", fmt.Sprintf("must contain between 1 and %d records", quota.Publish.RecordsPerRequest)))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusUnprocessableEntity,
+			"invalid_dashboard_data",
+			"dashboard data is invalid",
+			errBadRequest,
+			"records",
+			fmt.Sprintf("must contain between 1 and %d records", quota.Publish.RecordsPerRequest),
+		))
 		return
 	}
 
-	requestJSON, err := json.Marshal(req)
+	intent, err := json.Marshal([]any{auth.actorType, auth.actorID, auth.workspaceID, dashboardName, widgetName, req})
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("encode publish request: %w", err)))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	hash := sha256.Sum256(requestJSON)
+	hash := sha256.Sum256(intent)
 	receivedAt := time.Now().UTC()
 
 	tx, err := s.db.pool.Begin(r.Context())
@@ -391,7 +594,10 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 	}
 	defer tx.Rollback(r.Context())
 	queries := dashboarddb.New(tx)
-
+	if apiErr := checkDashboardWrite(r.Context(), tx, agentName); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
 	widget, err := queries.DashboardLockWidget(r.Context(), dashboarddb.DashboardLockWidgetParams{
 		TenantNamespace: auth.tenantNamespace,
 		WorkspaceID:     auth.workspaceID,
@@ -404,9 +610,14 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	if widget.Revision != req.DataRevision {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusConflict, "stale_dashboard_revision",
-			"widget definition changed. Get the dashboard and retry with its current data_revision", errBadRequest,
-			"data_revision", "does not match the current widget revision"))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusConflict,
+			"stale_dashboard_revision",
+			"widget definition changed. Get the dashboard and retry with its current data_revision",
+			errBadRequest,
+			"data_revision",
+			"does not match the current widget revision",
+		))
 		return
 	}
 	var definition gatewayapi.DashboardWidgetDefinition
@@ -417,8 +628,14 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 	}
 	err = validateDashboardRecords(definition, req.Records, receivedAt)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_dashboard_data",
-			"dashboard data does not match the widget definition", err, "records", err.Error()))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusUnprocessableEntity,
+			"invalid_dashboard_data",
+			"dashboard data does not match the widget definition",
+			err,
+			"records",
+			err.Error(),
+		))
 		return
 	}
 
@@ -429,9 +646,14 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 	})
 	if replayErr == nil {
 		if !bytes.Equal(replay.RequestHash, hash[:]) {
-			apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusConflict, "idempotency_conflict",
-				"idempotency key was already used with different data", errBadRequest,
-				"Idempotency-Key", "must be unique for a different request body"))
+			apiutil.WriteError(w, r, apiutil.NewFieldError(
+				http.StatusConflict,
+				"idempotency_conflict",
+				"idempotency key was already used with different data",
+				errBadRequest,
+				"Idempotency-Key",
+				"must be unique for a different request body",
+			))
 			return
 		}
 		apiutil.WriteJSON(w, http.StatusOK, gatewayapi.PublishDashboardDataResponse{
@@ -633,6 +855,11 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 		apiutil.WriteError(w, r, mapDashboardStoreError("commit dashboard publish", err))
 		return
 	}
+	apiErr = s.dashboardDelivery(r.Context(), auth, agentName, dashboardName, widget.DashboardID)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.PublishDashboardDataResponse{
 		AcceptedRecords: int32(len(req.Records)),
 		ReceivedAt:      receivedAt,
@@ -649,9 +876,14 @@ func writeDashboardQuotaError(w http.ResponseWriter, r *http.Request, limit *das
 		seconds := max(int64(limit.retryAfter.Round(time.Second)/time.Second), 1)
 		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
 	}
-	apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusTooManyRequests, "dashboard_quota_exceeded",
-		limit.message, limit,
-		limit.field, fmt.Sprintf("this request adds %d. The configured maximum is %d", limit.attempted, limit.limit)))
+	apiutil.WriteError(w, r, apiutil.NewFieldError(
+		http.StatusTooManyRequests,
+		"dashboard_quota_exceeded",
+		limit.message,
+		limit,
+		limit.field,
+		fmt.Sprintf("this request adds %d. The configured maximum is %d", limit.attempted, limit.limit),
+	))
 }
 
 func writeDashboardQueryReservationError(w http.ResponseWriter, r *http.Request, err error) {
@@ -738,7 +970,7 @@ func (s *Service) sweepDashboards(ctx context.Context, _ *river.Job[dashboardRet
 }
 
 // QueryDashboard reads chart data for a dashboard over one time range.
-func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, dashboardName gatewayapi.DashboardNamePath, _ gatewayapi.QueryDashboardParams) {
+func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, dashboardName gatewayapi.DashboardNamePath, params gatewayapi.QueryDashboardParams) {
 	auth, quota, apiErr := dashboardRequestState(r.Context())
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -750,8 +982,14 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 		return
 	}
 	if !req.To.After(req.From) || req.To.Sub(req.From) > dashboardRetention {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_time_range",
-			"dashboard time range is invalid", errBadRequest, "to", "must be after from and no more than 30 days later"))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusUnprocessableEntity,
+			"invalid_time_range",
+			"dashboard time range is invalid",
+			errBadRequest,
+			"to",
+			"must be after from and no more than 30 days later",
+		))
 		return
 	}
 	maxPoints := int32(240)
@@ -759,9 +997,14 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 		maxPoints = *req.MaxPoints
 	}
 	if maxPoints < 1 || maxPoints > quota.Query.PointsPerSeries {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_max_points",
-			"max_points is outside the configured limit", errBadRequest,
-			"max_points", fmt.Sprintf("must be between 1 and %d", quota.Query.PointsPerSeries)))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusUnprocessableEntity,
+			"invalid_max_points",
+			"max_points is outside the configured limit",
+			errBadRequest,
+			"max_points",
+			fmt.Sprintf("must be between 1 and %d", quota.Query.PointsPerSeries),
+		))
 		return
 	}
 
@@ -773,6 +1016,10 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapDashboardStoreError("get dashboard", err))
+		return
+	}
+	if params.Revision != nil && *params.Revision != stored.ID {
+		apiutil.WriteError(w, r, staleDashboard())
 		return
 	}
 	allWidgets, err := s.db.dashboards.DashboardListWidgets(r.Context(), dashboarddb.DashboardListWidgetsParams{
@@ -790,9 +1037,14 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 			return !slices.Contains(wanted, widget.Name)
 		})
 		if len(widgets) != len(wanted) {
-			apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusNotFound, "widget_not_found",
-				"one or more requested widgets do not exist", errBadRequest,
-				"widgets", "must contain only widget names from this dashboard"))
+			apiutil.WriteError(w, r, apiutil.NewFieldError(
+				http.StatusNotFound,
+				"widget_not_found",
+				"one or more requested widgets do not exist",
+				errBadRequest,
+				"widgets",
+				"must contain only widget names from this dashboard",
+			))
 			return
 		}
 	}
@@ -830,6 +1082,11 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 		return
 	}
 	response := gatewayapi.QueryDashboardResponse{From: req.From, To: req.To, Widgets: results}
+	apiErr = s.dashboardDelivery(r.Context(), auth, agentName, dashboardName, stored.ID)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
 	s.writeDashboardResponse(w, r, auth, quota, response, returnedCells)
 }
 
@@ -849,14 +1106,25 @@ func (s *Service) writeDashboardResponse(w http.ResponseWriter, r *http.Request,
 	}
 	if int64(len(raw)) > quota.Query.ResponseBytes.Value() {
 		detail := fmt.Sprintf("response is %d bytes. The configured maximum is %d", len(raw), quota.Query.ResponseBytes.Value())
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusTooManyRequests, "dashboard_response_limit_exceeded",
-			byteMessage, errBadRequest, "spec.dashboardQuota.query.responseBytes", detail))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusTooManyRequests,
+			"dashboard_response_limit_exceeded",
+			byteMessage,
+			errBadRequest,
+			"spec.dashboardQuota.query.responseBytes",
+			detail,
+		))
 		return
 	}
 	if returnedCells > int64(quota.Query.CellsPerRequest) {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusTooManyRequests, "dashboard_query_limit_exceeded",
-			cellMessage, errBadRequest,
-			field, fmt.Sprintf("returned %d cells. The configured maximum is %d", returnedCells, quota.Query.CellsPerRequest)))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusTooManyRequests,
+			"dashboard_query_limit_exceeded",
+			cellMessage,
+			errBadRequest,
+			field,
+			fmt.Sprintf("returned %d cells. The configured maximum is %d", returnedCells, quota.Query.CellsPerRequest),
+		))
 		return
 	}
 	cellLimit := s.reserveDashboardCells(r.Context(), auth, quota, returnedCells)
@@ -893,9 +1161,19 @@ func (s *Service) ListDashboardTableRows(w http.ResponseWriter, r *http.Request,
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("decode table definition: %w", err)))
 		return
 	}
+	if params.Revision != nil && *params.Revision != widget.DashboardID {
+		apiutil.WriteError(w, r, staleDashboard())
+		return
+	}
 	if definition.Kind != gatewayapi.Table {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_widget_kind",
-			"row pagination is only available for table widgets", errBadRequest, "widget_name", "must identify a table widget"))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusUnprocessableEntity,
+			"invalid_widget_kind",
+			"row pagination is only available for table widgets",
+			errBadRequest,
+			"widget_name",
+			"must identify a table widget",
+		))
 		return
 	}
 
@@ -908,9 +1186,14 @@ func (s *Service) ListDashboardTableRows(w http.ResponseWriter, r *http.Request,
 		to = *params.EventTimeBefore
 	}
 	if !to.After(from) || to.Sub(from) > dashboardRetention {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_time_range",
-			"dashboard table time range is invalid", errBadRequest,
-			"event_time_before", "must be after event_time_after and no more than 30 days later"))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusUnprocessableEntity,
+			"invalid_time_range",
+			"dashboard table time range is invalid",
+			errBadRequest,
+			"event_time_before",
+			"must be after event_time_after and no more than 30 days later",
+		))
 		return
 	}
 	offset, apiErr := decodeOffsetPageToken(params.PageToken)
@@ -927,24 +1210,41 @@ func (s *Service) ListDashboardTableRows(w http.ResponseWriter, r *http.Request,
 	var sortDatetime [3]bool
 	if params.Sort != nil {
 		if len(*params.Sort) > len(sortIndices) {
-			apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_sort",
-				"at most three sort columns are allowed", errBadRequest, "sort", "must contain at most three entries"))
+			apiutil.WriteError(w, r, apiutil.NewFieldError(
+				http.StatusUnprocessableEntity,
+				"invalid_sort",
+				"at most three sort columns are allowed",
+				errBadRequest,
+				"sort",
+				"must contain at most three entries",
+			))
 			return
 		}
 		for i, item := range *params.Sort {
 			name, direction, found := strings.Cut(item, ":")
 			if !found || (direction != "asc" && direction != "desc") {
-				apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_sort",
-					"sort entry is invalid", errBadRequest, fmt.Sprintf("sort[%d]", i), "must use column:asc or column:desc"))
+				apiutil.WriteError(w, r, apiutil.NewFieldError(
+					http.StatusUnprocessableEntity,
+					"invalid_sort",
+					"sort entry is invalid",
+					errBadRequest,
+					fmt.Sprintf("sort[%d]", i),
+					"must use column:asc or column:desc",
+				))
 				return
 			}
 			column := slices.IndexFunc(definition.Columns, func(column gatewayapi.DashboardTableColumn) bool {
 				return column.Name == name && column.Sortable
 			})
 			if column < 0 {
-				apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_sort",
-					"sort column is not available", errBadRequest,
-					fmt.Sprintf("sort[%d]", i), fmt.Sprintf("column %q does not exist or is not sortable", name)))
+				apiutil.WriteError(w, r, apiutil.NewFieldError(
+					http.StatusUnprocessableEntity,
+					"invalid_sort",
+					"sort column is not available",
+					errBadRequest,
+					fmt.Sprintf("sort[%d]", i),
+					fmt.Sprintf("column %q does not exist or is not sortable", name),
+				))
 				return
 			}
 			sortIndices[i] = pgtype.Int4{Int32: int32(column), Valid: true}
@@ -1030,6 +1330,11 @@ func (s *Service) ListDashboardTableRows(w http.ResponseWriter, r *http.Request,
 		Status:        status,
 		Rows:          result,
 		NextPageToken: next,
+	}
+	apiErr = s.dashboardDelivery(r.Context(), auth, agentName, dashboardName, widget.DashboardID)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
 	}
 	s.writeDashboardResponse(w, r, auth, quota, response, int64(len(result)*len(definition.Columns)))
 }
@@ -1164,6 +1469,7 @@ func dashboardRequestState(ctx context.Context) (requestAuth, agentzv1alpha1.Das
 	if tenant.Spec.DashboardQuota == nil {
 		return requestAuth{}, agentzv1alpha1.DashboardQuota{}, apiutil.RequestFailed(errors.New("tenant dashboard quota is not configured"))
 	}
+	auth.organizationID = tenant.Spec.OrganizationID
 	return auth, *tenant.Spec.DashboardQuota, nil
 }
 

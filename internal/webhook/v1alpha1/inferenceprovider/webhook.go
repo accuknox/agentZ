@@ -29,6 +29,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/skill"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -38,30 +40,35 @@ import (
 //
 // +kubebuilder:object:generate=false
 type Validator struct {
-	client client.Client
+	destinations networkpolicy.Destinations
+	client       client.Client
 }
 
 var _ admission.Validator[*agentzv1alpha1.InferenceProvider] = &Validator{}
 
 // RegisterWithManager registers the InferenceProvider webhook.
-func RegisterWithManager(mgr ctrl.Manager) error {
+func RegisterWithManager(mgr ctrl.Manager, destinations networkpolicy.Destinations) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.InferenceProvider{}).
-		WithValidator(&Validator{client: mgr.GetClient()}).
+		WithValidator(&Validator{client: mgr.GetClient(), destinations: destinations}).
 		Complete()
 }
 
 // reserved forbids the names AgentZ gives its own Secrets and pools, because
 // a provider's credential Secret takes the provider's name.
 func reserved(name string) field.ErrorList {
-	if !strings.HasPrefix(name, "agentz-") {
-		return nil
+	switch name {
+	case skill.BucketSecretName, agentzv1alpha1.WorkspaceRegistryPullSecretName, agentzv1alpha1.StepExecutorTokenSecret:
+		return field.ErrorList{field.Forbidden(field.NewPath("metadata", "name"), "reserved platform Secret name")}
 	}
-	return field.ErrorList{field.Forbidden(field.NewPath("metadata", "name"), "the agentz- prefix is reserved")}
+	if strings.HasPrefix(name, "agentz-") {
+		return field.ErrorList{field.Forbidden(field.NewPath("metadata", "name"), "the agentz- prefix is reserved")}
+	}
+	return nil
 }
 
 // ValidateCreate validates provider creation.
 func (v *Validator) ValidateCreate(_ context.Context, provider *agentzv1alpha1.InferenceProvider) (admission.Warnings, error) {
-	fields := issuesToFields(inference.ValidateProvider(provider.Spec))
+	fields := issuesToFields(inference.ValidateProviderOnTarget(provider.Spec, v.destinations))
 	fields = append(fields, reserved(provider.Name)...)
 	if len(fields) == 0 {
 		return nil, nil
@@ -75,7 +82,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldProvider, newProvider
 	if apiequality.Semantic.DeepEqual(oldProvider.Spec, newProvider.Spec) {
 		return nil, nil
 	}
-	fields := issuesToFields(inference.ValidateProvider(newProvider.Spec))
+	fields := issuesToFields(inference.ValidateProviderOnTarget(newProvider.Spec, v.destinations))
 	if oldProvider.Spec.Kind != newProvider.Spec.Kind {
 		path := field.NewPath("spec", "kind")
 		fields = append(fields, field.Invalid(path, newProvider.Spec.Kind, "field is immutable"))

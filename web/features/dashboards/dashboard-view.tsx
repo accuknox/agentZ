@@ -88,6 +88,7 @@ export function DashboardView({
     workspaceId,
     dashboard.agent_name,
     dashboard.name,
+    dashboard.revision,
     from,
     to,
     maxPoints,
@@ -110,6 +111,7 @@ export function DashboardView({
         const { data, error } = await queryDashboard({
           ...browserCall(workspaceId, signal),
           path: { agentName: dashboard.agent_name, dashboardName: dashboard.name },
+          query: { revision: dashboard.revision },
           body: { from, to, max_points: maxPoints },
         })
         if (error) throw error
@@ -216,25 +218,26 @@ export function DashboardView({
           title="Could not load dashboard data"
           error={widgetsQuery.error ?? initialError}
           onRetry={async () => {
-            await widgetsQuery.refetch()
+            router.refresh()
           }}
         />
-      ) : null}
-      <div className={dashboardGridClass}>
-        {dashboard.widgets.map((widget) => (
-          <DashboardWidgetCard
-            key={widget.name}
-            dashboard={dashboard}
-            from={from}
-            pending={widgetsQuery.isPending}
-            result={results.get(widget.name)}
-            to={to}
-            widget={widget}
-            workspaceId={workspaceId}
-            workspacePath={workspacePath}
-          />
-        ))}
-      </div>
+      ) : (
+        <div className={dashboardGridClass}>
+          {dashboard.widgets.map((widget) => (
+            <DashboardWidgetCard
+              key={widget.name}
+              dashboard={dashboard}
+              from={from}
+              pending={widgetsQuery.isPending}
+              result={results.get(widget.name)}
+              to={to}
+              widget={widget}
+              workspaceId={workspaceId}
+              workspacePath={workspacePath}
+            />
+          ))}
+        </div>
+      )}
     </div>
   )
 }
@@ -262,7 +265,7 @@ export const DashboardWidgetCard = React.memo(function DashboardWidgetCard({
   if (widget.kind === "table") {
     body = (
       <DashboardTable
-        key={widget.data_revision}
+        key={dashboard.revision}
         dashboard={dashboard}
         from={from}
         to={to}
@@ -361,6 +364,7 @@ function DashboardTable({
         workspaceId,
         dashboard.agent_name,
         dashboard.name,
+        dashboard.revision,
         from,
         to,
         "table",
@@ -378,6 +382,7 @@ function DashboardTable({
             widgetName: widget.name,
           },
           query: {
+            revision: dashboard.revision,
             event_time_after: from,
             event_time_before: to,
             page_token: pageToken,
@@ -433,7 +438,8 @@ function DashboardTable({
       ),
     [widget.columns]
   )
-  const rows = React.useMemo(() => query.data?.rows ?? [], [query.data?.rows])
+  const data = query.error ? undefined : query.data
+  const rows = React.useMemo(() => data?.rows ?? [], [data?.rows])
   const table = useTable({
     columns,
     data: rows,
@@ -447,7 +453,6 @@ function DashboardTable({
     },
     state: { sorting },
   })
-  const data = query.data
 
   if (query.isPending) {
     return (
@@ -475,8 +480,8 @@ function DashboardTable({
       ) : null}
       <AdminDataGrid
         ariaLabel={widget.title}
-        className="min-h-0 flex-1 gap-0"
-        tableClassName="tabular-nums [&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:bg-muted [&_td]:h-9 [&_td]:text-[13px]"
+        className="min-h-0 flex-1"
+        tableClassName="[&_thead]:sticky [&_thead]:top-0 [&_thead]:bg-background [&_thead]:shadow-[0_1px_var(--border)]"
         emptyState={
           data?.status === "empty" || data?.status === "ok" ? (
             <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
@@ -487,10 +492,10 @@ function DashboardTable({
         layout={layout}
         rows={rows}
         table={table}
-        viewportClassName="min-h-0 flex-1 overflow-y-auto"
+        viewportClassName="min-h-0 flex-1 overflow-y-auto border-b-0"
       />
       {pageTokens.length > 1 || next ? (
-        <div className="py-2">
+        <div className="flex h-12 shrink-0 flex-col justify-center border-t">
           <TablePagination
             page={pageTokens.length}
             canGoPrevious={pageTokens.length > 1}

@@ -19,6 +19,7 @@ import {
   CircleAlert,
 } from "lucide-react"
 import { toast } from "sonner"
+import { useUnsupported } from "@/components/cluster-features"
 import { FileTreeFile, FileTreeFolder } from "@/components/ai-elements/file-tree"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -61,6 +62,8 @@ export function DirectoryTree({
   workspaceId,
 }: DirectoryTreeProps) {
   const [dropPath, setDropPath] = React.useState<string | null>(null)
+  const unsupported = useUnsupported("AgentFiles") !== undefined
+  const locked = moveOperation !== null || unsupported
   const directoryQuery = useQuery(agentFilesQueryOptions(agentName, workspaceId, root, path))
 
   if (directoryQuery.isPending) {
@@ -70,7 +73,7 @@ export function DirectoryTree({
         className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground"
         role="status"
       >
-        <Spinner className="size-3" /> Loading…
+        <Spinner className="size-3" /> Loading...
       </div>
     )
   }
@@ -118,6 +121,7 @@ export function DirectoryTree({
           </ContextMenuItem>
           {!directory ? (
             <ContextMenuItem
+              disabled={unsupported}
               onSelect={() =>
                 void downloadAgentFile(agentName, workspaceId, entry.path, entry.name)
               }
@@ -129,13 +133,13 @@ export function DirectoryTree({
             <>
               <ContextMenuSeparator />
               <ContextMenuItem
-                disabled={moveOperation !== null}
+                disabled={locked}
                 onSelect={() => onAction({ kind: "file", parent: entry.path })}
               >
                 <FilePlus2 /> New file
               </ContextMenuItem>
               <ContextMenuItem
-                disabled={moveOperation !== null}
+                disabled={locked}
                 onSelect={() => onAction({ kind: "directory", parent: entry.path })}
               >
                 <FolderPlus /> New folder
@@ -143,14 +147,11 @@ export function DirectoryTree({
             </>
           ) : null}
           <ContextMenuSeparator />
-          <ContextMenuItem
-            disabled={moveOperation !== null}
-            onSelect={() => onAction({ kind: "rename", entry })}
-          >
+          <ContextMenuItem disabled={locked} onSelect={() => onAction({ kind: "rename", entry })}>
             <Pencil /> Rename
           </ContextMenuItem>
           <ContextMenuItem
-            disabled={moveOperation !== null}
+            disabled={locked}
             onSelect={() => onAction({ kind: "delete", entry })}
             variant="destructive"
           >
@@ -169,12 +170,12 @@ export function DirectoryTree({
               className={cn("select-none", moving && "text-muted-foreground italic")}
               data-drop-target={dropPath === entry.path}
               data-move-target={moveOperation?.directory === entry.path}
-              draggable={moveOperation === null}
+              draggable={!locked}
               name={entry.name}
               onDragEnd={() => setDropPath(null)}
               onDragLeave={() => setDropPath(null)}
               onDragOver={(event) => {
-                if (moveOperation || !event.dataTransfer.types.includes(fileDragType)) return
+                if (locked || !event.dataTransfer.types.includes(fileDragType)) return
                 event.preventDefault()
                 event.stopPropagation()
                 event.dataTransfer.dropEffect = "move"
@@ -185,7 +186,7 @@ export function DirectoryTree({
                 event.preventDefault()
                 event.stopPropagation()
                 setDropPath(null)
-                if (moveOperation) return
+                if (locked) return
                 onMove(event.dataTransfer.getData(fileDragType), entry.path)
               }}
               onContextMenu={(event) => event.stopPropagation()}
@@ -213,7 +214,7 @@ export function DirectoryTree({
           <FileTreeFile
             aria-busy={moving}
             className={cn("select-none", moving && "text-muted-foreground italic")}
-            draggable={moveOperation === null}
+            draggable={!locked}
             name={entry.name}
             onDragStart={startDrag}
             onContextMenu={(event) => event.stopPropagation()}

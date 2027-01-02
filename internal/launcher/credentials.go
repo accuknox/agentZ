@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -23,8 +22,6 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/urfave/cli/v3"
 	"golang.org/x/oauth2"
-
-	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 )
 
 var (
@@ -45,32 +42,28 @@ type profileCredential struct {
 	Revoking            bool   `json:"revoking,omitempty"`
 }
 
-func (installed *installation) loginDevice(ctx context.Context, command *cli.Command, resource string) error {
+// loginDevice signs in to one resource with the OAuth device flow.
+func (p *profile) loginDevice(ctx context.Context, command *cli.Command, resource string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	client := &http.Client{
-		Timeout:       20 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	client := &http.Client{Timeout: 20 * time.Second, CheckRedirect: refuseRedirect}
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
-	scope := "inference:use"
+
+	scope, audience := "inference:use", p.upstream.String()+"/api/inference/v1"
 	if resource == "mcp" {
-		scope = "mcp:use"
+		scope, audience = "mcp:use", p.upstream.String()+"/api/mcp"
 	}
 	config := oauth2.Config{
-		ClientID: installed.ClientID,
+		ClientID: p.ClientID,
 		Scopes:   []string{"openid", "profile", "email", "offline_access", scope},
 		Endpoint: oauth2.Endpoint{
-			DeviceAuthURL: installed.upstream.String() + "/api/auth/device/code",
-			TokenURL:      installed.upstream.String() + "/api/auth/oauth2/token",
+			DeviceAuthURL: p.upstream.String() + "/api/auth/device/code",
+			TokenURL:      p.upstream.String() + "/api/auth/oauth2/token",
 			AuthStyle:     oauth2.AuthStyleInParams,
 		},
 	}
-	resourceURL := installed.upstream.String() + "/api/inference/v1"
-	if resource == "mcp" {
-		resourceURL = installed.upstream.String() + "/api/mcp"
-	}
-	device, err := config.DeviceAuth(ctx, oauth2.SetAuthURLParam("resource", resourceURL))
+
+	device, err := config.DeviceAuth(ctx, oauth2.SetAuthURLParam("resource", audience))
 	if err != nil {
 		return errors.New("AgentZ sign-in is unavailable. Check the server and client ID")
 	}
@@ -78,30 +71,36 @@ func (installed *installation) loginDevice(ctx context.Context, command *cli.Com
 	if device.VerificationURIComplete != "" {
 		_ = browser.OpenURL(device.VerificationURIComplete)
 	}
-	token, err := config.DeviceAccessToken(ctx, device, oauth2.SetAuthURLParam("resource", resourceURL))
+
+	token, err := config.DeviceAccessToken(ctx, device, oauth2.SetAuthURLParam("resource", audience))
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("AgentZ sign-in was denied or expired. Run agentz login %s again", installed.Provider)
+		return fmt.Errorf("AgentZ sign-in was denied or expired. Run agentz login %s again", p.Provider)
 	}
 	if !token.Valid() || token.Expiry.IsZero() || !strings.EqualFold(token.TokenType, "Bearer") {
 		return errors.New("AgentZ returned an invalid OAuth credential")
 	}
-	lock, err := installed.lockCredential(ctx, resource)
+
+	lock, err := p.lockCredential(ctx, resource)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if err := installed.saveCredential(resource, profileCredential{Token: *token}); err != nil {
+	if err := p.saveCredential(resource, profileCredential{Token: *token}); err != nil {
 		return err
 	}
 	fmt.Fprintf(command.ErrWriter, "AgentZ %s connected.\n", resource)
 	return nil
 }
 
-func (installed *installation) lockCredential(ctx context.Context, resource string) (*flock.Flock, error) {
-	lock := flock.New(filepath.Join(installed.profile, resource+"-oauth.lock"))
+func (p *profile) credentialPath(resource string) string {
+	return filepath.Join(p.dir, resource+"-oauth.json")
+}
+
+func (p *profile) lockCredential(ctx context.Context, resource string) (*flock.Flock, error) {
+	lock := flock.New(filepath.Join(p.dir, resource+"-oauth.lock"))
 	locked, err := lock.TryLockContext(ctx, 50*time.Millisecond)
 	if err != nil || !locked {
 		lock.Close()
@@ -110,17 +109,17 @@ func (installed *installation) lockCredential(ctx context.Context, resource stri
 	return lock, nil
 }
 
-func (installed *installation) saveCredential(resource string, credential profileCredential) error {
+func (p *profile) saveCredential(resource string, credential profileCredential) error {
 	data, err := json.Marshal(credential)
 	if err != nil {
 		return err
 	}
-	return writeProfileFile(filepath.Join(installed.profile, resource+"-oauth.json"), data)
+	return writeProfileFile(p.credentialPath(resource), data)
 }
 
-func (installed *installation) readCredential(resource string) (profileCredential, error) {
+func (p *profile) readCredential(resource string) (profileCredential, error) {
 	var credential profileCredential
-	data, err := os.ReadFile(filepath.Join(installed.profile, resource+"-oauth.json"))
+	data, err := os.ReadFile(p.credentialPath(resource))
 	if err != nil {
 		return credential, err
 	}
@@ -128,110 +127,119 @@ func (installed *installation) readCredential(resource string) (profileCredentia
 	return credential, err
 }
 
-// accessToken uses a verified session ID for Claude Code. Other launchers
+// accessToken returns a valid upstream token, renewing it when it is about to
+// expire. It uses a verified session ID for Claude Code. Other launchers
 // authenticate at the relay boundary with their local client key.
-func (installed *installation) accessToken(ctx context.Context, resource, sessionID string) (string, error) {
+func (p *profile) accessToken(ctx context.Context, resource, sessionID string) (string, error) {
 	lockCtx, cancel := context.WithTimeout(ctx, oauthRequestTimeout)
 	defer cancel()
-	lock, err := installed.lockCredential(lockCtx, resource)
+	lock, err := p.lockCredential(lockCtx, resource)
 	if err != nil {
 		return "", err
 	}
 	defer lock.Close()
 
-	stored, err := installed.readCredential(resource)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("read AgentZ credential: %w", err)
-	}
-	invalid := err != nil || stored.Revoking || stored.Expiry.IsZero() || !strings.EqualFold(stored.TokenType, "Bearer")
-	claude := installed.Provider == "claude"
-	login := "agentz login " + installed.Provider + " --profile NAME"
+	claude := p.Provider == providerClaude
+	login := "agentz login " + p.Provider + " --profile NAME"
 	switch {
 	case claude:
 		login = "/login in Claude Code"
-		if !invalid {
-			id := claudeSessionID(stored.GatewayRefreshToken)
-			matches := hmac.Equal([]byte(id), []byte(sessionID))
-			invalid = stored.GatewayRefreshToken == "" || !matches
-		}
 	case resource == "mcp":
 		login += " --mcp"
 	}
-	if invalid {
-		return "", fmt.Errorf("%w. Run %s", errCredentialRequired, login)
+	loginRequired := fmt.Errorf("%w. Run %s", errCredentialRequired, login)
+
+	stored, err := p.readCredential(resource)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", loginRequired
 	}
+	if err != nil {
+		return "", fmt.Errorf("read AgentZ credential: %w", err)
+	}
+	if stored.Revoking || stored.Expiry.IsZero() || !strings.EqualFold(stored.TokenType, "Bearer") {
+		return "", loginRequired
+	}
+	if claude {
+		id := claudeSessionID(stored.GatewayRefreshToken)
+		matches := hmac.Equal([]byte(id), []byte(sessionID))
+		if stored.GatewayRefreshToken == "" || !matches {
+			return "", loginRequired
+		}
+	}
+
 	if stored.AccessToken != "" && time.Until(stored.Expiry) > 30*time.Second {
 		return stored.AccessToken, nil
 	}
 	if stored.RefreshToken == "" {
-		return "", fmt.Errorf("%w. Run %s", errCredentialRequired, login)
+		return "", loginRequired
 	}
-
 	if err := lockCtx.Err(); err != nil {
 		return "", err
 	}
+
 	// Once the exchange starts, finish the rotation even if the caller disconnects.
-	client := &http.Client{
-		Timeout:       oauthRefreshTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	refreshCtx := context.WithValue(context.WithoutCancel(ctx), oauth2.HTTPClient, client)
-	config := oauth2.Config{
-		ClientID: installed.ClientID,
-		Endpoint: oauth2.Endpoint{
-			TokenURL:  installed.upstream.String() + "/api/auth/oauth2/token",
-			AuthStyle: oauth2.AuthStyleInParams,
-		},
-	}
-	// Each grant contains exactly one resource. Better Auth retains that
-	// resource on refresh when the OAuth client omits the resource parameter.
-	refresh := &oauth2.Token{RefreshToken: stored.RefreshToken}
-	// Retry transport and server failures within the rotation replay window.
-	// The server may have rotated the grant before the response failed.
-	token, err := backoff.Retry(
-		refreshCtx,
-		func() (*oauth2.Token, error) {
-			token, err := config.TokenSource(refreshCtx, refresh).Token()
-			oauthErr, ok := errors.AsType[*oauth2.RetrieveError](err)
-			if ok && oauthErr.Response.StatusCode < http.StatusInternalServerError {
-				return nil, backoff.Permanent(err)
-			}
-			return token, err
-		},
-		backoff.WithMaxTries(oauthRefreshTries),
-	)
+	token, err := p.refreshToken(context.WithoutCancel(ctx), stored.RefreshToken)
 	if err != nil {
 		oauthErr, ok := errors.AsType[*oauth2.RetrieveError](err)
-		invalidGrant := ok && oauthErr.ErrorCode == "invalid_grant" &&
-			oauthErr.Response.StatusCode == http.StatusBadRequest
-		if invalidGrant {
-			if claude {
-				path := filepath.Join(installed.profile, resource+"-oauth.json")
-				if err := os.Remove(path); err != nil {
-					return "", fmt.Errorf("remove expired AgentZ credential: %w", err)
-				}
+		rejected := ok && oauthErr.ErrorCode == "invalid_grant" && oauthErr.Response.StatusCode == http.StatusBadRequest
+		if rejected && claude {
+			if err := os.Remove(p.credentialPath(resource)); err != nil {
+				return "", fmt.Errorf("remove expired AgentZ credential: %w", err)
 			}
-			return "", fmt.Errorf("%w. Run %s", errCredentialRequired, login)
+		}
+		if rejected {
+			return "", loginRequired
 		}
 		if claude && stored.AccessToken != "" && time.Now().Before(stored.Expiry) {
 			return stored.AccessToken, nil
 		}
 		return "", errors.New("AgentZ could not renew your authorization. Try again shortly")
 	}
+
 	stored.Token = *token
-	if err := installed.saveCredential(resource, stored); err != nil {
+	if err := p.saveCredential(resource, stored); err != nil {
 		return "", fmt.Errorf("save renewed AgentZ credential: %w", err)
 	}
 	return token.AccessToken, nil
 }
 
+// refreshToken rotates an upstream grant. It retries transport and server
+// failures within the rotation replay window, because the server may have
+// rotated the grant before the response failed.
+func (p *profile) refreshToken(ctx context.Context, refresh string) (*oauth2.Token, error) {
+	client := &http.Client{Timeout: oauthRefreshTimeout, CheckRedirect: refuseRedirect}
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
+	// Each grant contains exactly one resource. Better Auth retains that
+	// resource on refresh when the OAuth client omits the resource parameter.
+	config := oauth2.Config{
+		ClientID: p.ClientID,
+		Endpoint: oauth2.Endpoint{
+			TokenURL:  p.upstream.String() + "/api/auth/oauth2/token",
+			AuthStyle: oauth2.AuthStyleInParams,
+		},
+	}
+
+	exchange := func() (*oauth2.Token, error) {
+		token, err := config.TokenSource(ctx, &oauth2.Token{RefreshToken: refresh}).Token()
+		oauthErr, ok := errors.AsType[*oauth2.RetrieveError](err)
+		if ok && oauthErr.Response.StatusCode < http.StatusInternalServerError {
+			return nil, backoff.Permanent(err)
+		}
+		return token, err
+	}
+	return backoff.Retry(ctx, exchange, backoff.WithMaxTries(oauthRefreshTries))
+}
+
+// claudeSessionID lets the access token identify the session without
+// disclosing its renewal key.
 func claudeSessionID(refresh string) string {
-	// The access token can identify the session without disclosing its renewal key.
 	digest := sha256.Sum256([]byte(refresh))
 	return hex.EncodeToString(digest[:])
 }
 
-func (installed *installation) acceptClaudeGrant(ctx context.Context, data []byte) (string, error) {
+// acceptClaudeGrant stores an upstream grant and returns the refresh token
+// that stands in for it locally.
+func (p *profile) acceptClaudeGrant(ctx context.Context, data []byte) (string, error) {
 	var token oauth2.Token
 	err := json.Unmarshal(data, &token)
 	missingToken := token.AccessToken == "" || token.RefreshToken == ""
@@ -240,7 +248,8 @@ func (installed *installation) acceptClaudeGrant(ctx context.Context, data []byt
 		return "", errInvalidOAuthResponse
 	}
 	token.Expiry = time.Now().Add(time.Duration(token.ExpiresIn) * time.Second)
-	lock, err := installed.lockCredential(ctx, "inference")
+
+	lock, err := p.lockCredential(ctx, "inference")
 	if err != nil {
 		return "", err
 	}
@@ -249,25 +258,27 @@ func (installed *installation) acceptClaudeGrant(ctx context.Context, data []byt
 		Token:               token,
 		GatewayRefreshToken: claudeRefreshPrefix + rand.Text(),
 	}
-	if err := installed.saveCredential("inference", stored); err != nil {
+	if err := p.saveCredential("inference", stored); err != nil {
 		return "", err
 	}
 	return stored.GatewayRefreshToken, nil
 }
 
-func (installed *installation) revokeClaudeGrant(ctx context.Context, client *http.Client, form url.Values) (*http.Response, []byte, error) {
-	lock, err := installed.lockCredential(ctx, "inference")
+// revokeClaudeGrant revokes the upstream grant behind a local session. It
+// returns no response when the session is not the current one.
+func (p *profile) revokeClaudeGrant(ctx context.Context, client *http.Client, form url.Values) (*http.Response, []byte, error) {
+	lock, err := p.lockCredential(ctx, "inference")
 	if err != nil {
 		return nil, nil, err
 	}
 	defer lock.Close()
 
-	stored, err := installed.readCredential("inference")
+	const path = "/api/auth/oauth2/revoke"
 	token := form.Get("token")
-	path := "/api/auth/oauth2/revoke"
+	stored, err := p.readCredential("inference")
 	if errors.Is(err, os.ErrNotExist) && !strings.HasPrefix(token, claudeRefreshPrefix) {
 		// Before the relay owned Claude sessions, Claude held the upstream token.
-		return installed.requestOAuth(ctx, client, path, form)
+		return p.requestOAuth(ctx, client, path, form)
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, err
@@ -280,87 +291,38 @@ func (installed *installation) revokeClaudeGrant(ctx context.Context, client *ht
 	// Close local sessions immediately and keep the upstream token for retries.
 	if !stored.Revoking {
 		stored.Revoking = true
-		if err := installed.saveCredential("inference", stored); err != nil {
+		if err := p.saveCredential("inference", stored); err != nil {
 			return nil, nil, err
 		}
 	}
 	form.Set("token", stored.RefreshToken)
 	form.Set("token_type_hint", "refresh_token")
-	response, data, err := installed.requestOAuth(ctx, client, path, form)
+	response, data, err := p.requestOAuth(ctx, client, path, form)
 	if err != nil || response.StatusCode < 200 || response.StatusCode >= 300 {
 		return response, data, err
 	}
-	err = os.Remove(filepath.Join(installed.profile, "inference-oauth.json"))
-	return response, data, err
+	return response, data, os.Remove(p.credentialPath("inference"))
 }
 
-func (installed *installation) writeClaudeSession(w http.ResponseWriter, refresh string) {
+// writeClaudeSession responds with credentials that only this relay accepts.
+func (p *profile) writeClaudeSession(w http.ResponseWriter, refresh string) {
 	const lifetime = time.Hour
 	claims := jwt.RegisteredClaims{
-		Issuer:    installed.address,
-		Subject:   installed.ClientID,
+		Issuer:    p.address,
+		Subject:   p.ClientID,
 		ID:        claudeSessionID(refresh),
 		ExpiresAt: jwt.NewNumericDate(time.Now().Add(lifetime)),
 	}
-	access, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(installed.ownerKey))
+	access, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(p.ownerKey))
 	if err != nil {
 		http.Error(w, "Cannot issue Claude gateway session.", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(oauth2.Token{
+
+	writeJSON(w, http.StatusOK, oauth2.Token{
 		AccessToken:  access,
 		TokenType:    "Bearer",
 		RefreshToken: refresh,
 		ExpiresIn:    int64(lifetime / time.Second),
-	})
-}
-
-// modelCatalog loads the current grant so launchers never reuse revoked models.
-func (installed *installation) modelCatalog(ctx context.Context) (*gatewayapi.DelegationCatalog, error) {
-	token, err := installed.accessToken(ctx, "inference", "")
-	if err != nil {
-		return nil, err
-	}
-	httpClient := &http.Client{
-		Timeout:       20 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	client, err := gatewayapi.NewClientWithResponses(installed.upstream.String(), gatewayapi.WithHTTPClient(httpClient))
-	if err != nil {
-		return nil, err
-	}
-	catalog, err := client.GetDelegatedCatalogWithResponse(ctx, func(_ context.Context, r *http.Request) error {
-		r.Header.Set("Authorization", "Bearer "+token)
-		return nil
-	})
-	if err != nil {
-		return nil, errors.New("AgentZ model catalog is unavailable")
-	}
-	if catalog.JSON200 == nil {
-		if catalog.StatusCode() == http.StatusUnauthorized || catalog.StatusCode() == http.StatusForbidden {
-			return nil, fmt.Errorf(
-				"AgentZ model access was revoked. Reconnect with agentz login %s using the same --profile",
-				installed.Provider,
-			)
-		}
-		return nil, fmt.Errorf("AgentZ model discovery is unavailable (HTTP %d). Try launching again", catalog.StatusCode())
-	}
-	return catalog.JSON200, nil
-}
-
-// supportsAPI reports whether model serves api, requiring native support when native is set.
-func supportsAPI(model gatewayapi.DelegationModel, api gatewayapi.InferenceModelAPI, native bool) bool {
-	if model.ApiCompatibility == nil {
-		return false
-	}
-	return slices.ContainsFunc(*model.ApiCompatibility, func(compatibility gatewayapi.DelegationAPICompatibility) bool {
-		if compatibility.Api != api {
-			return false
-		}
-		if native {
-			return compatibility.Support == gatewayapi.DelegationAPICompatibilitySupportNative
-		}
-		return compatibility.Support != gatewayapi.DelegationAPICompatibilitySupportUnsupported
 	})
 }

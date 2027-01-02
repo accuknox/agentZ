@@ -23,6 +23,7 @@ import (
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/scope"
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -48,8 +49,21 @@ type Bundle struct {
 	Connections []*api.GuardrailConnection
 }
 
+// ErrCredentialsRequired means a connection cannot be used until it has credentials.
+var ErrCredentialsRequired = errors.New("waiting for credentials")
+
+// CheckCredentials reports whether spec can authenticate to its provider.
+// Bedrock and Model Armor can use the cluster's own cloud identity.
+func CheckCredentials(spec api.GuardrailConnectionSpec) error {
+	if (spec.Provider == "AccuKnox" || spec.Provider == "OpenAI") && spec.SecretName == "" {
+		return ErrCredentialsRequired
+	}
+	return nil
+}
+
 // ValidateConnection rejects unsupported transports and incomplete detector configuration.
-func ValidateConnection(spec api.GuardrailConnectionSpec) error {
+// allowed is the rule of the cluster that will call the detector.
+func ValidateConnection(spec api.GuardrailConnectionSpec, allowed networkpolicy.Destinations) error {
 	if strings.TrimSpace(spec.DisplayName) == "" {
 		return errors.New("provider display name is required")
 	}
@@ -59,19 +73,22 @@ func ValidateConnection(spec api.GuardrailConnectionSpec) error {
 	switch spec.Provider {
 	case "AccuKnox", "Webhook":
 		u, err := url.Parse(spec.Endpoint)
-		// The endpoint is public and receives the connection's credentials.
-		valid := err == nil && u.Hostname() != "" && u.Scheme == "https"
+		// The endpoint receives prompts and the connection's credentials.
+		valid := err == nil && u.Hostname() != ""
+		if valid {
+			valid = u.Scheme == "https" || u.Scheme == "http" && allowed.Private && networkpolicy.IsPrivateHost(u.Hostname())
+		}
 		if !valid || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 			return errors.New("webhook endpoint must be an HTTPS URL without credentials, query, or fragment")
 		}
 		if u.Path != "" && u.Path != "/" {
 			return errors.New("webhook endpoint must use its root path because guardrail requests are sent to /request and /response")
 		}
-		if err := networkpolicy.CheckHost(u.Hostname()); err != nil {
+		if err := allowed.CheckHost(u.Hostname()); err != nil {
 			return fmt.Errorf("webhook endpoint host %w", err)
 		}
-		if networkpolicy.IsPrivateHost(u.Hostname()) {
-			return errors.New("webhook endpoint host must be public")
+		if _, err := networkpolicy.URLTarget(spec.Endpoint); err != nil {
+			return fmt.Errorf("webhook endpoint %w", err)
 		}
 	case "Bedrock":
 		if spec.Region == "" {
@@ -252,6 +269,9 @@ func resolve(ctx context.Context, reader client.Reader, namespace, orgNamespace 
 			if err != nil {
 				return nil, fmt.Errorf("get guardrail policy %q: %w", ref.Name, err)
 			}
+		}
+		if configuration.Staged(policy) {
+			return nil, fmt.Errorf("guardrail policy %q is not saved yet", ref.Name)
 		}
 		if !policy.DeletionTimestamp.IsZero() {
 			return nil, fmt.Errorf("guardrail policy %q is terminating", ref.Name)
@@ -543,11 +563,20 @@ func (b *Bundle) resolveConnection(ctx context.Context, reader client.Reader, na
 	if err != nil {
 		return nil, fmt.Errorf("get guardrail provider: %w", err)
 	}
+	if configuration.Staged(connection) {
+		return nil, fmt.Errorf("guardrail provider %q is not saved yet", ref.Name)
+	}
 	if !connection.DeletionTimestamp.IsZero() {
 		return nil, errors.New("guardrail provider is terminating")
 	}
-	if err := ValidateConnection(connection.Spec); err != nil {
+	// Callers without a cluster-wide rule rely on the choice recorded when the
+	// connection was saved. The controllers apply the full rule to its egress.
+	saved := networkpolicy.Destinations{Private: connection.Spec.AllowPrivateEndpoint}
+	if err := ValidateConnection(connection.Spec, saved); err != nil {
 		return nil, err
+	}
+	if err := CheckCredentials(connection.Spec); err != nil {
+		return nil, fmt.Errorf("guardrail provider %q is %w", connection.Spec.DisplayName, err)
 	}
 	b.Connections = append(b.Connections, connection)
 	return connection, nil

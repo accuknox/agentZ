@@ -357,7 +357,7 @@ export function useSessionList({
   const searchSettling = searchLength > 0 && !searchInvalid && trimmedSearch !== querySearch
   let emptyMessage = "No active chats"
   if (querySearch !== "" || activeFilterCount > 0) emptyMessage = "No matching chats"
-  if (searchSettling || sessions.isPlaceholderData) emptyMessage = "Searching chats…"
+  if (searchSettling || sessions.isPlaceholderData) emptyMessage = "Searching chats..."
   const list = useSessionListMotion(
     rows.map((session) => `${session.agent_name}:${session.session_id}`).join("\0"),
     preferences.group_by === "none" && !sessions.isPending && !searchInvalid

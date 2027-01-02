@@ -4,10 +4,9 @@ import { organizationActor, lockOrganizationForSuperadmin } from "./organization
 
 import { createHash, randomUUID } from "node:crypto"
 import type { UrlObject } from "node:url"
-import { and, asc, eq, exists, inArray, isNull, ne, not, notInArray, or } from "drizzle-orm"
+import { and, asc, eq, exists, inArray, isNull, ne, not, notInArray, or, sql } from "drizzle-orm"
 import { getDB, schema } from "@/db"
-import { withCleanup } from "@/data/cleanup"
-import { dayjs } from "@/lib/format"
+import { withCleanup, type CleanupTransaction, type EnqueueCleanup } from "@/data/cleanup"
 
 export type DestructiveTarget =
   | {
@@ -1216,10 +1215,12 @@ export async function analyzeDestructiveImpact(
     )
   }
 
-  const fingerprint = createHash("sha256")
-    .update(JSON.stringify({ items, target, targetLabel }))
-    .digest("hex")
+  const fingerprint = impactFingerprint({ items, target, targetLabel })
   return { fingerprint, items, target, targetLabel }
+}
+
+export function impactFingerprint(scope: unknown) {
+  return createHash("sha256").update(JSON.stringify(scope)).digest("hex")
 }
 
 export async function getDestructiveImpact(orgSlug: string, target: DestructiveTarget) {
@@ -1237,7 +1238,11 @@ export async function deleteWorkspace(orgSlug: string, workspaceId: string, fing
     const authority = await lockOrganizationForSuperadmin(tx, result.organization.id, result.userId)
     if (!authority) return { error: "forbidden" as const }
     const [workspace] = await tx
-      .select({ id: schema.workspaces.id, name: schema.workspaces.name })
+      .select({
+        id: schema.workspaces.id,
+        name: schema.workspaces.name,
+        installationId: schema.workspaces.installationId,
+      })
       .from(schema.workspaces)
       .where(
         and(
@@ -1265,16 +1270,7 @@ export async function deleteWorkspace(orgSlug: string, workspaceId: string, fing
       return { error: "stale-preview" as const }
     }
 
-    const roles = await tx
-      .select({ id: schema.roleScopes.roleId })
-      .from(schema.roleScopes)
-      .where(
-        and(
-          eq(schema.roleScopes.organizationId, result.organization.id),
-          eq(schema.roleScopes.workspaceId, workspace.id)
-        )
-      )
-    const roleIds = roles.map(({ id }) => id)
+    const roleIds = await workspaceRoleIds(tx, result.organization.id, workspace.id)
     if (roleIds.length) {
       const assignments = await tx
         .select({ memberId: schema.memberRoles.memberId })
@@ -1299,122 +1295,167 @@ export async function deleteWorkspace(orgSlug: string, workspaceId: string, fing
       }
     }
 
-    const agents = await tx
-      .select({ agentName: schema.agentOwners.agentName })
-      .from(schema.agentOwners)
-      .where(
-        and(
-          eq(schema.agentOwners.organizationId, result.organization.id),
-          eq(schema.agentOwners.workspaceId, workspace.id)
-        )
-      )
-      .orderBy(asc(schema.agentOwners.agentName))
-      .for("update")
-    const keyIds = await tx
-      .update(schema.apiKeyScopes)
-      .set({
-        revokedAt: dayjs().toDate(),
-        revokedReason: `Workspace ${workspace.name} deleted.`,
-      })
-      .where(
-        and(
-          eq(schema.apiKeyScopes.organizationId, result.organization.id),
-          eq(schema.apiKeyScopes.workspaceId, workspace.id),
-          isNull(schema.apiKeyScopes.revokedAt)
-        )
-      )
-      .returning({ id: schema.apiKeyScopes.apiKeyId })
-    if (keyIds.length) {
-      await tx
-        .update(schema.apikeys)
-        .set({ enabled: false, updatedAt: dayjs().toDate() })
-        .where(
-          and(
-            eq(schema.apikeys.referenceId, result.organization.id),
-            inArray(
-              schema.apikeys.id,
-              keyIds.map(({ id }) => id)
-            )
-          )
-        )
-    }
-    await tx
-      .delete(schema.agentOwners)
-      .where(
-        and(
-          eq(schema.agentOwners.organizationId, result.organization.id),
-          eq(schema.agentOwners.workspaceId, workspace.id)
-        )
-      )
-    if (roleIds.length) {
-      await tx.delete(schema.memberRoles).where(inArray(schema.memberRoles.roleId, roleIds))
-      await tx.delete(schema.teamRoles).where(inArray(schema.teamRoles.roleId, roleIds))
-      await tx.delete(schema.invitationRoles).where(inArray(schema.invitationRoles.roleId, roleIds))
-      await tx
-        .delete(schema.socialAdmissionDefaultRoles)
-        .where(inArray(schema.socialAdmissionDefaultRoles.roleId, roleIds))
-      await tx.delete(schema.roleScopes).where(inArray(schema.roleScopes.roleId, roleIds))
-      await tx.delete(schema.organizationRoles).where(inArray(schema.organizationRoles.id, roleIds))
-    }
-    await tx
-      .delete(schema.permissionGrants)
-      .where(
-        and(
-          eq(schema.permissionGrants.organizationId, result.organization.id),
-          eq(schema.permissionGrants.workspaceId, workspace.id)
-        )
-      )
-    await tx
-      .delete(schema.workspaceInheritedResources)
-      .where(
-        and(
-          eq(schema.workspaceInheritedResources.organizationId, result.organization.id),
-          eq(schema.workspaceInheritedResources.workspaceId, workspace.id)
-        )
-      )
-    await tx
-      .delete(schema.lastAccessibleContexts)
-      .where(
-        and(
-          eq(schema.lastAccessibleContexts.organizationId, result.organization.id),
-          eq(schema.lastAccessibleContexts.workspaceId, workspace.id)
-        )
-      )
-    const now = dayjs().toDate()
-    await tx
-      .update(schema.workspaces)
-      .set({ deletedAt: now, failureReason: null, state: "deleting", updatedAt: now })
-      .where(eq(schema.workspaces.id, workspace.id))
-    const cleanupId = await enqueueCleanup({
+    const cleanupId = await removeWorkspace(tx, enqueueCleanup, {
       organizationId: result.organization.id,
-      payload: {
-        api_key_count: keyIds.length,
-        operation: "workspace_delete",
-        owned_agent_count: agents.length,
-        owned_agents: agents.map(({ agentName }) => ({
-          agent_name: agentName,
-          workspace_id: workspace.id,
-        })),
-        revokes_authorization_first: true,
-        workspace_id: workspace.id,
-      },
-      targetId: workspace.id,
-      targetType: "workspace",
-      workspaceId: workspace.id,
-    })
-    await tx.insert(schema.eventTrailEvents).values({
-      action: "workspace.delete",
-      actorId: result.userId,
-      actorType: "user",
-      before: [{ field: "name", value: workspace.name }],
-      category: "workspace",
-      id: `event-trail-${randomUUID()}`,
-      organizationId: result.organization.id,
-      result: "succeeded",
-      targetId: workspace.id,
-      targetType: "workspace",
-      workspaceId: workspace.id,
+      roleIds,
+      userId: result.userId,
+      workspace,
     })
     return { cleanupId }
   })
+}
+
+export async function workspaceRoleIds(
+  tx: CleanupTransaction,
+  organizationId: string,
+  workspaceId: string
+) {
+  const roles = await tx
+    .select({ id: schema.roleScopes.roleId })
+    .from(schema.roleScopes)
+    .where(
+      and(
+        eq(schema.roleScopes.organizationId, organizationId),
+        eq(schema.roleScopes.workspaceId, workspaceId)
+      )
+    )
+  return roles.map(({ id }) => id)
+}
+
+/**
+ * Ends access to a workspace the caller has locked, and schedules its cleanup.
+ * Marking it deleted comes first: that freezes what it owns, before the
+ * memberships and grants that explain it are gone.
+ */
+export async function removeWorkspace(
+  tx: CleanupTransaction,
+  enqueueCleanup: EnqueueCleanup,
+  {
+    organizationId,
+    roleIds,
+    userId,
+    workspace,
+  }: {
+    organizationId: string
+    roleIds: string[]
+    userId: string
+    workspace: { id: string; name: string; installationId: string | null }
+  }
+) {
+  const agents = await tx
+    .select({ agentName: schema.agentOwners.agentName })
+    .from(schema.agentOwners)
+    .where(
+      and(
+        eq(schema.agentOwners.organizationId, organizationId),
+        eq(schema.agentOwners.workspaceId, workspace.id)
+      )
+    )
+    .orderBy(asc(schema.agentOwners.agentName))
+    .for("update")
+  const now = sql`now()`
+  await tx
+    .update(schema.workspaces)
+    .set({ deletedAt: now, failureReason: null, state: "deleting", updatedAt: now })
+    .where(eq(schema.workspaces.id, workspace.id))
+  if (workspace.installationId) {
+    await tx.execute(
+      sql`select pg_notify('agentz_cluster_health', ${workspace.installationId + "/dependencies"})`
+    )
+  }
+  const keyIds = await tx
+    .update(schema.apiKeyScopes)
+    .set({
+      revokedAt: now,
+      revokedReason: `Workspace ${workspace.name} deleted.`,
+    })
+    .where(
+      and(
+        eq(schema.apiKeyScopes.organizationId, organizationId),
+        eq(schema.apiKeyScopes.workspaceId, workspace.id),
+        isNull(schema.apiKeyScopes.revokedAt)
+      )
+    )
+    .returning({ id: schema.apiKeyScopes.apiKeyId })
+  if (keyIds.length) {
+    await tx
+      .update(schema.apikeys)
+      .set({ enabled: false, updatedAt: now })
+      .where(
+        and(
+          eq(schema.apikeys.referenceId, organizationId),
+          inArray(
+            schema.apikeys.id,
+            keyIds.map(({ id }) => id)
+          )
+        )
+      )
+  }
+  await tx
+    .delete(schema.agentOwners)
+    .where(
+      and(
+        eq(schema.agentOwners.organizationId, organizationId),
+        eq(schema.agentOwners.workspaceId, workspace.id)
+      )
+    )
+  if (roleIds.length) {
+    await tx.delete(schema.memberRoles).where(inArray(schema.memberRoles.roleId, roleIds))
+    await tx.delete(schema.teamRoles).where(inArray(schema.teamRoles.roleId, roleIds))
+    await tx.delete(schema.invitationRoles).where(inArray(schema.invitationRoles.roleId, roleIds))
+    await tx
+      .delete(schema.socialAdmissionDefaultRoles)
+      .where(inArray(schema.socialAdmissionDefaultRoles.roleId, roleIds))
+    await tx.delete(schema.roleScopes).where(inArray(schema.roleScopes.roleId, roleIds))
+    await tx.delete(schema.organizationRoles).where(inArray(schema.organizationRoles.id, roleIds))
+  }
+  await tx
+    .delete(schema.permissionGrants)
+    .where(
+      and(
+        eq(schema.permissionGrants.organizationId, organizationId),
+        eq(schema.permissionGrants.workspaceId, workspace.id)
+      )
+    )
+  await tx
+    .delete(schema.lastAccessibleContexts)
+    .where(
+      and(
+        eq(schema.lastAccessibleContexts.organizationId, organizationId),
+        eq(schema.lastAccessibleContexts.workspaceId, workspace.id)
+      )
+    )
+  const cleanupId = await enqueueCleanup({
+    installationId: workspace.installationId,
+    organizationId,
+    payload: {
+      api_key_count: keyIds.length,
+      operation: "workspace_delete",
+      actor_id: userId,
+      owned_agent_count: agents.length,
+      owned_agents: agents.map(({ agentName }) => ({
+        agent_name: agentName,
+        workspace_id: workspace.id,
+      })),
+      revokes_authorization_first: true,
+      workspace_id: workspace.id,
+    },
+    targetId: workspace.id,
+    targetType: "workspace",
+    workspaceId: workspace.id,
+  })
+  await tx.insert(schema.eventTrailEvents).values({
+    action: "workspace.delete_requested",
+    actorId: userId,
+    actorType: "user",
+    before: [{ field: "name", value: workspace.name }],
+    category: "workspace",
+    id: `event-trail-${randomUUID()}`,
+    organizationId,
+    result: "succeeded",
+    targetId: workspace.id,
+    targetType: "workspace",
+    workspaceId: workspace.id,
+  })
+  return cleanupId
 }

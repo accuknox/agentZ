@@ -49,7 +49,9 @@ import (
 	"github.com/accuknox/agentz/internal/environment"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/resources"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -62,9 +64,11 @@ type Reconciler struct {
 	TraceBackend           TraceBackend
 	InferenceMaxBufferSize *agentgatewayv1alpha1.ByteSize
 	GuardrailStoreName     string
-	Environments           *environment.Environments
-	ProxyResources         corev1.ResourceRequirements
-	Tiers                  resources.Tiers
+	// Destinations limits the hosts tenants may name on this cluster.
+	Destinations   networkpolicy.Destinations
+	Environments   *environment.Environments
+	ProxyResources corev1.ResourceRequirements
+	Tiers          resources.Tiers
 }
 
 const (
@@ -73,7 +77,7 @@ const (
 	agentGatewayControlPlanePort      = 9978
 )
 
-// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=sandboxes,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=sandboxes,verbs=get;list;watch;patch;delete
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=sandboxes/finalizers,verbs=update
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=sandboxes/status,verbs=get;patch;update
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=get;list;watch
@@ -93,6 +97,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	sandbox := &agentzv1alpha1.Sandbox{}
 	if err := r.Get(ctx, req.NamespacedName, sandbox); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if configuration.Staged(sandbox) {
+		return ctrlutil.CollectStage(ctx, r.Client, sandbox)
 	}
 	if !sandbox.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, r.reconcileDelete(ctx, sandbox)
@@ -213,12 +220,17 @@ func (r *Reconciler) updateStatus(ctx context.Context, sandbox *agentzv1alpha1.S
 		if err := r.Get(ctx, key, current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
+		stale := current.UID != sandbox.UID || current.Generation != sandbox.Generation
+		if stale || configuration.Staged(current) {
+			return nil
+		}
 		status := current.Status.DeepCopy()
 		status.PackageCount = len(current.Spec.Packages)
 		status.AllowedHostCount = len(current.Spec.AllowedHosts)
 		status.MCPRefCount = len(current.Spec.MCPConnectionRefs)
 		status.ModelCount = len(current.Spec.Inference.Models)
 		status.InferenceReady = inferenceReady
+		status.GuardrailRevision = sandbox.Status.GuardrailRevision
 		if env != nil {
 			status.Environment = agentzv1alpha1.SandboxEnvironment{
 				Hash:  env.Hash,

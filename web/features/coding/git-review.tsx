@@ -79,7 +79,7 @@ export function GitReview({
           <Search className="pointer-events-none absolute top-2 left-2 size-4 text-muted-foreground" />
           <Input
             aria-label="Filter changed files"
-            placeholder="Filter files…"
+            placeholder="Filter files..."
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
             className="pl-8"

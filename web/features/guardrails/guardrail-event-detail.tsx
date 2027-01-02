@@ -28,6 +28,7 @@ import {
   inspectedContent,
   verdicts,
 } from "./event-shared"
+import { ContentGapNotice } from "@/features/lens/content-gap"
 import { GuardrailProviderIcon } from "./provider-shared"
 
 export function GuardrailEventDetail({
@@ -137,6 +138,59 @@ export function GuardrailEventDetail({
       evaluation.action === "reject"
         ? "Checker error: request rejected."
         : "Checker error: processing continued."
+  }
+  let evidence = (
+    <div className="flex flex-col gap-1.5 rounded-lg border-2 border-dashed border-muted-foreground/30 px-4 py-5">
+      <p className="text-sm font-medium">{emptyTitle}</p>
+      <p className="max-w-lg text-sm leading-relaxed text-muted-foreground">
+        {investigation.error?.message ||
+          captured?.contentError ||
+          "No payload was recorded for this span."}
+      </p>
+    </div>
+  )
+  if (captured?.gap) {
+    evidence = <ContentGapNotice gap={captured.gap} onRetry={() => void investigation.refetch()} />
+  }
+  if (capturedContent) {
+    evidence = (
+      <div className="flex flex-col gap-3">
+        {captured?.gap && !requestBody ? (
+          <ContentGapNotice gap={captured.gap} onRetry={() => void investigation.refetch()} />
+        ) : null}
+        {evaluation.phase === "request" && !requestBody && !captured?.gap ? (
+          <p className="text-sm text-muted-foreground">
+            The full request inspected by this check was not captured. This is the linked model-call
+            input.
+          </p>
+        ) : null}
+        <pre className="max-h-64 overflow-auto rounded-md bg-muted/30 p-4 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
+          {capturedContent}
+        </pre>
+        <p className="text-xs text-muted-foreground">
+          {captured?.span?.span.displayName}
+          {captured?.span?.span.duration ? ` · ${captured.span.span.duration}` : ""}
+        </p>
+      </div>
+    )
+  }
+  if (investigation.isPending) {
+    evidence = (
+      <div role="status" aria-label="Loading trace context" className="flex flex-col gap-3">
+        <div className="rounded-md bg-muted/30 p-4 text-xs leading-relaxed">
+          {["w-4", "ml-3 w-4", "ml-6 w-1/2", "ml-6 w-3/4", "ml-3 w-4", "w-4"].map(
+            (width, index) => (
+              <div key={index} className="flex h-lh items-center">
+                <div className={width}>
+                  <Skeleton className="h-3" />
+                </div>
+              </div>
+            )
+          )}
+        </div>
+        <Skeleton className="h-4 w-32" />
+      </div>
+    )
   }
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -309,47 +363,7 @@ export function GuardrailEventDetail({
             <Skeleton className="h-5 w-24" />
           ) : null}
         </div>
-        {investigation.isPending ? (
-          <div role="status" aria-label="Loading trace context" className="flex flex-col gap-3">
-            <div className="rounded-md bg-muted/30 p-4 text-xs leading-relaxed">
-              {["w-4", "ml-3 w-4", "ml-6 w-1/2", "ml-6 w-3/4", "ml-3 w-4", "w-4"].map(
-                (width, index) => (
-                  <div key={index} className="flex h-lh items-center">
-                    <div className={width}>
-                      <Skeleton className="h-3" />
-                    </div>
-                  </div>
-                )
-              )}
-            </div>
-            <Skeleton className="h-4 w-32" />
-          </div>
-        ) : capturedContent ? (
-          <div className="flex flex-col gap-3">
-            {evaluation.phase === "request" && !requestBody ? (
-              <p className="text-sm text-muted-foreground">
-                The full request inspected by this check was not captured. This is the linked
-                model-call input.
-              </p>
-            ) : null}
-            <pre className="max-h-64 overflow-auto rounded-md bg-muted/30 p-4 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
-              {capturedContent}
-            </pre>
-            <p className="text-xs text-muted-foreground">
-              {captured?.span?.span.displayName}
-              {captured?.span?.span.duration ? ` · ${captured.span.span.duration}` : ""}
-            </p>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-1.5 rounded-lg border-2 border-dashed border-muted-foreground/30 px-4 py-5">
-            <p className="text-sm font-medium">{emptyTitle}</p>
-            <p className="max-w-lg text-sm leading-relaxed text-muted-foreground">
-              {investigation.error?.message ||
-                captured?.contentError ||
-                "No payload was recorded for this span."}
-            </p>
-          </div>
-        )}
+        {evidence}
         {context && context.scopes.length > 1 ? (
           <p className="text-xs text-muted-foreground">
             Also inspected:{" "}

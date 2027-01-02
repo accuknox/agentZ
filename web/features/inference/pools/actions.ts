@@ -27,7 +27,8 @@ export type InferencePoolActionScope = { basePath: string; workspaceId: string }
 
 export async function saveInferencePoolAction(
   scope: InferencePoolActionScope,
-  input: SaveInferencePoolInput
+  input: SaveInferencePoolInput,
+  operation: string
 ): Promise<{ pool?: InferencePool; error?: GatewayError }> {
   const message = "Pool configuration is invalid"
   if (input.poolName !== undefined && !zInferencePoolName.safeParse(input.poolName).success)
@@ -40,7 +41,12 @@ export async function saveInferencePoolAction(
           input.pool,
           message,
           poolTags,
-          (call, body) => createInferencePool({ ...call, body })
+          (call, body) =>
+            createInferencePool({
+              ...call,
+              headers: { ...call.headers, "Idempotency-Key": operation },
+              body,
+            })
         )
       : await gatewayAction(
           scope,
@@ -48,7 +54,13 @@ export async function saveInferencePoolAction(
           { resource_version: input.resourceVersion, pool: input.pool },
           message,
           poolTags,
-          (call, body) => updateInferencePool({ ...call, path: { poolName: input.poolName }, body })
+          (call, body) =>
+            updateInferencePool({
+              ...call,
+              headers: { ...call.headers, "Idempotency-Key": operation },
+              path: { poolName: input.poolName },
+              body,
+            })
         )
   if (result.error) return { error: result.error }
   refreshPoolRoutes(scope)
@@ -64,7 +76,9 @@ function refreshPoolRoutes(scope: InferencePoolActionScope) {
 }
 export async function deleteInferencePoolAction(
   scope: InferencePoolActionScope,
-  name: string
+  name: string,
+  revision: string,
+  operation: string
 ): Promise<{ error?: GatewayError }> {
   const { error } = await gatewayAction(
     scope,
@@ -72,7 +86,12 @@ export async function deleteInferencePoolAction(
     name,
     "Invalid Pool ID",
     poolTags,
-    (call, poolName) => deleteInferencePool({ ...call, path: { poolName } })
+    (call, poolName) =>
+      deleteInferencePool({
+        ...call,
+        headers: { ...call.headers, "Idempotency-Key": operation, "If-Match": revision },
+        path: { poolName },
+      })
   )
   if (!error) refreshPoolRoutes(scope)
   return { error }

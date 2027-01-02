@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { Plus } from "lucide-react"
-import { Button } from "@/components/ui/button"
+import { FeatureButton } from "@/components/cluster-features"
 import type { createWorkflowScheduleFormAction } from "@/features/workflows/triggers/actions"
 import type { ScopedAction } from "./schedule-sheet"
 import dynamic from "next/dynamic"
@@ -23,10 +23,10 @@ export function NewScheduleButton({
   const [open, setOpen] = React.useState(false)
   return (
     <>
-      <Button onClick={() => setOpen(true)}>
+      <FeatureButton requires="WorkflowSchedules" onClick={() => setOpen(true)}>
         <Plus data-icon="inline-start" />
         New schedule
-      </Button>
+      </FeatureButton>
       {open && (
         <React.Suspense fallback={<ScheduleSheetSkeleton onOpenChange={setOpen} />}>
           <ScheduleSheet

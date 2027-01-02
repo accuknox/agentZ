@@ -10,6 +10,7 @@ import { AdministrationPageHeader, AdministrationState } from "@/components/admi
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getWorkspacePage } from "@/data/workspaces"
+import { WorkspaceRemovals } from "@/features/workspaces/workspace-removals"
 import { WorkspaceTable } from "@/features/workspaces/workspace-table"
 
 // OrganizationGate can replace the page entirely. Validate instant navigation at the layout.
@@ -25,7 +26,7 @@ export default function WorkspacesPage(props: Props) {
       <AdministrationPageHeader
         title="Workspaces"
         actions={
-          <Suspense fallback={<Skeleton className="h-8 w-42" />}>
+          <Suspense fallback={<Skeleton className="h-8 w-37" />}>
             <CreateAction {...props} />
           </Suspense>
         }
@@ -73,12 +74,13 @@ async function Workspaces({ params, searchParams }: Props) {
     return <AdministrationState kind="forbidden" />
   }
 
-  const { directory } = result
-  const slug = result.scope.organization.slug
+  const { directory, removals } = result
+  const { slug } = result.scope.organization
 
   return (
     <>
       <RememberRoute />
+      {removals.length > 0 && <WorkspaceRemovals rows={removals} />}
       <WorkspaceTable
         page={{
           canCreate: directory.can_create,

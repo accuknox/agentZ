@@ -77,7 +77,7 @@ export function BrowserPrompt({
         </form>
       ) : (
         <>
-          <p>{uploading ? "Uploading…" : "The page asked for files."}</p>
+          <p>{uploading ? "Uploading..." : "The page asked for files."}</p>
           {control ? (
             <div className="flex justify-end gap-2">
               <Button

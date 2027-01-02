@@ -428,10 +428,33 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 	// Pausing execution keeps the delivery binding and deletion consequence.
 	if auth.workspaceType != agentzv1alpha1.WorkspaceTypeCoding {
 		schedules := &agentzv1alpha1.WorkflowScheduleList{}
-		err := s.kube.resolver.cache.List(r.Context(), schedules, ctrlclient.InNamespace(access.namespace))
-		if err != nil {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("list thread subscriptions: %w", err)))
-			return
+		switch access.installationID {
+		case "":
+			err := s.kube.resolver.cache.List(r.Context(), schedules, ctrlclient.InNamespace(access.namespace))
+			if err != nil {
+				apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("list thread subscriptions: %w", err)))
+				return
+			}
+		default:
+			rows, err := s.db.queries.GatewayListWorkflowSchedules(r.Context(), gatewaydb.GatewayListWorkflowSchedulesParams{
+				WorkspaceID: access.workspaceID,
+				AgentNames:  agentNames,
+			})
+			if err != nil {
+				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+				return
+			}
+			for _, row := range rows {
+				if row.WorkflowSchedule.Restriction == restrictionDelete {
+					continue
+				}
+				var summary agentzv1alpha1.WorkflowSchedule
+				if err := json.Unmarshal(row.WorkflowSchedule.Observation, &summary); err != nil {
+					apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+					return
+				}
+				schedules.Items = append(schedules.Items, summary)
+			}
 		}
 		bound := make(map[[2]string]bool)
 		for _, schedule := range schedules.Items {
@@ -707,10 +730,26 @@ func (s *Service) WatchChatSessions(w http.ResponseWriter, r *http.Request) {
 			return nil, apiErr
 		}
 		s.streams.chat.subscribe(r.Context(), access.workspaceID+"/"+access.userID, wake)
-		s.kube.resolver.scheduleEvents.subscribe(r.Context(), access.namespace, wake)
-		return &stream{update: invalidations(func(revision string) any {
+		send := invalidations(func(revision string) any {
 			return gatewayapi.WatchChatSessionsEvent{Revision: revision}
-		})}, nil
+		})
+		if access.installationID == "" {
+			s.kube.resolver.scheduleEvents.subscribe(r.Context(), access.namespace, wake)
+			return &stream{update: send}, nil
+		}
+		// The first event relies on the check above.
+		checked := true
+		return checkedInvalidations(
+			func(ctx context.Context) (bool, *apiutil.APIError) {
+				if checked {
+					checked = false
+					return true, nil
+				}
+				access, apiErr := s.resolveAgentAccess(ctx, "", authorization.OperationListAgents)
+				return access.installationID != "", apiErr
+			},
+			send,
+		), nil
 	})
 }
 
@@ -1014,6 +1053,11 @@ func (s *Service) syncChatTitle(ctx context.Context, access resourceAccess, agen
 	if err != nil || !row.PendingTitle.Valid {
 		return err
 	}
+	ctx, done, err := s.db.agentLocks(ctx, access.installationID)
+	if err != nil {
+		return err
+	}
+	defer done()
 	release, err := s.lockChatInputs(ctx, access.workspaceID, agent, session, "")
 	if err != nil {
 		return err
@@ -1023,7 +1067,7 @@ func (s *Service) syncChatTitle(ctx context.Context, access resourceAccess, agen
 	if err != nil || !row.PendingTitle.Valid || row.Deleting {
 		return err
 	}
-	client, err := s.agentClient(ctx, access.namespace, agent, s.agents.http)
+	client, err := s.remoteAgentClient(ctx, access, agent)
 	if err != nil {
 		return err
 	}

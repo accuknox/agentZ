@@ -23,8 +23,6 @@ const (
 	labelSinjectorName = "agentz.accuknox.com/sinjector"
 	labelManaged       = "agentz.accuknox.com/managed"
 	labelAppName       = "app.kubernetes.io/name"
-	appNameAgent       = "agentz-agent"
-	appNameSinjector   = "agentz-sinjector"
 )
 
 type resolver struct {
@@ -64,7 +62,7 @@ func newResolver() (*resolver, error) {
 }
 
 func (r *resolver) resolve(ctx context.Context, namespace string, labels map[string]string, ownerName, podName string) (string, bool) {
-	if labels[labelAppName] != appNameAgent || labels[labelManaged] != "true" {
+	if labels[labelAppName] != agentzv1alpha1.AgentAppName || labels[labelManaged] != "true" {
 		return "", false
 	}
 
@@ -83,9 +81,9 @@ func (r *resolver) resolveNetwork(ctx context.Context, namespace string, labels 
 	var agentName string
 
 	switch labels[labelAppName] {
-	case appNameAgent:
+	case agentzv1alpha1.AgentAppName:
 		agentName = cmp.Or(labels[labelAgentName], podName)
-	case appNameSinjector:
+	case agentzv1alpha1.SinjectorAppName:
 		agentName = labels[labelSinjectorName]
 	default:
 		return "", false

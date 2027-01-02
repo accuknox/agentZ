@@ -1,4 +1,4 @@
-import type { ServerCall } from "@/lib/gateway/server-client"
+import type { ServerCall, TargetHeaders } from "@/lib/gateway/server-client"
 import { gatewayAuthenticatedFetch } from "@/lib/gateway/browser-runtime"
 import type { GatewayResult } from "@/data/types"
 
@@ -8,11 +8,16 @@ export type GatewayCall = BrowserCall | ServerCall<string | undefined>
 type BrowserCall = {
   client?: never
   fetch?: typeof fetch
-  headers?: { "X-AgentZ-Workspace-ID": string }
+  headers?: { "X-AgentZ-Workspace-ID": string } | TargetHeaders
   signal?: AbortSignal
 }
 
-export type GatewayScope = { organizationId: string; workspaceId?: string }
+export type GatewayScope = {
+  organizationId: string
+  workspaceId?: string
+  /** The customer cluster that holds an organization resource. Unset for Hosted. */
+  installationId?: string
+}
 
 /** Pin credential refreshes to the page organization, including SSE retries. */
 export function browserCall(
@@ -27,15 +32,19 @@ export function browserCall(
   scope: string | GatewayScope | undefined,
   signal?: AbortSignal
 ): BrowserCall {
-  const { workspaceId, organizationId } = typeof scope === "object" ? scope : { workspaceId: scope }
-  const call: BrowserCall = {
-    headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
-    signal,
-  }
+  const { workspaceId, organizationId, installationId } =
+    typeof scope === "object" ? scope : { workspaceId: scope }
+  const call: BrowserCall = { headers: scopeHeaders(workspaceId, installationId), signal }
   if (organizationId !== undefined) {
     call.fetch = (input, init) => gatewayAuthenticatedFetch(input, init, organizationId)
   }
   return call
+}
+
+/** A workspace always runs where it was placed, so only organization calls name a cluster. */
+export function scopeHeaders(workspaceId?: string, installationId?: string) {
+  if (workspaceId) return { "X-AgentZ-Workspace-ID": workspaceId }
+  return installationId ? { "X-AgentZ-Installation-ID": installationId } : undefined
 }
 
 /** unwrap turns a gateway result into the value or the error TanStack Query expects. */

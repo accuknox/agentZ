@@ -1,6 +1,7 @@
 "use client"
 
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog"
+import { useUnsupported } from "@/components/cluster-features"
 import { LoadingButton } from "@/components/interior/loading-button"
 import * as React from "react"
 import type { Route } from "next"
@@ -120,7 +121,8 @@ export function ScheduleTriggersTable({
     workflowSchedules,
     (rows, { name, suspend }: { name: string; suspend: boolean }) =>
       rows.map((row) =>
-        row.name === name
+        // A cluster that cannot be reached keeps running the schedule.
+        row.name === name && !row.observed_at
           ? { ...row, suspend, next_run_at: suspend ? undefined : row.next_run_at }
           : row
       )
@@ -132,12 +134,16 @@ export function ScheduleTriggersTable({
         showSuspended({ name: schedule.name, suspend })
         const failure = suspend ? "Could not pause schedule" : "Could not resume schedule"
         try {
-          const { error } = await actions.suspendWorkflowScheduleAction(
+          const { error, pending } = await actions.suspendWorkflowScheduleAction(
             agentName,
             schedule,
             suspend
           )
           if (error) toast.error(failure, { description: error.message })
+          else if (suspend && pending)
+            toast.info("Pause saved", {
+              description: `${schedule.name} can start runs until its cluster applies the pause.`,
+            })
         } catch {
           toast.error(failure, { description: "Check your connection and try again." })
         }
@@ -155,13 +161,13 @@ export function ScheduleTriggersTable({
           <span className="flex min-w-0 flex-col">
             <span className="flex min-w-0 items-center gap-2">
               <span className="truncate font-medium">{original.name}</span>
-              {original.suspend ? (
-                <Status
-                  {...statuses.schedule.paused}
-                  className="font-normal text-muted-foreground"
-                />
-              ) : null}
+              <ScheduleStatus {...original} />
             </span>
+            {original.observed_at ? (
+              <span className="truncate text-xs text-muted-foreground">
+                Offline, seen <RelativeDateTime value={original.observed_at} />
+              </span>
+            ) : null}
             <span
               className={cn("truncate text-xs text-muted-foreground", whileHidden(layout.schedule))}
             >
@@ -272,6 +278,16 @@ export function ScheduleTriggersTableSkeleton() {
   )
 }
 
+function ScheduleStatus({ pending_change, suspend }: WorkflowSchedule) {
+  if (!pending_change && !suspend) return null
+  return (
+    <Status
+      {...statuses.schedule[pending_change?.action ?? "paused"]}
+      className="font-normal text-muted-foreground"
+    />
+  )
+}
+
 function ScheduleDescription({ schedule, run_at, time_zone, suspend }: WorkflowSchedule) {
   const description = describeTiming({ schedule, run_at, time_zone })
   if (!schedule) return <span className="truncate">{description}</span>
@@ -298,6 +314,10 @@ function ScheduleRowActions({
   const [editOpen, setEditOpen] = React.useState(false)
   const [runOpen, setRunOpen] = React.useState(false)
   const [deleteOpen, setDeleteOpen] = React.useState(false)
+  const pending = item.pending_change?.action
+  const offline = item.observed_at !== undefined
+  const editable = !offline && !pending
+  const runUnsupported = useUnsupported("Workflows")
 
   return (
     <div
@@ -313,19 +333,29 @@ function ScheduleRowActions({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem onSelect={() => setRunOpen(true)}>
+          <DropdownMenuItem
+            disabled={!editable || runUnsupported !== undefined}
+            onSelect={() => setRunOpen(true)}
+          >
             <Play />
             Run
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => setEditOpen(true)}>
+          <DropdownMenuItem disabled={!editable} onSelect={() => setEditOpen(true)}>
             <Pencil />
             Edit
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => toggleSuspend(item)}>
+          <DropdownMenuItem
+            disabled={item.suspend ? !editable : pending !== undefined && pending !== "edit"}
+            onSelect={() => toggleSuspend(item)}
+          >
             {item.suspend ? <CirclePlay /> : <CirclePause />}
             {item.suspend ? "Resume" : "Pause"}
           </DropdownMenuItem>
-          <DropdownMenuItem variant="destructive" onSelect={() => setDeleteOpen(true)}>
+          <DropdownMenuItem
+            variant="destructive"
+            disabled={pending === "delete"}
+            onSelect={() => setDeleteOpen(true)}
+          >
             <Trash2 />
             Delete
           </DropdownMenuItem>
@@ -354,9 +384,13 @@ function ScheduleRowActions({
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
         title={`Delete ${item.name}?`}
-        description="Deleting this Workflow schedule also deletes every run it started, including their results and history. You cannot undo this action."
+        description={
+          offline
+            ? "This schedule's cluster is offline. The schedule and every run it started are deleted only when the cluster confirms it. Until then the schedule can start runs. You cannot undo this action."
+            : "Deleting this Workflow schedule also deletes every run it started, including their results and history. You cannot undo this action."
+        }
         action={actions.deleteWorkflowScheduleAction.bind(null, agentName)}
-        success="Schedule deleted"
+        success={offline ? "Deletion saved" : "Schedule deleted"}
         fields={{ name: item.name, workflow_name: item.workflow_name }}
       />
     </div>

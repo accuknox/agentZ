@@ -164,7 +164,9 @@ func TestSweep(t *testing.T) {
 		},
 		&agentzv1alpha1.StepRun{
 			ObjectMeta: metav1.ObjectMeta{Name: "chat", Namespace: "workspace"},
-			Spec:       agentzv1alpha1.StepRunSpec{Environment: agentzv1alpha1.SandboxEnvironment{Hash: "scope"}},
+			Spec: agentzv1alpha1.StepRunSpec{
+				Environment: agentzv1alpha1.SandboxEnvironment{Hash: "scope"},
+			},
 		},
 		run("run", "run", agentzv1alpha1.WorkflowRunPhasePending),
 		run("finished", "finished", agentzv1alpha1.WorkflowRunPhaseSucceeded),

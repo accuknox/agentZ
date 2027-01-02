@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/accuknox/agentz/internal/agentexec"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 )
@@ -33,7 +34,11 @@ func TestHandOffCoalescesPerParticipant(t *testing.T) {
 		ID:       uuid.New(),
 		AuthorID: "alice",
 	}
-	bob := gatewaydb.GatewayStepSubmittersRow{BatchID: "b", ID: uuid.New(), AuthorID: "bob"}
+	bob := gatewaydb.GatewayStepSubmittersRow{
+		BatchID:  "b",
+		ID:       uuid.New(),
+		AuthorID: "bob",
+	}
 	stopped := gatewaydb.GatewayStepSubmittersRow{
 		BatchID:  "s",
 		ID:       uuid.New(),
@@ -128,18 +133,9 @@ func TestHandOffCoalescesPerParticipant(t *testing.T) {
 // who started the work, never as AgentZ or the Agent owner, and names the
 // steps it carries.
 func TestStepResultSpeaksForItsParticipant(t *testing.T) {
-	service := &Service{db: database{queries: &chatQueries{}}}
-	agent := &v2Agent{messages: map[string]string{}}
 	input := chatInputRow(t, gatewaydb.ChatInputOriginStepResult)
 	input.Content = []byte(`{"text":"Report ready","step_ids":["batch.a","batch.b"]}`)
-	row, err := service.admitChatInput(t.Context(), agent, input, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(agent.prompts) != 0 || len(agent.synthetic) != 1 || row.State != string(gatewayapi.ChatInputStateDelivered) {
-		t.Fatalf("prompts = %d, synthetic = %d, state = %s", len(agent.prompts), len(agent.synthetic), row.State)
-	}
-	result := agent.synthetic[0]
+	result := deliverSynthetic(t, input)
 	if result.Text != "Report ready" || *result.Delivery != gatewayapi.OpencodeSessionInboxDeliveryQueue {
 		t.Fatalf("synthetic = %q via %v", result.Text, *result.Delivery)
 	}
@@ -148,9 +144,9 @@ func TestStepResultSpeaksForItsParticipant(t *testing.T) {
 		t.Fatalf("continuation actor = %+v, want participant %s", actor, input.AuthorID)
 	}
 	metadata := *result.Metadata
-	steps, _ := metadata["agentz.dev/steps"].([]string)
-	attributed := metadata[opencodeInputMetadataKey] == input.ID.String()
-	if !attributed || !slices.Equal(steps, []string{"batch.a", "batch.b"}) {
+	steps, _ := metadata["agentz.dev/steps"].([]any)
+	attributed := metadata[agentexec.InputKey] == input.ID.String()
+	if !attributed || !slices.Equal(steps, []any{"batch.a", "batch.b"}) {
 		t.Fatalf("metadata = %v", metadata)
 	}
 }
@@ -225,7 +221,8 @@ func TestInlineReceiptNeedsTheRecordedToolResult(t *testing.T) {
 // never confirm.
 func TestReceivingChatStepsNeedsTheToolCall(t *testing.T) {
 	service := &Service{}
-	_, apiErr := service.receiveChatSteps(t.Context(), stepTarget{input: uuid.New()}, []string{"b.1"}, new("msg_a"), nil)
+	target := stepTarget{input: gatewaydb.ChatInput{ID: uuid.New()}}
+	_, apiErr := service.receiveChatSteps(t.Context(), target, []string{"b.1"}, new("msg_a"), nil)
 	if apiErr == nil || apiErr.Status != http.StatusBadRequest {
 		t.Fatalf("error = %v, want 400", apiErr)
 	}

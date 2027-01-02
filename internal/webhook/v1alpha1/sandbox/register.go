@@ -19,13 +19,14 @@ package sandbox
 import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 // RegisterWithManager registers the Sandbox webhook with the manager.
-func RegisterWithManager(mgr ctrl.Manager) error {
+func RegisterWithManager(mgr ctrl.Manager, allowed networkpolicy.Destinations) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.Sandbox{}).
-		WithValidator(NewValidator(mgr.GetAPIReader())).
-		WithDefaulter(&Defaulter{}).
+		WithValidator(NewValidator(mgr.GetAPIReader(), allowed)).
+		WithDefaulter(&Defaulter{allowed: allowed}).
 		Complete()
 }

@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+import "internal/runtime/runtimepb/contract.proto";
+import "internal/runtime/runtimepb/workspaces.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+// Observations is served by the observer, which alone owns captured detail.
+service Observations {
+  option (contract) = 1;
+  // Retire closes intake for a workspace, then removes its detail once the
+  // control plane has acknowledged every report. Repeat it until settled.
+  rpc Retire(WorkspaceRef) returns (ObservationRetirement);
+  // Purge removes the detail of one external agent or app in a workspace.
+  rpc Purge(ObservationOwner) returns (google.protobuf.Empty);
+  // Read returns the requested values in order. A stream that ends early leaves
+  // the values it did not finish unknown.
+  rpc Read(ReadObservationsRequest) returns (stream ObservedChunk) {
+    option (bulk) = true;
+  }
+}
+
+message ReadObservationsRequest {
+  WorkspaceRef workspace = 1;
+  repeated ObservedValue values = 2;
+}
+
+// ObservedValue names one value within the content captured with an operation.
+message ObservedValue {
+  enum Kind {
+    TRACE = 0;
+    APP = 1;
+    GUARDRAIL = 2;
+  }
+  enum Field {
+    FIELD_UNSPECIFIED = 0;
+    INPUT_MESSAGES = 1;
+    OUTPUT_MESSAGES = 2;
+    // COMPLETION is the output without its tool calls.
+    COMPLETION = 3;
+    TOOL_ARGUMENTS = 4;
+    TOOL_RESULT = 5;
+    TOOL_ERROR = 6;
+    GUARDRAIL_REQUEST = 7;
+    ERROR_MESSAGE = 8;
+  }
+  Kind kind = 1;
+  bytes trace_id = 2;
+  bytes span_id = 3;
+  // The control plane keeps microseconds, so finer time is ignored.
+  google.protobuf.Timestamp start_time = 4;
+  // The agent UID or client ID the content must belong to. It is empty only
+  // for a guardrail check on an agent.
+  string owner = 5;
+  oneof part {
+    Field field = 6;
+    // The arguments this model response gave a tool call.
+    string tool_call_id = 7;
+    // A tool result this model request carried.
+    ToolResultPosition tool_result = 8;
+  }
+}
+
+message ToolResultPosition {
+  string protocol = 1;
+  int64 ordinal = 2;
+}
+
+message ObservedChunk {
+  // The position of the value in the request.
+  uint32 index = 1;
+  // The cluster no longer has the content. No data follows.
+  bool missing = 2;
+  // JSON, or plain text for an error message.
+  bytes data = 3;
+  bool last = 4;
+}
+
+message ObservationOwner {
+  WorkspaceRef workspace = 1;
+  string client_id = 2;
+}
+
+message ObservationRetirement {
+  bool settled = 1;
+  int64 pending_reports = 2;
+}
+
+// ObservationDetail is the content captured with one operation, as JSON. It is
+// stored compressed on the cluster and never kept by the control plane.
+message ObservationDetail {
+  bytes input_messages = 1;
+  bytes output_messages = 2;
+  bytes tool_arguments = 3;
+  bytes tool_result = 4;
+  bytes tool_error = 5;
+  bytes guardrail_request = 6;
+  // error_message is set only when the control plane has a shortened one.
+  string error_message = 7;
+}

@@ -95,6 +95,21 @@ func TestMetadataUpdatePreservesStoredDefaults(t *testing.T) {
 	}
 }
 
+func TestReservedAgentNames(t *testing.T) {
+	t.Parallel()
+	validator := quotaValidator(t, agentzv1alpha1.TenantSpec{}, 0)
+	for _, name := range []string{"step-executor", "mcp-connection"} {
+		_, err := validator.ValidateCreate(t.Context(), quotaAgent(workspaceNS, name))
+		var status *apierrors.StatusError
+		if !errors.As(err, &status) || !apierrors.IsInvalid(err) {
+			t.Fatalf("ValidateCreate(%q) = %v, want Invalid", name, err)
+		}
+		if causes := status.ErrStatus.Details.Causes; len(causes) != 1 || causes[0].Field != "metadata.name" {
+			t.Errorf("ValidateCreate(%q) causes = %v", name, causes)
+		}
+	}
+}
+
 // TestValidatorRejectsEnvReferences keeps Agent env literal. A reference
 // could hand the Agent any Secret in its namespace.
 func TestValidatorRejectsEnvReferences(t *testing.T) {
@@ -106,7 +121,7 @@ func TestValidatorRejectsEnvReferences(t *testing.T) {
 			Name: "BUCKET",
 			ValueFrom: &corev1.EnvVarSource{
 				SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: "agentz-immutable-skills-bucket"},
+					LocalObjectReference: corev1.LocalObjectReference{Name: "immutable-skills-bucket"},
 					Key:                  "secret-access-key",
 				},
 			},

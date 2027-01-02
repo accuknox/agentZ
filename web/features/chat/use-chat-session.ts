@@ -82,7 +82,8 @@ export function useBackgroundTasks(
   agentName: string,
   resolvedSessionID: string | undefined,
   coding: boolean,
-  messages: SessionMessageInfo[]
+  messages: SessionMessageInfo[],
+  disconnected: boolean
 ) {
   const removed = useSessionRemoved(agentName, workspaceId, resolvedSessionID)
   const enabled = Boolean(resolvedSessionID) && !coding && !removed
@@ -102,17 +103,18 @@ export function useBackgroundTasks(
         return result.data
       },
       refetchInterval: (query) =>
-        query.state.data?.some((item) => !item.completed) ? 1_000 : 60_000,
+        !disconnected && query.state.data?.some((item) => !item.completed) ? 1_000 : 60_000,
     })
   )
   // A delivery stays hidden until classified, and a step result resumes the
   // conversation live. Read each new delivery's classification at once.
+  const classified = new Set(background.data?.map((item) => item.message_id))
   const unclassified = messages
     .filter(
       (message) =>
         message.type === "synthetic" &&
-        agentzMetadata.parse(message.metadata)["agentz.dev/input-id"] !== undefined &&
-        !background.data?.some((item) => item.message_id === message.id)
+        !classified.has(message.id) &&
+        agentzMetadata.parse(message.metadata)["agentz.dev/input-id"] !== undefined
     )
     .map((message) => message.id)
     .join()
@@ -173,9 +175,10 @@ export function useChatHistory(
   resolvedSessionID: string | undefined,
   userId: string | undefined,
   readiness: AgentReadiness,
-  stepsActive = false
+  stepsActive = false,
+  offline = false
 ) {
-  const live = readiness.kind === "idle"
+  const live = !offline && readiness.kind === "idle"
   const threadUserId = userId ?? ""
   const removed = useSessionRemoved(agentName, workspaceId, sessionId)
   const thread = useQuery({
@@ -184,7 +187,7 @@ export function useChatHistory(
     // Cached transcripts show only after a fresh access check from this open.
     refetchOnMount: "always",
   })
-  const accessConfirmed = Boolean(thread.data) && thread.isFetchedAfterMount
+  const accessConfirmed = thread.isSuccess && Boolean(thread.data) && thread.isFetchedAfterMount
   const {
     activeSubagents,
     blocked,
@@ -223,7 +226,8 @@ export function useChatHistory(
       readiness.kind === "unknown" ||
       (!thread.isFetchedAfterMount && !thread.isError) ||
       previewPending
-    if (settling) pane = "hold"
+    if (offline) pane = "transcript"
+    else if (settling) pane = "hold"
     else if (!transcriptShown) pane = "wake"
   } else if (live && wokeHere && !transcriptShown && !sessionUnavailable && !loadError) {
     pane = "wake"

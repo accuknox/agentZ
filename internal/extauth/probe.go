@@ -24,6 +24,7 @@ import (
 
 	internalmcp "github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	mcpconnwebhook "github.com/accuknox/agentz/internal/webhook/v1alpha1/mcpconn"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -89,7 +90,7 @@ func (s *Service) runProbeQueue(ctx context.Context) {
 
 		conn := &agentzv1alpha1.MCPConnection{}
 		err := s.kube.Get(ctx, ctrlclient.ObjectKey{Namespace: s.namespace, Name: name}, conn)
-		if err == nil && conn.DeletionTimestamp.IsZero() {
+		if err == nil && configuration.Live(conn) {
 			outcome := s.probeMCPConnection(ctx, conn)
 			s.probeTimesMu.Lock()
 			s.probeTimes[name] = outcome.lastProbeTime.Time
@@ -112,7 +113,7 @@ func (s *Service) probeMCPConnections(ctx context.Context) error {
 	}
 
 	for _, conn := range list.Items {
-		if !conn.DeletionTimestamp.IsZero() {
+		if !configuration.Live(&conn) {
 			continue
 		}
 		lastProbeTime := time.Time{}
@@ -188,6 +189,9 @@ func (s *Service) probeMCPConnectionOnce(ctx context.Context, conn *agentzv1alph
 		if errors.Is(err, errCredentialUnavailable) {
 			outcome.reason = internalmcp.ReasonCredentialsInvalid
 			outcome.message = "MCP credentials are unavailable"
+			if signIn := signInMessage(err); signIn != "" {
+				outcome.message = signIn
+			}
 		}
 		return outcome
 	}
@@ -205,8 +209,7 @@ func (s *Service) probeMCPConnectionOnce(ctx context.Context, conn *agentzv1alph
 
 	session, err := client.Connect(reqCtx, transport, nil)
 	if err != nil {
-		outcome.reason = classifyProbeError(err, rt.lastStatus)
-		outcome.message = "MCP initialize request failed"
+		outcome.reason, outcome.message = classifyProbeError(err, rt.lastStatus, "MCP initialize request failed")
 		rt.logHTTPExchange(ctx, slog.LevelWarn, "mcp initialize http exchange", slog.String("probe_reason", outcome.reason))
 		return outcome
 	}
@@ -221,8 +224,7 @@ func (s *Service) probeMCPConnectionOnce(ctx context.Context, conn *agentzv1alph
 	if capabilities.Tools != nil {
 		for tool, err := range session.Tools(reqCtx, nil) {
 			if err != nil {
-				outcome.reason = classifyProbeError(err, rt.lastStatus)
-				outcome.message = "MCP tool discovery failed"
+				outcome.reason, outcome.message = classifyProbeError(err, rt.lastStatus, "MCP tool discovery failed")
 				rt.logHTTPExchange(ctx, slog.LevelWarn, "mcp list_tools http exchange", slog.String("probe_reason", outcome.reason))
 				return outcome
 			}
@@ -317,16 +319,13 @@ func (s *Service) probeTransport(ctx context.Context, conn *agentzv1alpha1.MCPCo
 		header.Set(key, value)
 	}
 
+	endpoint, err := url.Parse(conn.Spec.Endpoint.URL)
+	if err != nil {
+		return nil, fmt.Errorf("parse mcp endpoint: %w", err)
+	}
 	base := http.DefaultTransport.(*http.Transport).Clone()
 	base.TLSClientConfig = &tls.Config{InsecureSkipVerify: conn.Spec.Endpoint.InsecureSkipVerify}
-	// This pod may reach OpenBao, so a name that resolves inside the cluster
-	// must not turn the probe into a request to it.
-	dialer := &net.Dialer{
-		Timeout:   30 * time.Second,
-		KeepAlive: 30 * time.Second,
-		Control:   dialPublicOnly,
-	}
-	base.DialContext = dialer.DialContext
+	base.DialContext = dialer(endpoint.Hostname(), s.destinations).DialContext
 
 	return &probeRoundTripper{
 		base:     base,
@@ -359,14 +358,19 @@ func (s *Service) probeToken(ctx context.Context, conn *agentzv1alpha1.MCPConnec
 	return "", nil, fmt.Errorf("mcp connection %q has no supported auth mode: %w", conn.Name, errCredentialUnavailable)
 }
 
-func classifyProbeError(err error, statusCode int) string {
+// classifyProbeError explains a failure to the people who own the connection.
+// It falls back to summary when it cannot say more.
+func classifyProbeError(err error, statusCode int, summary string) (reason, message string) {
 	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
-		return internalmcp.ReasonCredentialsInvalid
+		return internalmcp.ReasonCredentialsInvalid, fmt.Sprintf("The server refused the credential (HTTP %d)", statusCode)
+	}
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return internalmcp.ReasonConnectionUnreachable, "The server's certificate is not trusted or does not match its address"
 	}
 	if isReachabilityError(err) {
-		return internalmcp.ReasonConnectionUnreachable
+		return internalmcp.ReasonConnectionUnreachable, summary
 	}
-	return internalmcp.ReasonProtocolError
+	return internalmcp.ReasonProtocolError, summary
 }
 
 func isReachabilityError(err error) bool {
@@ -399,9 +403,12 @@ func (s *Service) writeMCPProbeStatus(ctx context.Context, probed *agentzv1alpha
 		}
 		conn.Status.LastProbeTime = &outcome.lastProbeTime
 		conn.Status.ToolCatalogReady = outcome.healthy
-		conn.Status.Tools = outcome.tools
-		conn.Status.Prompts = outcome.prompts
-		conn.Status.Resources = outcome.resources
+		// A failed discovery says nothing about which tools the server has.
+		if outcome.healthy {
+			conn.Status.Tools = outcome.tools
+			conn.Status.Prompts = outcome.prompts
+			conn.Status.Resources = outcome.resources
+		}
 		status := metav1.ConditionFalse
 		if outcome.healthy {
 			status = metav1.ConditionTrue
@@ -443,15 +450,20 @@ func setProbeErrorCondition(conn *agentzv1alpha1.MCPConnection, typ, errorReason
 	})
 }
 
-func dialPublicOnly(_, address string, _ syscall.RawConn) error {
-	target, err := netip.ParseAddrPort(address)
-	if err != nil {
-		return err
+// dialer connects to a tenant's host. This pod may reach OpenBao, so a name
+// that resolves to it must not turn a probe into a request to it.
+func dialer(host string, destinations networkpolicy.Destinations) *net.Dialer {
+	return &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			target, err := netip.ParseAddrPort(address)
+			if err != nil {
+				return err
+			}
+			return destinations.CheckDial(host, target)
+		},
 	}
-	if !networkpolicy.IsPublicAddr(target.Addr()) {
-		return fmt.Errorf("mcp endpoint resolves to non-public address %s", target.Addr())
-	}
-	return nil
 }
 
 // RoundTrip adds connection credentials and records the probe response.

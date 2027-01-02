@@ -131,7 +131,7 @@ async function AuthorizeContent({ searchParams }: PageProps<"/oauth/authorize">)
       />
     )
   if (transaction.type === "authorization_code" && transaction.grantId)
-    return <ResumeAuthorization oauthQuery={oauthQuery} />
+    return <ResumeAuthorization key={transaction.id} oauthQuery={oauthQuery} />
   const organizationId =
     transaction.type === "api_key" ? transaction.organizationId : client.agent?.organizationId
   const [organizations, workspaces] = await Promise.all([
@@ -180,6 +180,7 @@ async function AuthorizeContent({ searchParams }: PageProps<"/oauth/authorize">)
   ])
   return (
     <Consent
+      key={transaction.id}
       initialWorkspace={
         client.agent && organizations.length && workspaces.length
           ? {

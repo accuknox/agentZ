@@ -1,3 +1,4 @@
+import { useUnsupported } from "@/components/cluster-features"
 import { Context } from "@/components/ai-elements/context"
 import type { PromptInputMessage } from "@/components/ai-elements/prompt-input"
 import {
@@ -152,6 +153,7 @@ export function ChatControls({
   }
 }) {
   const { agentName, sessionId, coding } = useChatContext()
+  const attachUnsupported = useUnsupported("AgentFiles")
   const { savedDraft, draftKey, draftMessage, composerRef } = draft
   const { queueEdit, editSaving, closeQueueEdit, editStale, saveQueueEdit } = edit
   const {
@@ -240,11 +242,11 @@ export function ChatControls({
         clearOnSubmit={!queueEdit}
         globalDrop
         maxFileSize={chatAttachmentConfig.maxFileSizeBytes}
-        maxFiles={chatAttachmentConfig.maxFileCount}
+        maxFiles={attachUnsupported ? 0 : chatAttachmentConfig.maxFileCount}
         mobile={promptMobile}
         multiple
         onError={(code) => {
-          toast.error(chatAttachmentErrorMessage(code))
+          toast.error(attachUnsupported ?? chatAttachmentErrorMessage(code))
         }}
         delivery={defaultDelivery}
         alternateDelivery={alternateDelivery}
@@ -297,7 +299,7 @@ export function ChatControls({
             placeholder={
               showWakeButton
                 ? `You can message ${agentName} once it's awake`
-                : `Message ${agentName}…`
+                : `Message ${agentName}...`
             }
             // Autosize replays input after programmatic edits, but only typing wakes.
             onInput={(event) => {

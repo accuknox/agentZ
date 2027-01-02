@@ -190,7 +190,8 @@ type MCPConnectionStatus struct {
 	// +optional
 	ToolCatalogReady bool `json:"toolCatalogReady,omitempty"`
 
-	// Tools lists the most recently discovered upstream MCP tools.
+	// Tools lists the upstream MCP tools found by the last successful
+	// discovery. A failed one keeps them.
 	// +optional
 	Tools []MCPConnectionTool `json:"tools,omitempty"`
 

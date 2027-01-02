@@ -80,7 +80,7 @@ export function Browser(props: BrowserProps) {
         <BrowserTabs {...browser} />
         {query.isError && !hasFrame ? (
           <Alert variant="destructive" className="m-3 w-auto">
-            <AlertDescription>Cannot reach the browser. Retrying automatically…</AlertDescription>
+            <AlertDescription>Cannot reach the browser. Retrying automatically...</AlertDescription>
             <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
               Retry
             </Button>
@@ -123,7 +123,7 @@ export function Browser(props: BrowserProps) {
                     ) : null}
                     <span>
                       {streamError?.message ??
-                        (connected ? "Waiting for the page…" : "Connecting…")}
+                        (connected ? "Waiting for the page..." : "Connecting...")}
                     </span>
                     {streamError ? (
                       <Button

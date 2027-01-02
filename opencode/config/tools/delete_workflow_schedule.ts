@@ -25,7 +25,7 @@ export default (ctx: Plugin.Context) =>
   ({
     name: "delete_workflow_schedule",
     description:
-      "Delete a schedule, stopping its future runs and their notifications. The workflow it ran stays saved. To stop runs for a while, pause it with update_workflow_schedule instead.",
+      "Delete a schedule, stopping its future runs and their notifications. The workflow it ran stays saved. To stop runs for a while, pause it with update_workflow_schedule instead. Requires an AgentZ connection.",
     input,
     options: { codemode: false },
     async execute({ name, confirmed }, context) {
@@ -48,6 +48,11 @@ export default (ctx: Plugin.Context) =>
       })
       if (result.error) {
         throw gatewayError(`Deleting workflow schedule ${name}`, result.error)
+      }
+      if (result.response?.status === 202) {
+        return {
+          content: `Saved the deletion of workflow schedule ${name}. The cluster has not applied it yet, so the schedule can still start runs until it does.`,
+        }
       }
       return { content: `Deleted workflow schedule ${name}.` }
     },

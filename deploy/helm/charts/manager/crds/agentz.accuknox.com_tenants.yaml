@@ -192,6 +192,15 @@ spec:
                 - query
                 - widgetsPerDashboard
                 type: object
+              experimental:
+                description: Experimental enables features that are disabled by default.
+                properties:
+                  byoc:
+                    description: |-
+                      BYOC allows new cluster registrations and self-hosted General workspaces.
+                      Turning it off preserves access to existing clusters and workspaces.
+                    type: boolean
+                type: object
               guardrails:
                 description: Guardrails configures the mandatory organization baseline and audit controls.
                 properties:

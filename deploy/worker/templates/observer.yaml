@@ -1,0 +1,222 @@
+{{- if .Values.manager.enabled }}
+{{- $name := include "worker.observerName" . }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-observer
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["agents", "installations"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["tenants", "workspaces"]
+    verbs: ["get"]
+  # Names the destinations of network activity.
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["list"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["list"]
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-observer
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-observer
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+  annotations:
+    # A reinstalled worker keeps its history and unsent reports.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: ["ReadWriteOncePod"]
+  {{- with .Values.observer.volume.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.observer.volume.size }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: observer
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: otlp-grpc
+      port: {{ .Values.manager.config.agentgatewayTraceServicePort }}
+      targetPort: otlp-grpc
+    - name: app-grpc
+      port: {{ .Values.manager.config.delegationTracePort }}
+      targetPort: app-grpc
+    - name: grpc
+      port: 8092
+      targetPort: grpc
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: observer
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  enableDefaultDeny: {ingress: true, egress: false}
+  ingress:
+    # Agents cannot submit gateway observations, even with forged attributes.
+    - fromEntities: [all]
+      toPorts:
+        - ports: [{port: "4317", protocol: TCP}]
+    # Agent metadata can carry gateway labels. The controller overwrites its app
+    # name and agent identity, so both must distinguish Pods from gateways.
+    - fromEndpoints:
+        {{- range $gateway := list "inference" "mcp" }}
+        - matchLabels:
+            k8s:io.cilium.k8s.namespace.labels.app.kubernetes.io/managed-by: agentz
+            k8s:io.cilium.k8s.policy.serviceaccount: {{ $gateway }}
+            k8s:gateway.networking.k8s.io/gateway-name: {{ $gateway }}
+            k8s:app.kubernetes.io/name: {{ $gateway }}
+          matchExpressions:
+            - key: k8s:agentz.accuknox.com/agent
+              operator: DoesNotExist
+        {{- end }}
+      toPorts:
+        - ports: [{port: "4318", protocol: TCP}]
+    - fromEndpoints:
+        - matchLabels:
+            app.kubernetes.io/name: worker
+            app.kubernetes.io/instance: {{ .Release.Name }}
+      toPorts:
+        - ports: [{port: "8092", protocol: TCP}]
+    - fromEntities: [host]
+      toPorts:
+        - ports: [{port: "8092", protocol: TCP}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+    app.kubernetes.io/name: observer
+spec:
+  # The volume has one writer, so a new pod waits for the old one to leave.
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: observer
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        {{- include "worker.labels" . | nindent 8 }}
+        app.kubernetes.io/name: observer
+    spec:
+      serviceAccountName: {{ $name }}
+      enableServiceLinks: false
+      {{- with .Values.global.controlPlane.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.manager.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: observer
+          image: {{ include "worker.image" (dict "image" .Values.manager.image "chart" .Chart) | quote }}
+          imagePullPolicy: {{ .Values.manager.image.pullPolicy }}
+          command: ["/agentz"]
+          args:
+            - worker
+            - observe
+            - --capacity={{ .Values.observer.volume.size }}
+            - --retention={{ .Values.observer.retention }}
+            - --caller-service-account={{ include "worker.runtimeName" . }}
+            - --otlp-app-grpc-addr=:4318
+            {{- with .Values.preflight.monitoring.kubeArmorRelay }}
+            - --kubearmor-relay-addr={{ . }}
+            {{- end }}
+            {{- with .Values.preflight.monitoring.hubbleRelay }}
+            - --hubble-relay-addr={{ . }}
+            {{- end }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - name: otlp-grpc
+              containerPort: 4317
+            - name: app-grpc
+              containerPort: 4318
+            - name: grpc
+              containerPort: 8092
+          livenessProbe:
+            grpc: {port: 8092}
+          readinessProbe:
+            grpc: {port: 8092}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.observer.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/agentz/observer
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $name }}
+      {{- toYaml (pick .Values.global.controlPlane "nodeSelector" "tolerations") | nindent 6 }}
+{{- end }}

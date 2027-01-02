@@ -17,6 +17,7 @@ limitations under the License.
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,6 +42,8 @@ type blocker struct {
 	reason  string
 	message string
 	failed  bool
+	// hold leaves every pod in place, because the storage would not survive them.
+	hold bool
 }
 
 // updateAgentStatus records the Agent's conditions and reports whether it is
@@ -81,7 +84,8 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 		ready, degraded := agentzv1alpha1.ConditionTypeReady, agentzv1alpha1.ConditionTypeDegraded
 		progressing := agentzv1alpha1.ConditionTypeProgressing
 		yes, no := metav1.ConditionTrue, metav1.ConditionFalse
-		// Only a wake from sleep reads as Waking. Rollouts keep their own reasons.
+		// Only a wake from sleep reads as Waking. Rollouts keep their own reasons
+		// until no node takes their pods.
 		lastReady := apimeta.FindStatusCondition(agt.Status.Conditions, ready.String())
 		var lastReason string
 		if lastReady != nil {
@@ -106,11 +110,11 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 			set(progressing, yes, agentzv1alpha1.ReasonDeploymentCreating, "Waiting for deployment to be created")
 			set(ready, no, agentzv1alpha1.ReasonDeploymentNotReady, "Deployment has not been created yet")
 			set(degraded, no, agentzv1alpha1.ReasonDeploymentCreating, "Agent is being created")
-		case dep.Status.ReadyReplicas > 0:
+		case dep.Status.ReadyReplicas > 0 && (!r.CustomerCluster || rolledOut(dep)):
 			set(ready, yes, agentzv1alpha1.ReasonDeploymentReady, "Agent deployment is ready")
 			set(progressing, no, agentzv1alpha1.ReasonDeploymentReady, "Agent deployment is ready")
 			set(degraded, no, agentzv1alpha1.ReasonDeploymentReady, "Agent deployment is healthy")
-		case wasAsleep:
+		default:
 			pods := &corev1.PodList{}
 			err := r.List(ctx, pods, client.InNamespace(agt.Namespace), client.MatchingLabels(selectorLabels(agt)))
 			if err != nil {
@@ -122,27 +126,40 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 				return fmt.Errorf("list sinjector pods: %w", err)
 			}
 			failed := agt.Status.FailedWake() != ""
-			progress, cause := wakeProgress(pods.Items, sinjectorPods.Items, failed, time.Now())
+			progress, shortage, cause := wakeProgress(pods.Items, sinjectorPods.Items, failed, time.Now())
 			waking = progress != agentzv1alpha1.ReasonWakeFailed
+			if !wasAsleep && !failed && shortage == "" {
+				waking = progress == agentzv1alpha1.ReasonScheduling
+				set(ready, no, agentzv1alpha1.ReasonDeploymentNotReady, "Waiting for agent pods to become ready")
+				set(progressing, yes, agentzv1alpha1.ReasonDeploymentUpdating, "Waiting for deployment rollout")
+				set(degraded, no, agentzv1alpha1.ReasonDeploymentUpdating, "Agent deployment is progressing")
+				break
+			}
 			message, progressState, degradedState := "Agent is waking up", yes, no
-			if !waking {
-				message, progressState, degradedState = "Agent could not wake up", no, yes
-				if !failed {
-					slog.WarnContext(ctx, "Agent wake failed",
-						slog.String("namespace", agt.Namespace), slog.String("agent", agt.Name), slog.String("cause", cause))
-				}
+			switch {
+			case waking:
+			case failed:
+				// The failure keeps the cause it was first reported with.
+				message = apimeta.FindStatusCondition(agt.Status.Conditions, degraded.String()).Message
+				progressState, degradedState = no, yes
+			default:
+				message, progressState, degradedState = cmp.Or(shortage, "Agent could not wake up"), no, yes
+				slog.WarnContext(ctx, "Agent start failed",
+					slog.String("namespace", agt.Namespace), slog.String("agent", agt.Name), slog.String("cause", cause))
 			}
 			set(ready, no, agentzv1alpha1.ReasonWaking, message)
 			set(progressing, progressState, progress, message)
 			set(degraded, degradedState, progress, message)
-		default:
-			set(ready, no, agentzv1alpha1.ReasonDeploymentNotReady, "Waiting for agent pods to become ready")
-			set(progressing, yes, agentzv1alpha1.ReasonDeploymentUpdating, "Waiting for deployment rollout")
-			set(degraded, no, agentzv1alpha1.ReasonDeploymentUpdating, "Agent deployment is progressing")
 		}
 		return ctrlutil.PatchStatus(ctx, r.Client, agt, &agt.Status, status)
 	})
 	return waking, err
+}
+
+// rolledOut reports whether dep's pod runs its current spec. Until then a ready
+// replica is the outgoing pod, which Recreate stops first.
+func rolledOut(dep *appsv1.Deployment) bool {
+	return dep.Status.ObservedGeneration >= dep.Generation && dep.Status.UpdatedReplicas > 0
 }
 
 func (r *Reconciler) setDegradedStatus(ctx context.Context, key types.NamespacedName, gen int64, recErr error) error {

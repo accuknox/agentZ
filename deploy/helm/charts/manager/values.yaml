@@ -1,6 +1,6 @@
 global:
   # Operator-managed application credentials in the release namespace.
-  secretName: agentz
+  secretName: credentials
 
 enabled: true
 
@@ -183,6 +183,8 @@ config:
   agentImage: ""
   # agentNixStoreSize sizes the claim of Agents that set no nixStoreSize.
   agentNixStoreSize: 5Gi
+  # worker runs the manager on a customer cluster. Set by the worker chart.
+  worker: false
   # gatewayURL is required for standalone installs. Umbrella installs default
   # to the bundled gateway Service.
   gatewayURL: ""

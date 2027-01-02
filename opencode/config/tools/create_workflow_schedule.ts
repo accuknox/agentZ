@@ -10,6 +10,7 @@ import {
   zCreateWorkflowScheduleRequest,
   zWorkflowName,
 } from "../lib/gateway"
+import { operationID } from "../lib/operation"
 import { describeSchedule, runAtInstant, sameTiming, savePromptWorkflow } from "../lib/schedule"
 import { listSchedules, runInputArgs, runInputs } from "../lib/workflow"
 
@@ -58,7 +59,7 @@ const input = z.object({
 export default {
   name: "create_workflow_schedule",
   description:
-    "Schedule work to run unattended, by cron or once at a set time. Results, failures and skipped runs are posted to this conversation, except runs that stay quiet. Give one of prompt or workflow_name, and one of schedule or run_at. Returns the saved schedule with its next run.",
+    "Schedule work to run unattended, by cron or once at a set time. Results, failures and skipped runs are posted to this conversation, except runs that stay quiet. Give one of prompt or workflow_name, and one of schedule or run_at. Returns the saved schedule with its next run. Requires an AgentZ connection.",
   input,
   options: { codemode: false },
   async execute(
@@ -74,11 +75,12 @@ export default {
     await context.progress({ title: `Create schedule ${name}` })
     const workflowName = workflow_name ?? name
     if (prompt) {
-      await savePromptWorkflow(name, prompt, context.signal)
+      await savePromptWorkflow(name, prompt, context)
     }
     const hasInputs = args.inputs !== undefined || args.arbitrary_json !== undefined
     const runAt = run_at ? runAtInstant(run_at, time_zone).toISOString() : undefined
     const result = await createWorkflowSchedule({
+      headers: { "Idempotency-Key": operationID(context, "create_workflow_schedule") },
       path: { agentName: agentName(), workflowName },
       body: {
         context_session_id: context.sessionID,
@@ -119,6 +121,7 @@ export default {
     const lines = ["Saved schedule:", describeSchedule(saved, context.sessionID)]
     if (run_now && !startedBefore) {
       const run = await createWorkflowRun({
+        headers: { "Idempotency-Key": operationID(context, "run_workflow_schedule") },
         path: { agentName: agentName(), workflowName, scheduleName: name },
         signal: context.signal,
       })

@@ -22,7 +22,7 @@ import {
 import { AdministrationState } from "@/components/administration"
 import { TokenTablePagination } from "@/components/table-pagination"
 import type { FormState } from "@/data/types"
-import type { Route } from "next"
+import { targetHref } from "@/lib/resource-target"
 import { useServerSorting } from "@/lib/use-token-pagination"
 
 const layout = {
@@ -61,6 +61,7 @@ export function SandboxTable({
   showOrganization,
   sort,
   scope,
+  target,
 }: {
   basePath: string
   canCreate?: boolean
@@ -70,13 +71,15 @@ export function SandboxTable({
   showOrganization: boolean
   sort?: { by: ResourceSortByQuery; order: SortOrderQuery }
   scope?: GatewayScope
+  /** Kept in every link, so a row opens on the cluster it was listed from. */
+  target?: string
 }) {
   "use no memo"
 
   const sandboxes = page?.sandboxes ?? []
   const building = sandboxes
-    .filter((sandbox) => sandbox.environment.state === "building")
-    .map(resourceKey)
+    .filter((sandbox) => sandbox.state === "saved" || sandbox.state === "applying")
+    .map((sandbox) => [resourceKey(sandbox), sandbox.state] as const)
   useRefreshWhenSettled({
     interval: 5000,
     pending: building.length > 0,
@@ -84,13 +87,14 @@ export function SandboxTable({
     settled: async (signal) => {
       const result = await listSandboxes({
         ...browserCall(scope, signal),
-        query,
+        query: { ...query, allow_summary: true },
       })
       if (result.error) throw new Error(result.error.message)
-      return !result.data.sandboxes.some(
-        (sandbox) =>
-          building.includes(resourceKey(sandbox)) && sandbox.environment.state === "building"
+      if (result.data.summaries) return true
+      const current = new Map(
+        result.data.sandboxes.map((sandbox) => [resourceKey(sandbox), sandbox.state] as const)
       )
+      return building.some(([key, state]) => current.get(key) !== state)
     },
   })
 
@@ -106,8 +110,8 @@ export function SandboxTable({
   })
 
   const columns = React.useMemo(
-    () => createSandboxColumns(basePath, deleteSandboxAction, showOrganization),
-    [basePath, deleteSandboxAction, showOrganization]
+    () => createSandboxColumns(basePath, deleteSandboxAction, showOrganization, target),
+    [basePath, deleteSandboxAction, showOrganization, target]
   )
   const table = useTable({
     data: sandboxes,
@@ -135,7 +139,7 @@ export function SandboxTable({
       pagination={page ? <TokenTablePagination nextPageToken={page.nextPageToken} /> : undefined}
       rowHref={(sandbox) =>
         sandbox.can_modify
-          ? (`${basePath}/update/${encodeURIComponent(sandbox.name)}` as Route)
+          ? targetHref(`${basePath}/update/${encodeURIComponent(sandbox.name)}`, target)
           : undefined
       }
       rows={sandboxes}

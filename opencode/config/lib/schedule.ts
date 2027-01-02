@@ -1,3 +1,5 @@
+import type { ToolContext } from "@opencode/plugin/promise/tool"
+
 import {
   agentName,
   createWorkflow,
@@ -6,6 +8,7 @@ import {
   type Workflow,
   type WorkflowSchedule,
 } from "./gateway"
+import { operationID } from "./operation"
 import { listSchedules } from "./workflow"
 
 const promptGoal = "Carry out the instructions and report the result."
@@ -60,7 +63,6 @@ function zoneOffset(instant: number, timeZone: string) {
   return wall - Math.floor(instant / 1000) * 1000
 }
 
-/** A time as people in timeZone read it, such as "Mon, 22 Dec 2026, 17:00 Asia/Kolkata". */
 /**
  * Whether a saved schedule has the timing a create request asked for, so a retry after a lost
  * response can adopt it. runAt is an ISO instant. A schedule saved without a zone uses UTC.
@@ -81,6 +83,7 @@ export function sameTiming(
   )
 }
 
+/** A time as people in timeZone read it, such as "Mon, 22 Dec 2026, 17:00 Asia/Kolkata". */
 export function localTime(time: string | Date, timeZone = "UTC") {
   const options = {
     weekday: "short",
@@ -116,11 +119,17 @@ export function describeSchedule(schedule: WorkflowSchedule, sessionID?: string)
         ? "posted to this conversation"
         : "posted to another conversation"
   }
-  return [
+  const lines = [
     `- ${schedule.name}: runs workflow ${schedule.workflow_name} ${timing}`,
     `  paused: ${schedule.suspend}, next run: ${next}, results: ${delivery}`,
     `  timeout_seconds: ${schedule.timeout_seconds}, inputs: ${JSON.stringify(schedule.inputs)}`,
-  ].join("\n")
+  ]
+  if (schedule.pending_change) {
+    lines.push(
+      `  the requested ${schedule.pending_change.action} has not reached the cluster yet, so runs still follow the settings above`
+    )
+  }
+  return lines.join("\n")
 }
 
 function promptWorkflow(name: string, prompt: string) {
@@ -129,7 +138,7 @@ function promptWorkflow(name: string, prompt: string) {
   return {
     workflow_name: name,
     title: title.charAt(0).toUpperCase() + title.slice(1),
-    summary: firstLine.length > 200 ? `${firstLine.slice(0, 199)}…` : firstLine,
+    summary: firstLine.length > 200 ? `${firstLine.slice(0, 199)}...` : firstLine,
     nodes: [
       {
         name: "task",
@@ -143,7 +152,7 @@ function promptWorkflow(name: string, prompt: string) {
 }
 
 /** Whether a prompt schedule saved workflow, rather than someone building it by hand. */
-export function isPromptWorkflow(workflow: Workflow) {
+function isPromptWorkflow(workflow: Workflow) {
   return (
     workflow.nodes.length === 1 &&
     workflow.edges.length === 0 &&
@@ -155,9 +164,15 @@ export function isPromptWorkflow(workflow: Workflow) {
  * Saves prompt as the one-node workflow named name. A retry after a lost response finds the same
  * workflow and reuses it. Any other workflow of that name is a conflict.
  */
-export async function savePromptWorkflow(name: string, prompt: string, signal: AbortSignal) {
+export async function savePromptWorkflow(name: string, prompt: string, context: ToolContext) {
+  const { signal } = context
   const body = promptWorkflow(name, prompt)
-  const created = await createWorkflow({ path: { agentName: agentName() }, body, signal })
+  const created = await createWorkflow({
+    headers: { "Idempotency-Key": operationID(context, "create_prompt") },
+    path: { agentName: agentName() },
+    body,
+    signal,
+  })
   if (created.data) return
   if (created.response?.status !== 409) {
     throw gatewayError(`Saving the prompt of schedule ${name}`, created.error)
@@ -171,7 +186,7 @@ export async function savePromptWorkflow(name: string, prompt: string, signal: A
     // A deleted prompt schedule leaves its workflow behind. Take it over rather than run its old prompt.
     const schedules = await listSchedules(signal)
     if (!schedules.some((schedule) => schedule.workflow_name === name)) {
-      await replacePrompt(name, prompt, signal)
+      await replacePrompt(name, prompt, context)
       return
     }
   }
@@ -181,7 +196,8 @@ export async function savePromptWorkflow(name: string, prompt: string, signal: A
 }
 
 /** Replaces the prompt of a prompt workflow, keeping the rest of its definition. */
-export async function replacePrompt(name: string, prompt: string, signal: AbortSignal) {
+export async function replacePrompt(name: string, prompt: string, context: ToolContext) {
+  const { signal } = context
   const path = { agentName: agentName(), workflowName: name }
   const current = await getWorkflow({ path, signal })
   if (!current.data) {
@@ -195,6 +211,7 @@ export async function replacePrompt(name: string, prompt: string, signal: AbortS
   }
   const { workflow_name, title, inputs, arbitrary_json } = current.data
   const result = await createWorkflow({
+    headers: { "Idempotency-Key": operationID(context, "replace_prompt") },
     path: { agentName: agentName() },
     body: {
       replace: true,

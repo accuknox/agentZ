@@ -46,6 +46,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { GuardrailSheetSkeleton } from "./guardrail-sheet-skeleton"
+import { unconfirmedSave, useAttempt } from "@/hooks/use-attempt"
 import dynamic from "next/dynamic"
 import { useForm, useWatch, useFieldArray } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
@@ -75,6 +76,7 @@ export function PolicyEditor(props: PolicyEditorProps) {
   } = props
 
   const id = useId()
+  const attempt = useAttempt()
   const router = useRouter()
   const searchParams = useSearchParams()
   const [name] = useState(
@@ -198,11 +200,15 @@ export function PolicyEditor(props: PolicyEditorProps) {
                     )
                     return { ...check, regex: { ...check.regex, patterns } }
                   })
-                  const result = await saveGuardrailPolicyAction(
-                    scope,
-                    { ...draft, checks },
-                    policy !== undefined
-                  )
+                  const body = { ...draft, checks }
+                  const result = await saveGuardrailPolicyAction(scope, body, {
+                    operation: attempt(body),
+                    revision: policy?.revision,
+                  }).catch(() => undefined)
+                  if (!result) {
+                    setError(unconfirmedSave)
+                    return
+                  }
                   if (result.error) {
                     setError(result.error.message)
                     return
@@ -375,7 +381,7 @@ export function PolicyEditor(props: PolicyEditorProps) {
               <LoadingButton
                 disabled={!checks.length}
                 pending={pending}
-                pendingLabel="Saving…"
+                pendingLabel="Saving..."
                 type="submit"
               >
                 <Save data-icon="inline-start" />

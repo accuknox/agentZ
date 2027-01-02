@@ -176,10 +176,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 			}
 			parameters.Spec.Resources = r.ProxyResources.DeepCopy()
 			parameters.Spec.Deployment = proxyDeployment
-			parameters.Spec.Env = slices.DeleteFunc(parameters.Spec.Env, func(variable corev1.EnvVar) bool {
-				return variable.Name == batchSizeEnv
-			})
-			parameters.Spec.Env = append(parameters.Spec.Env, corev1.EnvVar{Name: batchSizeEnv, Value: "1"})
+			ctrlutil.SetGatewayEnv(parameters, corev1.EnvVar{Name: batchSizeEnv, Value: "1"})
 			return nil
 		})
 		if err != nil {
@@ -240,11 +237,12 @@ func (r *ExtAuthRuntimeReconciler) removeDelegation(ctx context.Context, namespa
 			index := slices.IndexFunc(parameters.Spec.Env, func(variable corev1.EnvVar) bool {
 				return variable.Name == batchSizeEnv && variable.Value == "1"
 			})
-			if index >= 0 {
+			switch {
+			case index < 0:
+			case original.Batch != nil:
+				parameters.Spec.Env[index] = *original.Batch
+			default:
 				parameters.Spec.Env = slices.Delete(parameters.Spec.Env, index, index+1)
-				if original.Batch != nil {
-					parameters.Spec.Env = append(parameters.Spec.Env, *original.Batch)
-				}
 			}
 			delete(parameters.Annotations, delegationParametersAnnotation)
 		}

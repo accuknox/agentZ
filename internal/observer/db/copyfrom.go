@@ -92,6 +92,43 @@ func (q *Queries) InsertNetworkEvents(ctx context.Context, arg []InsertNetworkEv
 	return q.db.CopyFrom(ctx, []string{"observer_network_events"}, []string{"tenant_namespace", "agent_name", "event_time", "pod_namespace", "pod_name", "destination_domain", "destination_ip", "destination_port", "protocol", "action", "source"}, &iteratorForInsertNetworkEvents{rows: arg})
 }
 
+// iteratorForInsertObserverGaps implements pgx.CopyFromSource.
+type iteratorForInsertObserverGaps struct {
+	rows                 []InsertObserverGapsParams
+	skippedFirstNextCall bool
+}
+
+func (r *iteratorForInsertObserverGaps) Next() bool {
+	if len(r.rows) == 0 {
+		return false
+	}
+	if !r.skippedFirstNextCall {
+		r.skippedFirstNextCall = true
+		return true
+	}
+	r.rows = r.rows[1:]
+	return len(r.rows) > 0
+}
+
+func (r iteratorForInsertObserverGaps) Values() ([]interface{}, error) {
+	return []interface{}{
+		r.rows[0].TenantNamespace,
+		r.rows[0].AgentName,
+		r.rows[0].Kind,
+		r.rows[0].StartedAt,
+		r.rows[0].EndedAt,
+		r.rows[0].Dropped,
+	}, nil
+}
+
+func (r iteratorForInsertObserverGaps) Err() error {
+	return nil
+}
+
+func (q *Queries) InsertObserverGaps(ctx context.Context, arg []InsertObserverGapsParams) (int64, error) {
+	return q.db.CopyFrom(ctx, []string{"observer_gaps"}, []string{"tenant_namespace", "agent_name", "kind", "started_at", "ended_at", "dropped"}, &iteratorForInsertObserverGaps{rows: arg})
+}
+
 // iteratorForInsertProcessEvents implements pgx.CopyFromSource.
 type iteratorForInsertProcessEvents struct {
 	rows                 []InsertProcessEventsParams

@@ -235,10 +235,28 @@ export async function changeOAuthApplication(
 }
 
 /** getApplicationGuardrails limits policy assignments to superadmins of the application's organization. */
-export async function getApplicationGuardrails(organizationId: string, clientId: string) {
+export async function getApplicationGuardrails(
+  organizationId: string,
+  clientId: string,
+  installationId?: string
+) {
   const session = await getAuthSession()
   if (!session || !(await isActiveSuperadmin(getDB(), organizationId, session.session.user.id)))
     return
+  if (installationId !== undefined) {
+    if (!z.uuid().safeParse(installationId).success) return
+    const [cluster] = await getDB()
+      .select({ id: schema.installations.id })
+      .from(schema.installations)
+      .where(
+        and(
+          eq(schema.installations.id, installationId),
+          eq(schema.installations.organizationId, organizationId),
+          isNull(schema.installations.deletedAt)
+        )
+      )
+    if (!cluster) return
+  }
   const [application] = await getDB()
     .select({
       policies: schema.applicationGuardrails.policies,
@@ -251,7 +269,12 @@ export async function getApplicationGuardrails(organizationId: string, clientId:
     )
     .leftJoin(
       schema.applicationGuardrails,
-      eq(schema.applicationGuardrails.clientId, schema.oauthClients.clientId)
+      and(
+        eq(schema.applicationGuardrails.clientId, schema.oauthClients.clientId),
+        installationId
+          ? eq(schema.applicationGuardrails.installationId, installationId)
+          : isNull(schema.applicationGuardrails.installationId)
+      )
     )
     .where(
       and(

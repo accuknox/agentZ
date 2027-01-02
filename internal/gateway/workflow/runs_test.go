@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"slices"
@@ -9,12 +10,13 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -34,9 +36,7 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 			Spec: agentzv1alpha1.WorkflowRunSpec{
 				AgentName:    "agent",
 				WorkflowName: "triage",
-				Definition: apiextensionsv1.JSON{
-					Raw: []byte(`{"nodes":[{"name":"fetch"},{"name":"branch"},{"name":"report"},{"name":"notify"}]}`),
-				},
+				NodeNames:    []string{"fetch", "branch", "report", "notify"},
 			},
 		}
 		mutate(run)
@@ -70,7 +70,7 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 			run.Labels = map[string]string{
 				agentzv1alpha1.WorkflowRunLabelEvaluation: "evaluation-1",
 			}
-			run.Spec.Definition.Raw = []byte(`{"nodes":[{"name":"fetch"},{"name":"report"}]}`)
+			run.Spec.NodeNames = []string{"fetch", "report"}
 			run.Status.Nodes = []agentzv1alpha1.WorkflowRunNodeStatus{
 				{Name: "fetch", Phase: agentzv1alpha1.WorkflowRunNodePhaseSucceeded},
 			}
@@ -83,7 +83,8 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 
 	list := func(params gatewayapi.ListWorkflowRunsParams) []gatewayapi.WorkflowRunSummary {
 		t.Helper()
-		runs, _, err := ListRuns(t.Context(), k8s, "tenant", "agent", "triage", params, 50, 0, nil)
+		undelivered := func(d *agentzv1alpha1.WorkflowDelivery) bool { return d == nil }
+		runs, _, err := ListRuns(t.Context(), k8s, "tenant", "agent", "triage", params, 50, 0, undelivered)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -218,7 +219,7 @@ func TestCancelRun(t *testing.T) {
 	ctx := t.Context()
 
 	for range 2 {
-		if err := CancelRun(ctx, k8s, "tenant", "active", "ada", "Canceled by Ada"); err != nil {
+		if err := CancelRun(ctx, k8s, run("active", ""), "ada", "Canceled by Ada"); err != nil {
 			t.Fatalf("cancel active run: %v", err)
 		}
 	}
@@ -238,7 +239,7 @@ func TestCancelRun(t *testing.T) {
 		t.Fatalf("session abort is not pending: %+v", canceled.Status.Conditions)
 	}
 
-	err = CancelRun(ctx, k8s, "tenant", "done", "ada", "Canceled by Ada")
+	err = CancelRun(ctx, k8s, run("done", ""), "ada", "Canceled by Ada")
 	if !errors.Is(err, ErrWorkflowRunTerminal) {
 		t.Fatalf("cancel finished run: %v, want ErrWorkflowRunTerminal", err)
 	}
@@ -261,9 +262,7 @@ func TestPatchRunNodeStatusSkipped(t *testing.T) {
 		Spec: agentzv1alpha1.WorkflowRunSpec{
 			AgentName:    "agent",
 			WorkflowName: "triage",
-			Definition: apiextensionsv1.JSON{
-				Raw: []byte(`{"nodes":[{"name":"classify"},{"name":"escalate"},{"name":"reply"}]}`),
-			},
+			NodeNames:    []string{"classify", "escalate", "reply"},
 		},
 		Status: agentzv1alpha1.WorkflowRunStatus{Phase: agentzv1alpha1.WorkflowRunPhaseRunning},
 	}
@@ -323,8 +322,9 @@ func TestRetriedDirectRunReturnsFirstRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		&agentzv1alpha1.Agent{
-			ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "tenant"},
+		&agentzv1alpha1.Workflow{
+			ObjectMeta: metav1.ObjectMeta{Name: "agent.triage", Namespace: "tenant", UID: "workflow"},
+			Spec:       agentzv1alpha1.WorkflowSpec{AgentName: "agent", WorkflowName: "triage"},
 		},
 	).Build()
 	start := func(key, inputs string) string {
@@ -352,6 +352,84 @@ func TestRetriedDirectRunReturnsFirstRun(t *testing.T) {
 	}
 	if len(runs.Items) != 4 {
 		t.Fatalf("%d runs, want 4", len(runs.Items))
+	}
+}
+
+// TestRetriedScheduledRunReturnsFirstRun replays a schedule's Run now whose
+// response was lost, through an edit and a replacement of the schedule.
+func TestRetriedScheduledRunReturnsFirstRun(t *testing.T) {
+	ctx := t.Context()
+	schedule := &agentzv1alpha1.WorkflowSchedule{
+		ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: "tenant", UID: "first"},
+		Spec: agentzv1alpha1.WorkflowScheduleSpec{
+			AgentName:      "agent",
+			WorkflowName:   "triage",
+			TimeoutSeconds: 60,
+		},
+	}
+	lost := errors.New("connection lost")
+	loseReply := true
+	k8s := fake.NewClientBuilder().WithScheme(scheduleScheme(t)).WithObjects(schedule).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+			err := c.Create(ctx, obj, opts...)
+			if loseReply && err == nil {
+				loseReply = false
+				return lost
+			}
+			return err
+		},
+	}).Build()
+	runs := func() []agentzv1alpha1.WorkflowRun {
+		t.Helper()
+		list := &agentzv1alpha1.WorkflowRunList{}
+		if err := k8s.List(ctx, list); err != nil {
+			t.Fatal(err)
+		}
+		return list.Items
+	}
+	start := func(key string) string {
+		t.Helper()
+		run, err := CreateScheduledRun(ctx, k8s, "tenant", "agent", "triage", "nightly", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run.Name
+	}
+
+	_, err := CreateScheduledRun(ctx, k8s, "tenant", "agent", "triage", "nightly", "agent\ncall-1")
+	if !errors.Is(err, lost) {
+		t.Fatalf("start = %v, want the lost reply", err)
+	}
+	key := types.NamespacedName{Namespace: "tenant", Name: "nightly"}
+	if err := k8s.Get(ctx, key, schedule); err != nil {
+		t.Fatal(err)
+	}
+	schedule.Spec.TimeoutSeconds = 90
+	if err := k8s.Update(ctx, schedule); err != nil {
+		t.Fatal(err)
+	}
+	first := start("agent\ncall-1")
+	if got := runs(); len(got) != 1 || got[0].Name != first || got[0].Spec.TimeoutSeconds != 60 {
+		t.Fatalf("runs after a retry = %+v, want only %s with its first settings", got, first)
+	}
+	_, err = CreateScheduledRun(ctx, k8s, "tenant", "agent", "other", "nightly", "agent\ncall-1")
+	if !errors.Is(err, ErrWorkflowRunScopeMismatch) {
+		t.Fatalf("key reused for another workflow = %v", err)
+	}
+	a, b, c := start("agent\ncall-2"), start(""), start("")
+	if a == first || b == c || len(runs()) != 4 {
+		t.Fatalf("separate starts = %s, %s and %s with %d runs", a, b, c, len(runs()))
+	}
+
+	if err := k8s.Delete(ctx, schedule); err != nil {
+		t.Fatal(err)
+	}
+	schedule.UID, schedule.ResourceVersion = "second", ""
+	if err := k8s.Create(ctx, schedule); err != nil {
+		t.Fatal(err)
+	}
+	if replaced := start("agent\ncall-1"); replaced == first {
+		t.Fatal("a replacement schedule returned a run of the schedule it replaced")
 	}
 }
 

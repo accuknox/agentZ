@@ -35,12 +35,12 @@ import (
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/resources"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	resourcescope "github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 const (
-	extAuthLabelName       = "agentz-extauth"
 	extAuthTokenPath       = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 	extAuthReplicas  int32 = 2
 )
@@ -51,6 +51,7 @@ var extAuthPolicyTemplate string
 var extAuthPolicy = template.Must(template.New("extauth-policy").Parse(extAuthPolicyTemplate))
 
 type extAuthPolicyData struct {
+	DiscoveryPaths        []string
 	MCPDataPath           string
 	MCPMetadataPath       string
 	InferenceDataPath     string
@@ -77,6 +78,7 @@ type extAuthScope struct {
 // namespace that has MCP or subscription-inference consumers.
 type ExtAuthRuntimeReconciler struct {
 	client.Client
+	APIReader               client.Reader
 	Bao                     *baoapi.Client
 	ControllerImage         string
 	OpenBaoAddr             string
@@ -86,6 +88,7 @@ type ExtAuthRuntimeReconciler struct {
 	TraceBackend            sandboxcontroller.TraceBackend
 	Resources               corev1.ResourceRequirements
 	ProxyResources          corev1.ResourceRequirements
+	Destinations            networkpolicy.Destinations
 	Tiers                   resources.Tiers
 }
 
@@ -143,7 +146,7 @@ func (r *ExtAuthRuntimeReconciler) runtimeNeeded(ctx context.Context, ns string)
 		return false, err
 	}
 	for _, sandbox := range sandboxes.Items {
-		if sandbox.DeletionTimestamp.IsZero() {
+		if configuration.Live(&sandbox) {
 			return true, nil
 		}
 	}
@@ -152,7 +155,7 @@ func (r *ExtAuthRuntimeReconciler) runtimeNeeded(ctx context.Context, ns string)
 		return false, fmt.Errorf("list mcp connections for ext auth runtime: %w", err)
 	}
 	for i := range connections.Items {
-		if connections.Items[i].DeletionTimestamp.IsZero() {
+		if configuration.Live(&connections.Items[i]) {
 			return true, nil
 		}
 	}
@@ -162,10 +165,11 @@ func (r *ExtAuthRuntimeReconciler) runtimeNeeded(ctx context.Context, ns string)
 	}
 	for i := range providers.Items {
 		provider := &providers.Items[i]
-		if !provider.DeletionTimestamp.IsZero() {
+		if !configuration.Live(provider) {
 			continue
 		}
-		if provider.Spec.Kind.IsSubscription() || r.DelegationNamespace != "" {
+		brokered := inference.Compatible(provider.Spec) != nil || provider.Spec.Kind.IsSubscription()
+		if brokered || r.DelegationNamespace != "" {
 			return true, nil
 		}
 	}
@@ -200,6 +204,14 @@ func (r *ExtAuthRuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	return ctrl.Result{}, r.reconcileSpec(ctx, ns, tier.Placement)
 }
 
+func extAuthLabels() map[string]string {
+	return map[string]string{
+		"app.kubernetes.io/name":       mcp.ExtAuthServiceName,
+		"app.kubernetes.io/managed-by": "extauth-controller",
+		"agentz.accuknox.com/managed":  "true",
+	}
+}
+
 func (r *ExtAuthRuntimeReconciler) reconcileSpec(ctx context.Context, ns *corev1.Namespace, placement agentzv1alpha1.Placement) error {
 	if r.ControllerImage == "" {
 		return errors.New("controller image is required for ext auth runtime")
@@ -207,11 +219,6 @@ func (r *ExtAuthRuntimeReconciler) reconcileSpec(ctx context.Context, ns *corev1
 	owner := metav1.NewControllerRef(ns, corev1.SchemeGroupVersion.WithKind("Namespace"))
 	ownerRefs := []metav1.OwnerReference{*owner}
 
-	labels := map[string]string{
-		"app.kubernetes.io/name":       extAuthLabelName,
-		"app.kubernetes.io/managed-by": "agentz-extauth-controller",
-		"agentz.accuknox.com/managed":  "true",
-	}
 	workspaces, err := r.workspaceAccess(ctx, ns)
 	if err != nil {
 		return err
@@ -219,7 +226,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileSpec(ctx context.Context, ns *corev1
 	scope := extAuthScope{
 		namespace:  ns.Name,
 		workspaces: workspaces,
-		labels:     labels,
+		labels:     extAuthLabels(),
 		ownerRefs:  ownerRefs,
 		placement:  placement,
 	}
@@ -302,6 +309,11 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 	if r.DelegationNamespace != "" {
 		args = append(args, "--delegation-enabled")
 	}
+	private, err := r.Destinations.Args(ctx, r.APIReader)
+	if err != nil {
+		return err
+	}
+	args = append(args, private...)
 	return r.apply(ctx, deployment, labels, ownerRefs, func() {
 		templateAnnotations := maps.Clone(deployment.Spec.Template.Annotations)
 		container := corev1.Container{
@@ -330,7 +342,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 					Weight: 100,
 					PodAffinityTerm: corev1.PodAffinityTerm{
 						LabelSelector: &metav1.LabelSelector{
-							MatchLabels: map[string]string{"app.kubernetes.io/name": extAuthLabelName},
+							MatchLabels: maps.Clone(labels),
 						},
 						TopologyKey: corev1.LabelHostname,
 					},
@@ -361,6 +373,9 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthPolicy(ctx context.Context, s
 	}
 	targets := make([]networkpolicy.Target, 0, len(connections.Items)*2)
 	for i := range connections.Items {
+		if configuration.Staged(&connections.Items[i]) {
+			continue
+		}
 		target, err := mcp.ParseTarget(&connections.Items[i])
 		if err != nil {
 			return fmt.Errorf("resolve ext auth MCP target: %w", err)
@@ -381,8 +396,17 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthPolicy(ctx context.Context, s
 		return fmt.Errorf("list ext auth inference providers: %w", err)
 	}
 	for _, provider := range providers.Items {
+		if !configuration.Live(&provider) {
+			continue
+		}
 		var endpoint string
 		switch provider.Spec.Kind {
+		case agentzv1alpha1.InferenceProviderKindOpenAICompatible, agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
+			cfg := inference.Compatible(provider.Spec)
+			if cfg == nil {
+				continue
+			}
+			endpoint = cfg.BaseURL
 		case agentzv1alpha1.InferenceProviderKindOpenAICodex:
 			endpoint = inference.OpenAICodexTokenEndpoint
 		case agentzv1alpha1.InferenceProviderKindClaudeSubscription:
@@ -401,6 +425,11 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthPolicy(ctx context.Context, s
 		return fmt.Errorf("resolve ext auth OpenBao target: %w", err)
 	}
 
+	tenantEgress, err := r.Destinations.Egress(ctx, r.Client, targets)
+	if err != nil {
+		return fmt.Errorf("resolve ext auth destinations: %w", err)
+	}
+
 	return r.apply(ctx, policy, labels, ownerRefs, func() {
 		policy.Spec = extAuthPolicySpec(ns, workspaces)
 		if r.DelegationNamespace != "" {
@@ -410,7 +439,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthPolicy(ctx context.Context, s
 			}
 			policy.Spec.Ingress = append(policy.Spec.Ingress, networkpolicy.TCPIngress(gateways, "18084"))
 		}
-		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.TenantEgress(targets)...)
+		policy.Spec.Egress = append(policy.Spec.Egress, tenantEgress...)
 		policy.Spec.EgressDeny = networkpolicy.MetadataEgressDeny()
 		parts := strings.Split(openBao.Host, ".")
 		if len(parts) >= 4 && parts[2] == "svc" {
@@ -451,7 +480,10 @@ func extAuthPolicySpec(ns string, workspaces []workspaceAccess) *ciliumapi.Rule 
 		}
 	}
 	return &ciliumapi.Rule{
-		EndpointSelector: ciliumapi.NewESFromLabels(networkpolicy.PodLabel("app.kubernetes.io/name", extAuthLabelName)),
+		EndpointSelector: ciliumapi.NewESFromLabels(
+			networkpolicy.PodLabel("app.kubernetes.io/name", mcp.ExtAuthServiceName),
+			networkpolicy.PodLabel("agentz.accuknox.com/managed", "true"),
+		),
 		Ingress: []ciliumapi.IngressRule{
 			networkpolicy.TCPIngress(mcpGateways, "18081", "18082"),
 			networkpolicy.TCPIngress(inferenceGateways, "18081"),
@@ -477,7 +509,20 @@ func extAuthPolicySpec(ns string, workspaces []workspaceAccess) *ciliumapi.Rule 
 
 func (r *ExtAuthRuntimeReconciler) reconcileExtAuthOpenBao(ctx context.Context, ns string) error {
 	name := mcp.ExtAuthOpenBaoName(ns)
-	policy, err := renderExtAuthPolicy(r.OpenBaoSecretMountPath, ns)
+	var providers agentzv1alpha1.InferenceProviderList
+	if err := r.List(ctx, &providers, client.InNamespace(ns)); err != nil {
+		return err
+	}
+	var paths []string
+	for _, p := range providers.Items {
+		cfg := inference.Compatible(p.Spec)
+		keyed := cfg != nil && cfg.AuthMode == agentzv1alpha1.CompatibleProviderAuthModeAPIKey
+		if keyed && p.Spec.CredentialRevision != "" && configuration.Live(&p) {
+			paths = append(paths, inference.CredentialPath(ns, p.Name, p.Spec.Kind, p.Spec.CredentialRevision))
+		}
+	}
+	slices.Sort(paths)
+	policy, err := renderExtAuthPolicy(r.OpenBaoSecretMountPath, ns, paths)
 	if err != nil {
 		return err
 	}
@@ -500,7 +545,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthOpenBao(ctx context.Context, 
 	return nil
 }
 
-func renderExtAuthPolicy(mount, namespace string) (string, error) {
+func renderExtAuthPolicy(mount, namespace string, paths []string) (string, error) {
 	mount = strings.Trim(mount, "/")
 	mcpPrefix := mcp.SecretPath(namespace, "*")
 	inferencePrefix := namespace + "/" + inference.SubscriptionCredentialPathDir + "/*"
@@ -511,6 +556,9 @@ func renderExtAuthPolicy(mount, namespace string) (string, error) {
 		InferenceMetadataPath: mount + "/metadata/" + inferencePrefix,
 	}
 
+	for _, path := range paths {
+		data.DiscoveryPaths = append(data.DiscoveryPaths, mount+"/data/"+path)
+	}
 	var out bytes.Buffer
 	err := extAuthPolicy.Execute(&out, data)
 	if err != nil {
@@ -544,9 +592,7 @@ func (r *ExtAuthRuntimeReconciler) deleteExtAuthRuntime(ctx context.Context, ns 
 
 	accessName := mcp.ExtAuthOpenBaoName(ns)
 	accessNames := []string{accessName, accessName + "-scope-reader-guardrails"}
-	managed := client.MatchingLabels{
-		"app.kubernetes.io/managed-by": "agentz-extauth-controller",
-	}
+	managed := client.MatchingLabels(extAuthLabels())
 	grants := &gwv1.ReferenceGrantList{}
 	if err := r.List(ctx, grants, client.InNamespace(ns), managed); err != nil {
 		return fmt.Errorf("list workspace ext auth grants: %w", err)

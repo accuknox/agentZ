@@ -407,7 +407,7 @@ function share(value: number, total: number) {
 }
 
 function shortLabel(label: string) {
-  return label.length > 10 ? `${label.slice(0, 9)}…` : label
+  return label.length > 10 ? `${label.slice(0, 9)}...` : label
 }
 
 type Stage = { name: string; value: number; fill: string }

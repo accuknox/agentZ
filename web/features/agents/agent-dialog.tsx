@@ -3,7 +3,7 @@
 import { useState } from "react"
 import { Plus } from "lucide-react"
 import dynamic from "next/dynamic"
-import { Button } from "@/components/ui/button"
+import { FeatureButton } from "@/components/cluster-features"
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
 import { type AgentActionScope } from "@/features/agents/actions"
@@ -37,10 +37,10 @@ export function AgentDialog({ open, onOpenChangeAction, ...props }: AgentDialogP
     <Dialog open={open ?? visible} onOpenChange={onOpenChange}>
       {!props.agent ? (
         <DialogTrigger asChild>
-          <Button>
+          <FeatureButton requires={["AgentLifecycle", "Sandboxes"]}>
             <Plus />
             New agent
-          </Button>
+          </FeatureButton>
         </DialogTrigger>
       ) : null}
       <DialogContent

@@ -40,6 +40,7 @@ import (
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/gwreq"
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/scope"
 	"github.com/accuknox/agentz/internal/tool"
 	"github.com/accuknox/agentz/internal/workflow"
@@ -176,6 +177,9 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	err = r.Get(ctx, client.ObjectKey{Name: ref.Name, Namespace: sandboxNamespace}, sandbox)
 	if err != nil {
 		return reconcile.TerminalError(fmt.Errorf("get sandbox %q for agent %q: %w", ref.Name, run.Spec.AgentName, err))
+	}
+	if configuration.Staged(sandbox) {
+		return fmt.Errorf("sandbox %q is awaiting activation", ref.Name)
 	}
 	if run.Status.Environment.Image == "" {
 		built, err := r.pinEnvironment(ctx, run, sandbox)
@@ -350,7 +354,11 @@ func (r *Reconciler) createRunDirectory(ctx context.Context, run *agentzv1alpha1
 // promptRun sends the run instructions. OpenCode keeps the first admission of
 // a message id, so a prompt whose response was lost can be sent again.
 func (r *Reconciler) promptRun(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
-	prompt, err := buildPromptRequest(run)
+	definition, err := r.ReadRevision(ctx, workflow.RunRevision(run))
+	if err != nil {
+		return fmt.Errorf("load pinned workflow: %w", err)
+	}
+	prompt, err := buildPromptRequest(run, definition)
 	if err != nil {
 		return err
 	}
@@ -389,20 +397,24 @@ func rejection(request string, status int, body []byte) error {
 	return err
 }
 
-func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionPromptJSONRequestBody, error) {
+func buildPromptRequest(run *agentzv1alpha1.WorkflowRun, definition *gatewayapi.Workflow) (gatewayapi.SessionPromptJSONRequestBody, error) {
+	raw, err := json.Marshal(definition)
+	if err != nil {
+		return gatewayapi.SessionPromptJSONRequestBody{}, err
+	}
 	inputs := "null"
 	if len(run.Spec.Inputs.Raw) > 0 {
 		inputs = string(run.Spec.Inputs.Raw)
 	}
 
 	var prompt strings.Builder
-	err := promptTemplate.Execute(&prompt, promptTemplateData{
+	err = promptTemplate.Execute(&prompt, promptTemplateData{
 		AgentName:    run.Spec.AgentName,
 		WorkflowName: run.Spec.WorkflowName,
 		RunName:      run.Name,
 		Directory:    path.Join(agentHome, runDirectory(run)),
 		InputsJSON:   inputs,
-		Definition:   string(run.Spec.Definition.Raw),
+		Definition:   string(raw),
 		Scheduled:    run.Spec.ScheduleRef != nil,
 		Baseline:     run.Spec.Baseline,
 	})
@@ -429,7 +441,7 @@ func sessionPermissions(refs []agentzv1alpha1.MCPConnectionRef) gatewayapi.Openc
 	rule := func(action string, effect gatewayapi.OpencodePermissionEffect) gatewayapi.OpencodePermissionRule {
 		return gatewayapi.OpencodePermissionRule{Action: action, Resource: "*", Effect: effect}
 	}
-	consent := append(mcp.ConsentActions(refs), tool.DeletionActions()...)
+	consent := append(mcp.ConsentActions(refs), tool.DestructiveActions()...)
 	rules := make(gatewayapi.OpencodePermissionRuleset, 0, 5+len(consent))
 	rules = append(rules,
 		rule("question", gatewayapi.Deny),

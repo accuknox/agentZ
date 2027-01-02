@@ -332,7 +332,7 @@ export function CheckEditor(props: CheckEditorProps) {
                       options={regexPresets}
                       value={check.regex.builtins ?? []}
                       placeholder="Select presets"
-                      searchPlaceholder="Search presets…"
+                      searchPlaceholder="Search presets..."
                       onValueChangeAction={(builtins) => {
                         const selected = regexPresets.filter((preset) =>
                           builtins.includes(preset.value)

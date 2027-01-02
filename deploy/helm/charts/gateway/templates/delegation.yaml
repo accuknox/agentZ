@@ -5,7 +5,12 @@
 {{- $namespace = .Values.delegationOnly.namespace }}
 {{- end }}
 {{- if $namespace }}
-{{- $account := include "gateway.serviceAccountName" . }}
+{{- include "gateway.delegationResources" (dict "namespace" $namespace "account" (include "gateway.serviceAccountName" .) "Values" .Values "Release" .Release) }}
+{{- end }}
+
+{{- define "gateway.delegationResources" }}
+{{- $namespace := .namespace }}
+{{- $account := .account }}
 {{- $controlPlane := .Values.global.controlPlane | default dict }}
 apiVersion: v1
 kind: Namespace
@@ -17,7 +22,7 @@ metadata:
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: private-delegations
+  name: private
   namespace: {{ $namespace }}
 spec:
   endpointSelector: {}
@@ -52,7 +57,7 @@ spec:
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayParameters
 metadata:
-  name: delegations
+  name: proxy
   namespace: {{ $namespace }}
 spec:
   {{- if and (not .Values.enabled) .Values.delegationOnly.imageTag }}
@@ -91,7 +96,7 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
-  name: delegations
+  name: proxy
   namespace: {{ $namespace }}
 spec:
   gatewayClassName: agentgateway
@@ -99,7 +104,7 @@ spec:
     parametersRef:
       group: agentgateway.dev
       kind: AgentgatewayParameters
-      name: delegations
+      name: proxy
   listeners:
     - name: delegation
       protocol: HTTP

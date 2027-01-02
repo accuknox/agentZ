@@ -180,7 +180,7 @@ export function ModelSelector({
       >
         <DialogTitle className="sr-only">Model Selector</DialogTitle>
         <Command className="**:data-[slot=command-input-wrapper]:h-auto">
-          <CommandInput className="h-auto py-3.5" placeholder="Search models…" />
+          <CommandInput className="h-auto py-3.5" placeholder="Search models..." />
           <CommandList>
             <CommandEmpty>No models found.</CommandEmpty>
             {chefs.map((chef) => (

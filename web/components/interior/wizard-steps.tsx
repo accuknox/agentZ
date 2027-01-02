@@ -1,11 +1,17 @@
 "use client"
 
 import type { ReactNode } from "react"
+import { Check, CircleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import type { LucideIcon } from "lucide-react"
 
-export type WizardStep = { id: string; title: string; icon: LucideIcon }
+export type WizardStep = {
+  id: string
+  title: string
+  icon: LucideIcon
+  done?: boolean
+}
 
 export function WizardPanel({
   children,
@@ -35,72 +41,125 @@ export function WizardPanel({
   )
 }
 
+const tones = {
+  failed: { icon: "text-warning-foreground", badge: "bg-warning/10" },
+  selected: {
+    icon: "text-primary",
+    badge: "bg-primary text-primary-foreground ring-4 ring-primary/10",
+  },
+  done: { icon: "text-primary", badge: "bg-primary/10" },
+  todo: { icon: "text-muted-foreground", badge: "bg-muted" },
+}
+
 export function WizardStepNav<TStep extends WizardStep>({
   canVisitStepAction,
   currentIndex,
   onStepSelectAction,
   steps,
+  label = "Steps",
+  issue,
 }: {
-  canVisitStepAction: (step: TStep, index: number) => boolean
+  canVisitStepAction?: (step: TStep, index: number) => boolean
   currentIndex: number
-  onStepSelectAction: (step: TStep, index: number) => void
+  onStepSelectAction?: (step: TStep, index: number) => void
   steps: readonly TStep[]
+  label?: string
+  issue?: boolean
 }) {
   return (
-    <ol
-      aria-label="Steps"
-      className="flex w-full max-w-6xl list-none flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-3"
-    >
-      {steps.map((step, index) => {
-        const disabled = !canVisitStepAction(step, index)
-        const isActive = index === currentIndex
-        const isInactive = index > currentIndex
-        const isLast = index === steps.length - 1
-        const status = index < currentIndex ? "success" : isActive ? "active" : "inactive"
-        const Icon = step.icon
-
-        return (
-          <li
-            key={step.id}
-            className={cn(
-              "group flex min-h-0 w-full max-w-full items-center",
-              isLast ? "sm:w-auto sm:shrink-0" : "sm:flex-1"
-            )}
-            data-status={status}
-          >
-            <Button
-              className="flex min-h-0 w-full min-w-0 items-center justify-start gap-2 rounded-md p-1 text-left sm:w-auto sm:max-w-full sm:shrink-0"
-              variant="plain"
-              type="button"
-              id={`wizard-step-${step.id}`}
-              aria-current={isActive ? "step" : undefined}
-              disabled={disabled}
-              onClick={() => onStepSelectAction(step, index)}
-            >
+    <div className="@container w-full">
+      <ol
+        aria-label={label}
+        className="grid px-2 text-[clamp(0.625rem,2.85cqw,0.75rem)] [--step:clamp(2.5rem,12.5cqw,3rem)] md:px-4 @xl:text-sm @xl:[--step:3.5rem]"
+        style={{ gridTemplateColumns: `var(--step) repeat(${steps.length - 1},minmax(0,1fr))` }}
+      >
+        {steps.map((step, index) => {
+          const { title, icon: Icon, done } = step
+          const selected = index === currentIndex
+          const failed = selected && issue
+          let tone = tones.todo
+          if (done) tone = tones.done
+          if (selected) tone = tones.selected
+          if (failed) tone = tones.failed
+          const content = (
+            <>
+              <span
+                aria-hidden
+                className={cn("relative grid size-(--step) place-items-center", tone.icon)}
+              >
+                <span
+                  className={cn(
+                    "grid size-8 place-items-center rounded-full @xl:size-10",
+                    tone.badge
+                  )}
+                >
+                  <Icon className="size-4 @xl:size-5" />
+                </span>
+                <span
+                  className={cn(
+                    "absolute right-0.5 bottom-1 grid size-4 place-items-center rounded-full bg-success text-background ring-2 ring-background motion-safe:transition-[scale,opacity] motion-safe:duration-300 motion-safe:ease-out",
+                    done ? "delay-200" : "scale-0 opacity-0"
+                  )}
+                >
+                  <Check className="size-3" strokeWidth={3} />
+                </span>
+                {failed ? (
+                  <CircleAlert className="absolute right-0 bottom-1 size-4 rounded-full bg-background" />
+                ) : null}
+              </span>
               <span
                 className={cn(
-                  "flex size-6 items-center justify-center rounded-full transition-colors duration-75 lg:size-8 [&_svg:not([class*='size-'])]:size-3.5 lg:[&_svg:not([class*='size-'])]:size-4",
-                  isInactive
-                    ? "bg-secondary text-secondary-foreground"
-                    : "bg-primary text-primary-foreground"
+                  "text-center leading-tight whitespace-normal",
+                  selected ? "font-semibold" : "text-muted-foreground",
+                  selected && !failed && "text-primary"
                 )}
               >
-                <Icon />
+                {title}
+                {done ? <span className="sr-only"> complete</span> : null}
               </span>
-              <span className="min-w-0 truncate text-sm font-medium sm:whitespace-nowrap">
-                {step.title}
-              </span>
-            </Button>
-            {!isLast && (
-              <div
-                aria-hidden="true"
-                data-status={status}
-                className="ml-3 hidden h-0.5 min-w-8 flex-1 bg-muted transition-colors duration-150 ease-in-out data-[status=success]:bg-primary sm:block"
-              />
-            )}
-          </li>
-        )
-      })}
-    </ol>
+            </>
+          )
+          return (
+            <li
+              key={step.id}
+              className="relative flex min-w-0 justify-end"
+              aria-current={!onStepSelectAction && selected ? "step" : undefined}
+            >
+              {index > 0 ? (
+                <span
+                  aria-hidden
+                  className="absolute top-[calc(var(--step)/2)] right-(--step) left-0 h-0.5 overflow-hidden rounded-full bg-border @xl:right-15 @xl:left-1"
+                >
+                  <span
+                    className={cn(
+                      "block h-full origin-left bg-primary motion-safe:transition-transform motion-safe:duration-500",
+                      !(done && steps[index - 1]?.done) && "scale-x-0"
+                    )}
+                  />
+                </span>
+              ) : null}
+
+              {onStepSelectAction ? (
+                <Button
+                  className="h-auto w-(--step) shrink-0 flex-col justify-start gap-1 border-0 p-0 text-[length:inherit] font-normal disabled:opacity-100 [&:not(.rounded-full)]:min-w-0"
+                  variant="plain"
+                  type="button"
+                  id={`wizard-step-${step.id}`}
+                  aria-current={selected ? "step" : undefined}
+                  disabled={!canVisitStepAction?.(step, index)}
+                  onClick={() => onStepSelectAction(step, index)}
+                >
+                  {content}
+                </Button>
+              ) : (
+                <span className="flex w-(--step) shrink-0 flex-col items-center gap-1">
+                  {content}
+                </span>
+              )}
+            </li>
+          )
+        })}
+      </ol>
+    </div>
   )
 }

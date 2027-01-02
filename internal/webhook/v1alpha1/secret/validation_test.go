@@ -3,6 +3,7 @@ package secret
 import (
 	"testing"
 
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -17,7 +18,7 @@ func TestValidateRejectsPlatformEnvKeys(t *testing.T) {
 	}
 	for _, key := range []string{"GITHUB_TOKEN", "OPENAI_API_KEY"} {
 		secret.Spec.Key = key
-		if err := Validate(secret); err != nil {
+		if err := Validate(secret, networkpolicy.Destinations{}); err != nil {
 			t.Errorf("Validate(%s) = %v, want nil", key, err)
 		}
 	}
@@ -35,7 +36,7 @@ func TestValidateRejectsPlatformEnvKeys(t *testing.T) {
 	}
 	for _, key := range reserved {
 		secret.Spec.Key = key
-		if err := Validate(secret); err == nil {
+		if err := Validate(secret, networkpolicy.Destinations{}); err == nil {
 			t.Errorf("Validate(%s) = nil, want the key rejected", key)
 		}
 	}
@@ -69,7 +70,7 @@ func TestValidateAppliesSandboxHostRules(t *testing.T) {
 	allowed := []string{"api.example.com", "*.example.com", "**.example.com", "203.0.113.7", "203.0.113.0/24"}
 	for _, host := range allowed {
 		secret.Spec.Hosts = []string{host}
-		if err := Validate(secret); err != nil {
+		if err := Validate(secret, networkpolicy.Destinations{}); err != nil {
 			t.Errorf("Validate(%s) = %v, want nil", host, err)
 		}
 	}
@@ -88,7 +89,7 @@ func TestValidateAppliesSandboxHostRules(t *testing.T) {
 	}
 	for _, host := range rejected {
 		secret.Spec.Hosts = []string{host}
-		if err := Validate(secret); err == nil {
+		if err := Validate(secret, networkpolicy.Destinations{}); err == nil {
 			t.Errorf("Validate(%s) = nil, want the host rejected", host)
 		}
 	}

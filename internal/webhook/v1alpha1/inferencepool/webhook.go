@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -75,15 +76,19 @@ func (v *Validator) ValidateDelete(ctx context.Context, pool *agentzv1alpha1.Inf
 	if len(sandboxes.Items) == 0 {
 		return nil, nil
 	}
-	return nil, apierrors.NewForbidden(
-		agentzv1alpha1.Resource("inferencepools"),
-		pool.Name,
-		fmt.Errorf("pool is referenced by sandbox %q", sandboxes.Items[0].Name),
-	)
+	return nil, apierrors.NewForbidden(agentzv1alpha1.Resource("inferencepools"), pool.Name, fmt.Errorf(
+		"pool is referenced by sandbox %q",
+		sandboxes.Items[0].Name,
+	))
 }
 
 func (v *Validator) validate(ctx context.Context, pool *agentzv1alpha1.InferencePool) error {
-	_, issues, err := inference.ResolvePool(ctx, v.client, pool)
+	reader := scope.Snapshot(v.client)
+	_, err := scope.Namespace(ctx, reader, pool.Namespace, agentzv1alpha1.ResourceScopeWorkspace)
+	if err != nil {
+		return apierrors.NewForbidden(agentzv1alpha1.Resource("inferencepools"), pool.Name, fmt.Errorf("pools require a workspace: %w", err))
+	}
+	_, issues, err := inference.ResolvePool(ctx, reader, pool)
 	if err != nil {
 		return err
 	}

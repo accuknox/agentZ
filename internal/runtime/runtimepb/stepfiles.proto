@@ -1,0 +1,65 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "google/protobuf/timestamp.proto";
+import "internal/runtime/runtimepb/agents.proto";
+import "internal/runtime/runtimepb/contract.proto";
+import "internal/runtime/runtimepb/conversations.proto";
+import "internal/runtime/runtimepb/files.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+// StepFiles reads the files that steps stored in this cluster's bucket.
+service StepFiles {
+  option (contract) = 2;
+
+  // ResolveWorkflow lets the gateway authorize a run before locating or signing a file.
+  rpc ResolveWorkflow(WorkflowFileSource) returns (WorkflowFileBinding);
+
+  rpc Locate(LocateStepFileRequest) returns (StepFile);
+  rpc Read(ReadStepFileRequest) returns (stream Content) {
+    option (bulk) = true;
+  }
+}
+
+message WorkflowFileSource {
+  AgentRef agent = 1;
+  string name = 2;
+  // Required after ResolveWorkflow.
+  WorkflowFileBinding binding = 3;
+}
+
+message WorkflowFileBinding {
+  string uid = 1;
+  // The original WorkflowDelivery, absent for a run without a destination.
+  bytes delivery_json = 2;
+}
+
+message LocateStepFileRequest {
+  oneof source {
+    ConversationRef conversation = 1;
+    WorkflowFileSource workflow = 3;
+  }
+  // ref_json is the public API's ArtifactRef.
+  bytes ref_json = 2;
+}
+
+// StepFile identifies one stored object. A file stored later under the same
+// reference never matches it.
+message StepFile {
+  LocateStepFileRequest source = 1;
+  string run_uid = 2;
+  string etag = 3;
+  // type is the public API's StepOutputType.
+  string type = 4;
+  // url downloads the file from the bucket itself. It is set only when this
+  // cluster allows direct downloads.
+  string url = 5;
+  google.protobuf.Timestamp url_expires_at = 6;
+}
+
+message ReadStepFileRequest {
+  StepFile file = 1;
+  string range = 2;
+}

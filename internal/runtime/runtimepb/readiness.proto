@@ -1,0 +1,68 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "google/protobuf/timestamp.proto";
+import "internal/runtime/runtimepb/contract.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+// Readiness reports whether this cluster can run agents.
+service Readiness {
+  option (contract) = 1;
+
+  rpc Check(CheckRequest) returns (Status);
+}
+
+message CheckRequest {}
+
+// Status is read by every control-plane version. Only add fields.
+message Status {
+  repeated Check checks = 1;
+  repeated Feature features = 2;
+  google.protobuf.Timestamp observed_at = 3;
+  // capacity is absent when it could not be read.
+  Capacity capacity = 4;
+  bool workflow_results_pending = 5;
+  bool step_results_pending = 6;
+  reserved 7;
+}
+
+message Check {
+  string name = 1;
+  bool ready = 2;
+  // message explains a failure to the people who use the cluster.
+  string message = 3;
+}
+
+message Feature {
+  string name = 1;
+  uint32 contract = 2;
+}
+
+message Capacity {
+  google.protobuf.Timestamp observed_at = 1;
+  Agents agents = 2;
+  Steps steps = 3;
+}
+
+// Usage counts what is taken out of a limit.
+message Usage {
+  int64 limit = 1;
+  int64 used = 2;
+}
+
+message Agents {
+  // slots includes sleeping and terminating agents.
+  Usage slots = 1;
+  int64 awake = 2;
+}
+
+message Steps {
+  int64 running = 1;
+  int64 queued = 2;
+  Usage milli_cpu = 3;
+  Usage memory_bytes = 4;
+  Usage subagents = 5;
+  Usage scripts = 6;
+}

@@ -1,0 +1,144 @@
+syntax = "proto3";
+
+package agentz.link.v1;
+
+import "google/protobuf/any.proto";
+import "internal/link/linkpb/authoring.proto";
+import "internal/link/linkpb/observations.proto";
+import "google/protobuf/duration.proto";
+import "internal/runtime/runtimepb/readiness.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/link/linkpb";
+
+// Link is served by the control plane and called by the worker connector.
+service Link {
+  // Control lives as long as the session. Losing it ends every exchange.
+  rpc Control(stream ControlRequest) returns (stream ControlResponse);
+  // Exchange offers the control plane one runtime call.
+  rpc Exchange(stream Frame) returns (stream Frame);
+  // Report returns once the control plane has stored the status.
+  rpc Report(ReportRequest) returns (ReportResponse);
+  // Author accepts one agent tool call for this session.
+  rpc Author(stream AuthorRequest) returns (stream AuthorReply);
+  // Observe returns once the control plane has stored the reports.
+  rpc Observe(ObservationBatch) returns (ObservationReceipt);
+}
+
+// Relay connects control-plane replicas to the one that owns a session.
+service Relay {
+  // Call takes one of the owner's exchanges.
+  rpc Call(stream Frame) returns (stream Frame);
+  // Attach offers the owner an exchange that reached another replica.
+  rpc Attach(stream Frame) returns (stream Frame);
+}
+
+message ControlRequest {
+  oneof kind {
+    Hello hello = 1;
+    Heartbeat heartbeat = 2;
+  }
+}
+
+message Hello {
+  uint32 protocol_min = 1;
+  uint32 protocol_max = 2;
+  string worker_version = 3;
+  // connector_id identifies the connector process, so its own reconnects can
+  // replace a session whose loss the control plane has not noticed.
+  string connector_id = 4;
+  string cluster_uid = 5;
+  // status is set when the worker's connections are already open. It counts as
+  // report 1, so calls need not wait for the first Report.
+  agentz.runtime.v1.Status status = 6;
+}
+
+message ControlResponse {
+  oneof kind {
+    Welcome welcome = 1;
+    Incompatible incompatible = 2;
+    Heartbeat heartbeat = 3;
+    Demand demand = 4;
+  }
+}
+
+message Welcome {
+  uint32 protocol = 1;
+  int64 generation = 2;
+}
+
+message Incompatible {
+  string guidance = 1;
+}
+
+message Heartbeat {}
+
+// Demand asks for exchanges to serve the calls now waiting in a lane.
+message Demand {
+  Lane lane = 1;
+  // through counts every exchange the lane has needed since the session began.
+  // A running total stays right when a demand overtakes the calls before it.
+  int64 through = 2;
+}
+
+enum Lane {
+  LANE_INTERACTIVE = 0;
+  // LANE_BULK uses its own connection.
+  LANE_BULK = 1;
+  // LANE_CONTROL serves Stop and other restrictions, which ordinary calls must
+  // not hold up.
+  LANE_CONTROL = 2;
+}
+
+message Frame {
+  oneof kind {
+    // route opens a stream between replicas.
+    Route route = 1;
+    // ready offers the stream for one call.
+    Ready ready = 2;
+    Call call = 3;
+    bytes message = 4;
+    HalfClose half_close = 5;
+    // end is the outcome of the call and the last frame.
+    End end = 6;
+  }
+}
+
+message Route {
+  string gateway_id = 1;
+  string installation_id = 2;
+  int64 generation = 3;
+  Lane lane = 4;
+  // Attach carries the enrollment authenticated by the receiving replica.
+  string enrollment_id = 5;
+}
+
+message Ready {
+  int64 generation = 1;
+  Lane lane = 2;
+}
+
+message Call {
+  string method = 1;
+  // timeout is the time left when the call was sent. Unset means the call lasts
+  // until either side ends it.
+  google.protobuf.Duration timeout = 2;
+  uint32 contract = 3;
+}
+
+message HalfClose {}
+
+// End carries a gRPC status.
+message End {
+  int32 code = 1;
+  string message = 2;
+  repeated google.protobuf.Any details = 3;
+}
+
+message ReportRequest {
+  int64 generation = 1;
+  // sequence increases with every attempt within a generation.
+  int64 sequence = 2;
+  agentz.runtime.v1.Status status = 3;
+}
+
+message ReportResponse {}

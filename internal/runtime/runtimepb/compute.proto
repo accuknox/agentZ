@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "google/protobuf/timestamp.proto";
+import "internal/runtime/runtimepb/agents.proto";
+import "internal/runtime/runtimepb/contract.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+// Compute reads resource usage from this cluster's own metrics.
+service Compute {
+  option (contract) = 1;
+
+  // History answers without waking the agent.
+  rpc History(ComputeRequest) returns (ComputeHistory);
+}
+
+message ComputeRequest {
+  AgentRef agent = 1;
+  // range is one of the public API's compute ranges, such as "1h".
+  string range = 2;
+}
+
+// ComputeHistory reports a missing metrics source as a gap. A failed call
+// always means that the cluster itself could not answer.
+message ComputeHistory {
+  enum Gap {
+    NONE = 0;
+    NOT_CONFIGURED = 1;
+    UNAVAILABLE = 2;
+  }
+  Gap gap = 1;
+  google.protobuf.Timestamp observed_at = 2;
+  // The public API's AgentComputePoint list.
+  bytes points_json = 3;
+}

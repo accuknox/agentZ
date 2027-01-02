@@ -1,5 +1,6 @@
 "use client"
 
+import { useOnHide } from "@/hooks/use-on-hide"
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 
 import { useMemo, useState, useTransition } from "react"
@@ -217,6 +218,12 @@ export function Applications({
   const [confirmation, setConfirmation] = useState<
     { client: Application; operation: "delete" | "rotate" | "disable" } | "delegation"
   >()
+
+  useOnHide(() => {
+    setCredential(undefined)
+    setConfirmation(undefined)
+    setEditor(undefined)
+  })
 
   const columns = useMemo<ColumnDef<AdminTableFeatures, Application>[]>(
     () => [
@@ -576,7 +583,7 @@ export function Applications({
               </HoldToConfirm>
             ) : (
               <Button variant="destructive" disabled={pending} onClick={confirmChange}>
-                {pending ? "Updating…" : "Confirm"}
+                {pending ? "Updating..." : "Confirm"}
               </Button>
             )}
           </DialogFooter>
@@ -919,7 +926,7 @@ function ApplicationEditor({
       </SheetBody>
       <SheetFooter>
         <Button type="submit" disabled={pending}>
-          {pending ? "Saving…" : "Save application"}
+          {pending ? "Saving..." : "Save application"}
         </Button>
       </SheetFooter>
     </form>

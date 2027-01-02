@@ -8,9 +8,12 @@ import { AdministrationPageHeader, AdministrationState } from "@/components/admi
 import { resolvePageSelection } from "@/data/page-selection"
 import { RememberPageSelection } from "@/components/page-selection"
 import {
+  cancelSecretAction,
   deleteSecretFormAction,
+  prepareSecretAction,
   putSecretFormAction,
-  startOAuthSecretFormAction,
+  startOAuthSecretAction,
+  submitSecretAction,
 } from "@/features/secrets/actions"
 import { listSecretsCachedQuery } from "@/data/secret.queries"
 import { listAgentsCachedQuery } from "@/data/agent.queries"
@@ -135,12 +138,28 @@ async function loadSecrets({
     workspaceId: workspace.workspace.id,
   }
 
+  const sealing = workspace.workspace.installation_id
+    ? {
+        cancelAction: cancelSecretAction.bind(null, actionScope),
+        clusterName: workspace.workspace.placement,
+        installationId: workspace.workspace.installation_id,
+        prepareAction: prepareSecretAction.bind(null, actionScope),
+        submitAction: submitSecretAction.bind(null, actionScope),
+        workspaceId: workspace.workspace.id,
+      }
+    : undefined
+
   const createAction = writableAgent ? (
     <NewSecretButton
       key={writableAgent.name}
       agentName={writableAgent.name}
       putSecretAction={putSecretFormAction.bind(null, actionScope)}
-      startOAuthAction={startOAuthSecretFormAction.bind(null, actionScope)}
+      scope={{
+        organizationId: workspace.scope.organization.id,
+        workspaceId: workspace.workspace.id,
+      }}
+      sealing={sealing}
+      startOAuthAction={startOAuthSecretAction.bind(null, actionScope)}
     />
   ) : undefined
   const table = {
@@ -148,6 +167,7 @@ async function loadSecrets({
     canCreate: Boolean(writableAgent),
     canDelete: selectedAgent.capabilities.delete_secrets,
     deleteSecretAction: deleteSecretFormAction.bind(null, actionScope),
+    sealing: selectedAgent.capabilities.write_secrets ? sealing : undefined,
     sortBy: parsed.sort_by,
     sortOrder: parsed.sort_order,
     workspaceId: workspace.workspace.id,

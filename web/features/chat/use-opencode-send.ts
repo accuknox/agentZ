@@ -52,7 +52,7 @@ type InputChange = {
   content?: ChatInputUpdate["content"]
 }
 export type UpdateInput = (change: InputChange) => Promise<ChatInput>
-type PreparedInput = { sessionID: string; body: ChatInputRequest }
+type PreparedInput = NonNullable<SessionDraft["prepared"]>
 
 function chatInputsOptions(workspaceId: string, agentName: string, sessionID?: string) {
   return queryOptions({
@@ -71,6 +71,7 @@ function chatInputsOptions(workspaceId: string, agentName: string, sessionID?: s
     // Workspace events reconcile mutations immediately. Keep fast recovery
     // while work is queued and a slower fallback for missed idle notifications.
     refetchInterval: (query) =>
+      query.state.data?.remote?.connected === false ||
       query.state.data?.stopping ||
       query.state.data?.steps_active ||
       query.state.data?.items.some((item) => item.state === "queued" || item.state === "sending")
@@ -110,14 +111,24 @@ export function useOpencodeSend(
     mutationFn: async () => {
       if (!resolvedSessionID) throw new Error("Chat has not been created")
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      await client.session.interrupt({ sessionID: resolvedSessionID }).catch((error) => {
+      try {
+        await client.session.interrupt({ sessionID: resolvedSessionID })
+      } catch (error) {
+        if (!ownerGone()) {
+          await queryClient.invalidateQueries({ queryKey: queueKey, refetchType: "none" })
+          const saved = await queryClient.fetchQuery(options)
+          if (saved.stopping || saved.remote?.stopped_at) return saved
+        }
         throw new Error(opencodeErrorMessage(error, "Could not stop the run"))
-      })
+      }
       if (ownerGone()) return { items: [], stopping: false, steps_active: false }
       void queryClient.invalidateQueries({ queryKey: queueKey, refetchType: "none" })
       return queryClient.fetchQuery(options)
     },
-    onError: () => toast.error("Couldn't stop the run", { description: "Try again in a moment." }),
+    onError: (error) => {
+      toast.error("Stop isn't confirmed yet", { description: error.message })
+      if (!ownerGone()) void queryClient.invalidateQueries({ queryKey: queueKey })
+    },
   })
   const update = useMutation({
     mutationFn: async ({ item, action, content }: InputChange) => {
@@ -156,7 +167,12 @@ export function useOpencodeSend(
         if (ownerGone()) return
         if (!input.text.trim() && !input.files.length) throw new Error("Message cannot be empty")
         const preparedKey = ["chatPreparedInput", workspaceId, agentName, requestID] as const
-        let request = queryClient.getQueriesData<PreparedInput>({ queryKey: preparedKey })[0]?.[1]
+        const stored = input.draft && sessionDrafts.get(input.draft.scope, input.draft.id)
+        const prepared = stored?.agentName === agentName ? stored.prepared : undefined
+        let request =
+          prepared?.body.id === requestID && prepared.sessionID === input.sessionID
+            ? prepared
+            : queryClient.getQueriesData<PreparedInput>({ queryKey: preparedKey })[0]?.[1]
         let id = request?.sessionID ?? input.sessionID ?? createdSession.current
         const ready = id && input.model ? input : await agentReady()
         const { model, variant } = input.model ? input : ready
@@ -217,6 +233,11 @@ export function useOpencodeSend(
           // changes its path and would conflict with an accepted request ID.
           const requestKey = [...preparedKey, id]
           queryClient.setQueryData(requestKey, request)
+          if (input.draft) {
+            sessionDrafts.update(input.draft.scope, input.draft.id, { prepared: request })
+            await sessionDrafts.flush(input.draft.scope, input.draft.id)
+            if (ownerGone()) return
+          }
         }
         const target = chatInputsOptions(workspaceId, agentName, id)
         const before = queryClient.getQueryState(target.queryKey)?.dataUpdatedAt
@@ -242,6 +263,7 @@ export function useOpencodeSend(
           await queryClient.invalidateQueries({ queryKey: target.queryKey, exact: true })
         } else {
           queryClient.setQueryData<ChatInputs>(target.queryKey, (current) => ({
+            remote: current?.remote,
             stopping: current?.stopping ?? false,
             steps_active: current?.steps_active ?? false,
             items: [
@@ -262,7 +284,9 @@ export function useOpencodeSend(
       }
     },
     onError: () =>
-      toast.error("Message was not saved", { description: "Your draft is still here." }),
+      toast.error("Delivery isn’t confirmed", {
+        description: "Your draft is still here. Retry to check delivery.",
+      }),
   })
   async function sendMessage(input: SendMessageInput) {
     const id = input.requestID ?? uuidv4()
@@ -274,12 +298,13 @@ export function useOpencodeSend(
     const submit = async () => {
       if (draft) sessionDrafts.update(draft.scope, draft.id, { submission: draft.submission })
       const result = await send.mutateAsync(item)
-      if (draft) sessionDrafts.update(draft.scope, draft.id, { submission: undefined })
+      if (draft && sessionDrafts.get(draft.scope, draft.id)?.prepared?.body.id === id)
+        sessionDrafts.update(draft.scope, draft.id, { submission: undefined, prepared: undefined })
       return result
     }
     let accepted = false
     try {
-      const result = await (draft ? withDraftLock(draft, submit) : submit())
+      const result = await (draft && !sessionID ? withDraftLock(draft, submit) : submit())
       accepted = result?.delivery === "steer" && result.state !== "removed" && !result.error
     } finally {
       setPending((current) =>
@@ -299,6 +324,8 @@ export function useOpencodeSend(
     hasSession: Boolean(resolvedSessionID),
     // A persisted stop holds sending, but must still allow cancellation retries.
     canStop: !abort.isPending,
+    stopSaved: queue.isSuccess && queue.isFetchedAfterMount && queue.data.stopping,
+    remote: queue.isSuccess && queue.isFetchedAfterMount ? queue.data.remote : undefined,
     stepsActive: queue.data?.steps_active,
     canSubmit: !abort.isPending && !queue.data?.stopping,
     isStopping: abort.isPending || queue.data?.stopping === true,
@@ -306,7 +333,7 @@ export function useOpencodeSend(
     setPending,
     pending,
     sendState: pending.some((entry) => !entry.accepted) ? ("submitted" as const) : undefined,
-    queue: queue.data?.items ?? [],
+    queue: queue.isSuccess ? queue.data.items : [],
     queueError: queue.error?.message,
     queueLoaded: queue.isSuccess,
     updateInput: update.mutateAsync,

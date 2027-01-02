@@ -12,6 +12,7 @@ import {
 import { browserCall } from "@/lib/gateway/call"
 
 import { LoadingButton } from "@/components/interior/loading-button"
+import { useAttempt } from "@/hooks/use-attempt"
 import * as React from "react"
 import { useSortable } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
@@ -213,18 +214,16 @@ export function PoolSheet({
     void form.trigger("members")
   }
 
+  const operation = useAttempt()
   function save(input: InferencePoolWrite) {
     setSubmitError("")
     setSubmitDetails([])
     form.clearErrors()
     startTransition(async () => {
-      const result = pool
-        ? await saveInferencePoolAction(scope, {
-            poolName: pool.id,
-            resourceVersion: pool.resource_version,
-            pool: input,
-          })
-        : await saveInferencePoolAction(scope, { pool: input })
+      const target = pool
+        ? { poolName: pool.id, resourceVersion: pool.resource_version, pool: input }
+        : { pool: input }
+      const result = await saveInferencePoolAction(scope, target, operation(input))
       if (result.error) {
         const details: string[] = []
         const messages = new Map<keyof InferencePoolWrite, string[]>()
@@ -709,7 +708,7 @@ function MemberPicker({
       </PopoverTrigger>
       <PopoverContent align="start" className="w-[min(24rem,calc(100vw-2rem))] p-0">
         <Command>
-          <CommandInput placeholder="Search…" />
+          <CommandInput placeholder="Search..." />
           <CommandList>
             <CommandEmpty>No matches.</CommandEmpty>
             <CommandGroup>

@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	corev1 "k8s.io/api/core/v1"
@@ -38,6 +39,7 @@ import (
 	"github.com/accuknox/agentz/internal/authorization"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -90,7 +92,10 @@ func (q *sandboxQueries) GatewayResolvePermissions(context.Context, gatewaydb.Ga
 }
 
 // GatewayGetWorkspace returns the fixture workspace only within its organization.
-func (q *sandboxQueries) GatewayGetWorkspace(_ context.Context, arg gatewaydb.GatewayGetWorkspaceParams) (gatewaydb.Workspace, error) {
+func (q *sandboxQueries) GatewayGetWorkspace(ctx context.Context, arg gatewaydb.GatewayGetWorkspaceParams) (gatewaydb.Workspace, error) {
+	if q.workspace.ID == "" && q.Querier != nil {
+		return q.Querier.GatewayGetWorkspace(ctx, arg)
+	}
 	if arg.ID == q.workspace.ID && arg.OrganizationID == q.workspace.OrganizationID {
 		return q.workspace, nil
 	}
@@ -177,6 +182,9 @@ func TestGeneratedSandboxListSelectsAuthorizedNamespace(t *testing.T) {
 			}
 			if len(body.Sandboxes) != 1 || body.Sandboxes[0].Name != tt.wantSandbox {
 				t.Fatalf("sandboxes = %#v, want only %q", body.Sandboxes, tt.wantSandbox)
+			}
+			if !strings.Contains(res.Body.String(), `"revision":"`) {
+				t.Fatal("live sandbox is missing its edit precondition")
 			}
 			got := body.Sandboxes[0].Metadata.ReferencedByAgent
 			want := tt.workspaceID == ""
@@ -278,6 +286,8 @@ func TestSandboxEnvironmentFollowsCurrentCondition(t *testing.T) {
 	}
 }
 
+// TestSandboxMutationAuthorizationIncludesCreatorPrivilege lets a creator with
+// Create permission change only their own sandbox.
 func TestSandboxMutationAuthorizationIncludesCreatorPrivilege(t *testing.T) {
 	t.Parallel()
 
@@ -330,11 +340,11 @@ func TestSandboxMutationAuthorizationIncludesCreatorPrivilege(t *testing.T) {
 			if !ok {
 				t.Fatalf("operation %q is not mapped", tt.operation)
 			}
-			// resolveScopedAccess reads the scope the generated router stores under
+			// sandboxAccess reads the scope the generated router stores under
 			// its untyped string key, so a direct call must store it the same way.
 			ctx = context.WithValue(ctx, gatewayapi.GatewayBearerScopes, []string{scope}) //nolint:staticcheck
 
-			_, apiErr := svc.resolveScopedAccess(ctx, "", "organization-sandbox", tt.operation)
+			_, apiErr := svc.sandboxAccess(ctx, "", "organization-sandbox", tt.operation, false)
 			if tt.wantStatus == 0 && apiErr != nil {
 				t.Fatalf("error = %#v, want authorized", apiErr)
 			}
@@ -345,6 +355,8 @@ func TestSandboxMutationAuthorizationIncludesCreatorPrivilege(t *testing.T) {
 	}
 }
 
+// TestValidateSandboxDependenciesAllowsWorkspaceReadForInheritedResources accepts
+// inherited references that the Workspace may read.
 func TestValidateSandboxDependenciesAllowsWorkspaceReadForInheritedResources(t *testing.T) {
 	t.Parallel()
 
@@ -416,6 +428,8 @@ func TestValidateSandboxDependenciesAllowsWorkspaceReadForInheritedResources(t *
 	}
 }
 
+// TestUpdateSecretSandboxHostsAllowsInheritedSandbox warns instead of widening an
+// Organisation sandbox.
 func TestUpdateSecretSandboxHostsAllowsInheritedSandbox(t *testing.T) {
 	t.Parallel()
 
@@ -566,6 +580,7 @@ func TestUpdateSecretSandboxHostsRequiresSandboxUpdate(t *testing.T) {
 	}
 }
 
+// TestUpdateSecretSandboxHostsRejectsMetadata refuses metadata hosts.
 func TestUpdateSecretSandboxHostsRejectsMetadata(t *testing.T) {
 	t.Parallel()
 	svc := sandboxTestService(t, &sandboxQueries{})
@@ -714,8 +729,9 @@ func TestSandboxPackageNames(t *testing.T) {
 	}
 }
 
+// TestSandboxAllowedHostsReportsEveryInvalidEntryByName names each rejected host.
 func TestSandboxAllowedHostsReportsEveryInvalidEntryByName(t *testing.T) {
-	_, apiErr := sandboxAllowedHosts([]string{"localhost", "api.example.com", " 10.0.0.0/8 "})
+	_, apiErr := sandboxAllowedHosts([]string{"localhost", "api.example.com", " 10.0.0.0/8 "}, networkpolicy.Destinations{})
 	if apiErr == nil {
 		t.Fatal("sandboxAllowedHosts() error = nil")
 	}
@@ -728,4 +744,11 @@ func TestSandboxAllowedHostsReportsEveryInvalidEntryByName(t *testing.T) {
 			t.Errorf("field %d = %q, want it to name %q", i, apiErr.Fields[i].Message, entry)
 		}
 	}
+}
+
+// GatewayGetClusterRoute supplies a ready report. Live calls still go through the worker.
+func (q *sandboxQueries) GatewayGetClusterRoute(context.Context, uuid.UUID) (gatewaydb.GatewayGetClusterRouteRow, error) {
+	return gatewaydb.GatewayGetClusterRouteRow{
+		Status: []byte(`{"checks":[{"name":"manager","ready":true}]}`),
+	}, nil
 }

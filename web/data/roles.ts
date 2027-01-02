@@ -1177,6 +1177,8 @@ async function saveRole(
     }
     let cleanupId: string | undefined
     if (reduction && cascade) {
+      // Workflow results lock the member before reading grants. This write makes older snapshots retry.
+      await projectMemberRoleTransports(tx, actor.organization.id, cascade.memberIds)
       cleanupId = await enqueueCleanup({
         organizationId: actor.organization.id,
         payload: {

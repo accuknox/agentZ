@@ -213,7 +213,10 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 			bounds += "model >= " + quoted[end] + " || "
 		}
 		return agentgatewayv1alpha1.CELExpression(fmt.Sprintf(
-			`%s.all(model, %smodel in [%s])`, candidates, bounds, strings.Join(quoted[start:end], ", "),
+			`%s.all(model, %smodel in [%s])`,
+			candidates,
+			bounds,
+			strings.Join(quoted[start:end], ", "),
 		))
 	}
 	var expressions []agentgatewayv1alpha1.CELExpression

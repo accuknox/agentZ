@@ -150,7 +150,7 @@ export function SkillTable({
       {waiting}
     </div>
   ) : error ? (
-    <Alert variant="destructive" className="py-8">
+    <Alert variant="destructive" className="px-4 py-8 md:px-6">
       <CircleAlert aria-hidden="true" />
       <AlertDescription>{error.message}</AlertDescription>
     </Alert>
@@ -416,7 +416,7 @@ function SkillRowActions({
               onSelect={() => onExport(skill.key)}
             >
               {exporting ? <Spinner /> : <Download />}
-              {exporting ? "Exporting…" : "Export"}
+              {exporting ? "Exporting..." : "Export"}
             </DropdownMenuItem>
             {skill.type === "mutable" || skill.can_delete ? (
               <DropdownMenuItem variant="destructive" onSelect={() => onDelete(skill.key)}>

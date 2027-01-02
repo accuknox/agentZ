@@ -62,6 +62,9 @@ const (
 	// SecretReasonRefreshFailed reports sinjector-side OAuth token refresh
 	// failure.
 	SecretReasonRefreshFailed = "RefreshFailed"
+	// SecretReasonTokenHostNotAllowed reports an OAuth token that cannot be
+	// refreshed, because the Sandbox does not allow the provider's token host.
+	SecretReasonTokenHostNotAllowed = "TokenHostNotAllowed"
 )
 
 // SecretType identifies the configured Secret kind.
@@ -128,6 +131,18 @@ type SecretSpec struct {
 	// OAuth configures one OAuth secret.
 	// +optional
 	OAuth *SecretOAuthSpec `json:"oauth,omitempty"`
+
+	// Revision is the stored credential in use. A Secret without one is
+	// reserved and injects nothing.
+	// +kubebuilder:validation:MaxLength=36
+	// +optional
+	Revision string `json:"revision,omitempty"`
+
+	// SupersededRevisions were replaced but may still be in use. Each is
+	// removed once the Agent uses Revision.
+	// +listType=set
+	// +optional
+	SupersededRevisions []string `json:"supersededRevisions,omitempty"`
 }
 
 // SecretRuntimeRef identifies the OpenBao runtime record for one Secret.

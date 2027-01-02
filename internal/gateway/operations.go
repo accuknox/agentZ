@@ -205,35 +205,58 @@ func (s *Service) GetCodingOperation(w http.ResponseWriter, r *http.Request, ope
 	apiutil.WriteJSON(w, http.StatusOK, result)
 }
 
+// claimCoding returns the next operation to run, or else the next snapshot refresh.
+func (s *Service) claimCoding(ctx context.Context) (func(), error) {
+	job, err := s.db.queries.GatewayClaimCodingOperation(ctx, uuid.NewString())
+	if err == nil {
+		return func() { s.runCodingOperation(ctx, job) }, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("claim coding operation: %w", err)
+	}
+	snapshot, err := s.db.queries.GatewayClaimCodingSnapshot(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("claim coding refresh: %w", err)
+	}
+	return func() { s.refreshCodingSnapshot(ctx, snapshot) }, nil
+}
+
 func (s *Service) runCoding(ctx context.Context) {
 	var wg sync.WaitGroup
+	// Idle workers share a poll. Finding work wakes another worker, and
+	// each busy worker keeps its own one-second cadence.
+	poll := time.NewTicker(time.Second)
+	defer poll.Stop()
+	wake := make(chan struct{})
 	for range 4 {
 		wg.Go(func() {
-			ticker := time.NewTicker(time.Second)
-			defer ticker.Stop()
+			busy := time.NewTicker(time.Second)
+			defer busy.Stop()
+			tick, demand := poll.C, wake
 			for {
 				select {
 				case <-ctx.Done():
 					return
-				case <-ticker.C:
+				case <-tick:
+				case <-demand:
 				}
-				job, err := s.db.queries.GatewayClaimCodingOperation(ctx, uuid.NewString())
-				if err == nil {
-					s.runCodingOperation(ctx, job)
+				if tick == poll.C {
+					busy.Reset(time.Second)
+				}
+				run, err := s.claimCoding(ctx)
+				if errors.Is(err, pgx.ErrNoRows) {
+					tick, demand = poll.C, wake
 					continue
 				}
-				if !errors.Is(err, pgx.ErrNoRows) {
-					slog.ErrorContext(ctx, "claim coding operation", "error", err)
+				if tick == poll.C {
+					tick, demand = busy.C, nil
+					nudge(wake)
+				}
+				if err != nil {
+					slog.ErrorContext(ctx, "claim coding work", "error", err)
 					continue
 				}
-				snapshot, err := s.db.queries.GatewayClaimCodingSnapshot(ctx)
-				if err == nil {
-					s.refreshCodingSnapshot(ctx, snapshot)
-					continue
-				}
-				if !errors.Is(err, pgx.ErrNoRows) {
-					slog.ErrorContext(ctx, "claim coding refresh", "error", err)
-				}
+				run()
 			}
 		})
 	}

@@ -8,6 +8,7 @@ import type { Route } from "next"
 import { organizationSessionTag } from "@/data/cache"
 import { refresh, updateTag } from "next/cache"
 import { redirect } from "next/navigation"
+import { deleteOrganization, getOrganizationDeleteImpact } from "@/data/retirement"
 import { z } from "zod"
 import { organizationNameInputSchema } from "@/lib/validation/organization"
 import {
@@ -299,4 +300,26 @@ export async function updateOrganizationNameAction(
   updateTag(organizationSessionTag)
   refresh()
   return { name: parsed.data.name, saved: true }
+}
+
+export async function prepareOrganizationDeleteAction(orgSlug: string) {
+  return getOrganizationDeleteImpact(orgSlug)
+}
+
+export async function deleteOrganizationAction(orgSlug: string, formData: FormData) {
+  const fingerprint = z.string().length(64).safeParse(formData.get("fingerprint"))
+  if (!fingerprint.success) return { error: "Confirm the deletion again." }
+  const result = await deleteOrganization(orgSlug, fingerprint.data)
+  if ("error" in result) {
+    if (result.error === "stale-preview")
+      return {
+        ...result.impact,
+        error: "The organization changed. Review the updated list and confirm again.",
+      }
+    refresh()
+    return { error: "You can no longer delete this organization." }
+  }
+  updateTag(organizationSessionTag)
+  refresh()
+  return { href: `/orgs/${orgSlug}/general` as Route }
 }

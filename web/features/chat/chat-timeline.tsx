@@ -219,7 +219,7 @@ export function ChatTimeline({
                       onClick={() => void loadEarlier()}
                       type="button"
                     >
-                      {isLoadingEarlier ? "Loading earlier turns…" : "Load earlier turns"}
+                      {isLoadingEarlier ? "Loading earlier turns..." : "Load earlier turns"}
                     </button>
                   </div>
                 ) : (

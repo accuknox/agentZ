@@ -9,6 +9,7 @@ import { workspaceNameSchema } from "@/lib/validation/organization"
 import { inferenceProvidersTag, mcpsTag, sandboxesTag, skillsTag } from "@/data/cache"
 import { deleteWorkspace, getDestructiveImpact } from "@/data/operations"
 import {
+  getClusterInheritance,
   provisionWorkspace,
   replaceWorkspaceInheritedResourceSelection,
   resolveWorkspaceDestination,
@@ -16,6 +17,7 @@ import {
   updateWorkspaceName,
 } from "@/data/workspaces"
 import {
+  zClusterIdPath,
   zCreateWorkspaceRequest,
   zReplaceWorkspaceInheritedResourcesRequest,
 } from "@/lib/gateway/client/zod.gen"
@@ -123,6 +125,7 @@ export async function createWorkspaceAction(
     admin_member_ids: formData.getAll("admin_member_ids"),
     name: formData.get("name"),
     type: formData.get("type"),
+    installation_id: formData.get("installation_id") ?? undefined,
     selected_organization_resources: {
       skills: formData.getAll("inherited_skills"),
       sandboxes: formData.getAll("inherited_sandboxes"),
@@ -134,6 +137,7 @@ export async function createWorkspaceAction(
   })
   if (!parsed.success) {
     const fields = z.flattenError(parsed.error).fieldErrors
+    if (fields.installation_id) return { error: "Choose a valid workspace placement." }
     return {
       errors: {
         admin_member_ids: fields.admin_member_ids,
@@ -142,7 +146,9 @@ export async function createWorkspaceAction(
     }
   }
 
-  const result = await provisionWorkspace(orgSlug, parsed.data)
+  const key = z.uuid().safeParse(formData.get("idempotency_key"))
+  if (!key.success) return { error: "Invalid workspace creation attempt." }
+  const result = await provisionWorkspace(orgSlug, parsed.data, key.data)
   if (!result) {
     return { error: "You no longer have permission to create a Workspace." }
   }
@@ -178,7 +184,10 @@ export async function replaceWorkspaceInheritanceAction(
   if (!result) {
     return { error: "You no longer have permission to manage inherited resources." }
   }
+  const page = `/orgs/${orgSlug}/workspaces/manage/${workspaceSlug}/inherited`
   if (result.error) {
+    // The gateway keeps an unconfirmed change, so show it as pending.
+    if (result.error.code === "inheritance_pending") revalidatePath(page)
     return { error: result.error.message }
   }
   const resourceTag: Record<InheritedResourceType, string | undefined> = {
@@ -191,7 +200,7 @@ export async function replaceWorkspaceInheritanceAction(
   }
   const tag = resourceTag[resourceType]
   if (tag) updateTag(tag)
-  revalidatePath(`/orgs/${orgSlug}/workspaces/manage/${workspaceSlug}/inherited`)
+  revalidatePath(page)
   return { saved: true }
 }
 
@@ -205,4 +214,10 @@ export async function retryWorkspaceAction(orgSlug: string, workspaceId: string)
   }
 
   revalidatePath(`/orgs/${orgSlug}`)
+}
+
+export async function clusterInheritanceAction(orgSlug: string, clusterId: string) {
+  const parsed = zClusterIdPath.safeParse(clusterId)
+  if (!parsed.success) return { kind: "error" as const, error: "Choose a registered cluster." }
+  return getClusterInheritance(orgSlug, parsed.data)
 }

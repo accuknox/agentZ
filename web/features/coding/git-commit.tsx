@@ -197,7 +197,7 @@ export function CommitComposer({
                     <Textarea
                       {...field}
                       id={`commit-description-${thread.worktree.id}`}
-                      placeholder="Add an optional extended description…"
+                      placeholder="Add an optional extended description..."
                       onChange={(event) => {
                         const input = event.currentTarget
                         const value = input.value

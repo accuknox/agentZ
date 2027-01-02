@@ -19,6 +19,7 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -66,9 +67,10 @@ func (s *Service) appObservability(ctx context.Context, clientID string) (resour
 		return resourceAccess{}, resourceForbidden(errors.New("app telemetry requires a selected Workspace"))
 	}
 	access, apiErr := s.resolveResourceAccess(ctx, resourceAccessRequest{
-		resource:    "Observability",
-		workspaceID: claims.WorkspaceID,
-		operation:   authorization.OperationReadObservability,
+		configuration: true,
+		resource:      "Observability",
+		workspaceID:   claims.WorkspaceID,
+		operation:     authorization.OperationReadObservability,
 	})
 	if apiErr != nil {
 		return resourceAccess{}, apiErr
@@ -404,14 +406,20 @@ func (s *Service) ListAppSpans(w http.ResponseWriter, r *http.Request, clientID 
 			apiutil.WriteError(w, r, mapGatewayStoreError("get app operations", pgx.ErrNoRows))
 			return
 		}
-		result.Recording = make([]gatewayapi.AppOperationResponse, 0, len(rows))
-		for _, row := range rows {
-			op, err := appOperation(row)
+		result.Recording = make([]gatewayapi.AppOperationResponse, len(rows))
+		var missing contentRequest
+		for i, row := range rows {
+			result.Recording[i], err = appOperation(row)
 			if err != nil {
 				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 				return
 			}
-			result.Recording = append(result.Recording, op)
+			missing.appOperation(row, &result.Recording[i], true, row.ObserverAppSpan.ID == prompt)
+		}
+		observing := s.stillObservesApp(clientID)
+		if apiErr := s.readContent(r.Context(), access, missing, observing); apiErr != nil {
+			apiutil.WriteError(w, r, apiErr)
+			return
 		}
 	}
 	apiutil.WriteJSON(w, http.StatusOK, result)
@@ -441,6 +449,13 @@ func (s *Service) GetAppOperation(w http.ResponseWriter, r *http.Request, client
 	result, err := appOperation(rows[0])
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		return
+	}
+	var missing contentRequest
+	missing.appOperation(rows[0], &result, false, true)
+	observing := s.stillObservesApp(clientID)
+	if apiErr := s.readContent(r.Context(), access, missing, observing); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, result)
@@ -479,6 +494,75 @@ func appOperation(row gatewaydb.GatewayGetAppOperationsRow) (gatewayapi.AppOpera
 		*target = formatted.String()
 	}
 	return result, nil
+}
+
+func (s *Service) stillObservesApp(clientID string) func(context.Context) *apiutil.APIError {
+	return func(ctx context.Context) *apiutil.APIError {
+		_, apiErr := s.appObservability(ctx, clientID)
+		return apiErr
+	}
+}
+
+// appOperation asks for the content of op that a cluster holds.
+func (r *contentRequest) appOperation(row gatewaydb.GatewayGetAppOperationsRow, op *gatewayapi.AppOperationResponse, recording, prompt bool) {
+	set := func(target *string) func([]byte) {
+		return func(data []byte) {
+			var formatted bytes.Buffer
+			// readContent has already checked that data is valid JSON.
+			_ = json.Indent(&formatted, data, "", "  ")
+			*target = formatted.String()
+		}
+	}
+	span := row.ObserverAppSpan
+	from := contentSource{
+		kind:    pb.ObservedValue_APP,
+		owner:   span.ClientID,
+		traceID: row.CapturedTraceID,
+		spanID:  row.CapturedSpanID,
+		start:   row.CapturedStartTime.Time,
+		expires: row.CapturedExpiresAt,
+	}
+	held := row.CapturedInstallationID.Valid
+	if row.Derived {
+		switch {
+		case held:
+			call := &pb.ObservedValue{Part: &pb.ObservedValue_ToolCallId{ToolCallId: span.ToolCallID}}
+			r.add(from, call, &op.Gap, set(&op.Payload.ToolArguments))
+		case span.InstallationID.Valid:
+			op.Gap = missingContent()
+		}
+		if row.ResultInstallationID.Valid {
+			from.traceID, from.spanID = row.ResultTraceID, row.ResultSpanID
+			from.start, from.expires = row.ResultStartTime.Time, row.ResultExpiresAt
+			position := &pb.ToolResultPosition{
+				Protocol: row.ResultProtocol.String,
+				Ordinal:  row.ResultOrdinal.Int64,
+			}
+			r.add(from, &pb.ObservedValue{Part: &pb.ObservedValue_ToolResult{ToolResult: position}}, &op.Gap, set(&op.Payload.ToolResult))
+		}
+		return
+	}
+	if !held {
+		return
+	}
+	output := pb.ObservedValue_OUTPUT_MESSAGES
+	if recording {
+		output = pb.ObservedValue_COMPLETION
+	}
+	switch {
+	case span.SpanClass == "tool":
+		r.field(from, pb.ObservedValue_TOOL_ARGUMENTS, &op.Gap, set(&op.Payload.ToolArguments))
+		r.field(from, pb.ObservedValue_TOOL_RESULT, &op.Gap, set(&op.Payload.ToolResult))
+		r.field(from, pb.ObservedValue_TOOL_ERROR, &op.Gap, set(&op.ToolError))
+	case prompt:
+		r.field(from, pb.ObservedValue_INPUT_MESSAGES, &op.Gap, set(&op.Payload.InputMessages))
+		fallthrough
+	default:
+		r.field(from, output, &op.Gap, set(&op.Payload.OutputMessages))
+	}
+	if !recording && span.ErrorMessage != "" {
+		r.field(from, pb.ObservedValue_ERROR_MESSAGE, &op.Gap, fullError(&op.Span.ErrorMessage))
+	}
 }
 
 func appSpan(row gatewaydb.ObserverAppSpan) gatewayapi.AppSpan {

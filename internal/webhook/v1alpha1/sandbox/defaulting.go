@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	envcontroller "github.com/accuknox/agentz/internal/controller/sandbox"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -34,7 +35,9 @@ import (
 // Defaulter sets default values for Sandbox resources.
 //
 // +kubebuilder:object:generate=false
-type Defaulter struct{}
+type Defaulter struct {
+	allowed networkpolicy.Destinations
+}
 
 var _ admission.Defaulter[*agentzv1alpha1.Sandbox] = &Defaulter{}
 
@@ -58,7 +61,7 @@ func (d *Defaulter) Default(ctx context.Context, sandbox *agentzv1alpha1.Sandbox
 	hosts := make([]string, 0, len(sandbox.Spec.AllowedHosts))
 	seen := make(map[string]struct{}, len(sandbox.Spec.AllowedHosts))
 	for _, entry := range sandbox.Spec.AllowedHosts {
-		host, err := sandboxutil.ParseHost(entry)
+		host, err := sandboxutil.ParseHost(entry, d.allowed)
 		if err != nil {
 			return nil
 		}

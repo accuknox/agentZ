@@ -11,9 +11,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/gwreq"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 var workflowScheduleParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
@@ -43,35 +45,58 @@ func ValidateTimeZone(name string) error {
 	return nil
 }
 
-// Load reads one tenant's saved workflow definition through the gateway,
-// reporting failures as admission errors on path.
-func Load(ctx context.Context, c *gatewayapi.ClientWithResponses, tokenPath, ns string, gk schema.GroupKind, name, agent, workflow string, path *field.Path) (*gatewayapi.Workflow, error) {
-	resp, err := c.GetWorkflowWithResponse(ctx, agent, workflow, gwreq.RequestEditor(tokenPath, ns))
+// Definitions resolves the active workflow with a live read and loads its immutable contents.
+type Definitions struct {
+	Reader client.Reader
+	Read   ReadRevision
+}
+
+// Published pairs a graph with the identity read before fetching its contents.
+type Published struct {
+	*gatewayapi.Workflow
+	Key Revision
+}
+
+// Load resolves the active revision unless an evaluation already pinned one.
+func (d Definitions) Load(ctx context.Context, key Revision, gk schema.GroupKind, name string, path *field.Path) (Published, error) {
+	current, err := ActiveDefinition(ctx, d.Reader, key.Namespace, key.Agent, key.Workflow)
+	if apierrors.IsNotFound(err) {
+		fields := field.ErrorList{field.Invalid(path, key.Workflow, "referenced workflow was not found")}
+		return Published{}, apierrors.NewInvalid(gk, name, fields)
+	}
 	if err != nil {
-		err = fmt.Errorf("get workflow definition: %w", err)
-		return nil, apierrors.NewInvalid(gk, name, field.ErrorList{field.InternalError(path, err)})
+		return Published{}, apierrors.NewInternalError(fmt.Errorf("get workflow: %w", err))
 	}
-
-	if resp.JSON200 == nil {
-		message := "referenced workflow could not be loaded"
-		if resp.JSON403 != nil {
-			message = resp.JSON403.Message
-		}
-		if resp.JSON404 != nil {
-			message = "referenced workflow was not found"
-		}
-		if resp.JSON400 != nil && resp.JSON400.Message != "" {
-			message = resp.JSON400.Message
-		}
-		if resp.JSON500 != nil && resp.JSON500.Message != "" {
-			message = resp.JSON500.Message
-		}
-
-		fields := field.ErrorList{field.Invalid(path, workflow, message)}
-		return nil, apierrors.NewInvalid(gk, name, fields)
+	if key.UID != "" && key.UID != string(current.UID) {
+		fields := field.ErrorList{field.Invalid(path, key.Workflow, "referenced workflow was replaced")}
+		return Published{}, apierrors.NewInvalid(gk, name, fields)
 	}
+	key.UID = string(current.UID)
+	if key.ID == "" {
+		key.ID = current.Spec.Revision
+	}
+	graph, err := d.Read(ctx, key)
+	if err != nil {
+		return Published{}, apierrors.NewInternalError(fmt.Errorf("get workflow revision: %w", err))
+	}
+	return Published{Workflow: graph, Key: key}, nil
+}
 
-	return resp.JSON200, nil
+// ActiveDefinition reads the revision of a workflow that new runs on this
+// cluster use. A workflow still being created or deleted is not found.
+func ActiveDefinition(ctx context.Context, reader client.Reader, ns, agent, workflow string) (*agentzv1alpha1.Workflow, error) {
+	definition := &agentzv1alpha1.Workflow{}
+	key := client.ObjectKey{
+		Namespace: ns,
+		Name:      agentzv1alpha1.WorkflowName(agent, workflow),
+	}
+	if err := reader.Get(ctx, key, definition); err != nil {
+		return nil, err
+	}
+	if definition.Spec.AgentName != agent || definition.Spec.WorkflowName != workflow || !configuration.Live(definition) {
+		return nil, apierrors.NewNotFound(agentzv1alpha1.Resource("workflows"), key.Name)
+	}
+	return definition, nil
 }
 
 // ValidateWorkflowInputs checks inputs against the supplied definition so frozen

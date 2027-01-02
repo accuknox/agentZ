@@ -1,3 +1,4 @@
+import { testForms } from "./forms.mjs"
 import { testMetrics } from "./metrics.mjs"
 import assert from "node:assert/strict"
 import tailwindcss from "@tailwindcss/postcss"
@@ -16,6 +17,7 @@ const executablePath = process.env.CHROMIUM_PATH || (!process.env.CI && Bun.whic
 const browser = await chromium.launch({ executablePath: executablePath || undefined })
 
 try {
+  await testForms(browser, css)
   await testMetrics(browser, css)
   for (const width of [390, 1280]) {
     const page = await browser.newPage({ viewport: { width, height: 800 } })

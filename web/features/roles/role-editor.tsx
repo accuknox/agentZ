@@ -387,7 +387,7 @@ export function RoleEditor({ data }: { data: RoleEditorData | WorkspaceRoleEdito
                     className="w-80 p-0 sm:w-96"
                   >
                     <Command>
-                      <CommandInput placeholder="Search permissions…" />
+                      <CommandInput placeholder="Search permissions..." />
                       <CommandList>
                         <CommandEmpty>No permissions found.</CommandEmpty>
                         <CommandGroup heading="Resources">

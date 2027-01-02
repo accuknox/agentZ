@@ -226,6 +226,14 @@ type OpenAIProviderConfig struct {
 	// +kubebuilder:validation:Format=uri
 	// +optional
 	BaseURL string `json:"baseURL,omitempty"`
+
+	// AllowPrivateEndpoint permits private destinations on a customer cluster.
+	// +optional
+	AllowPrivateEndpoint bool `json:"allowPrivateEndpoint,omitempty"`
+
+	// SkipTLSVerify explicitly disables upstream TLS certificate verification.
+	// +optional
+	SkipTLSVerify bool `json:"skipTLSVerify,omitempty"`
 }
 
 // AnthropicProviderConfig contains non-secret native Anthropic endpoint controls.
@@ -235,6 +243,14 @@ type AnthropicProviderConfig struct {
 	// +kubebuilder:validation:Format=uri
 	// +optional
 	BaseURL string `json:"baseURL,omitempty"`
+
+	// AllowPrivateEndpoint permits private destinations on a customer cluster.
+	// +optional
+	AllowPrivateEndpoint bool `json:"allowPrivateEndpoint,omitempty"`
+
+	// SkipTLSVerify explicitly disables upstream TLS certificate verification.
+	// +optional
+	SkipTLSVerify bool `json:"skipTLSVerify,omitempty"`
 }
 
 // GeminiProviderConfig contains non-secret native Gemini endpoint controls.
@@ -244,6 +260,14 @@ type GeminiProviderConfig struct {
 	// +kubebuilder:validation:Format=uri
 	// +optional
 	BaseURL string `json:"baseURL,omitempty"`
+
+	// AllowPrivateEndpoint permits private destinations on a customer cluster.
+	// +optional
+	AllowPrivateEndpoint bool `json:"allowPrivateEndpoint,omitempty"`
+
+	// SkipTLSVerify explicitly disables upstream TLS certificate verification.
+	// +optional
+	SkipTLSVerify bool `json:"skipTLSVerify,omitempty"`
 }
 
 // VertexAIProviderConfig contains non-secret native Vertex AI settings.
@@ -405,7 +429,7 @@ type CompatibleProviderConfig struct {
 	// +optional
 	Headers []InferenceProviderHeader `json:"headers,omitempty"`
 
-	// AllowPrivateEndpoint explicitly permits private endpoints or plain HTTP.
+	// AllowPrivateEndpoint permits private destinations on a customer cluster.
 	// +optional
 	AllowPrivateEndpoint bool `json:"allowPrivateEndpoint,omitempty"`
 
@@ -483,13 +507,26 @@ type InferenceProviderSpec struct {
 	// Models lists the explicitly enabled upstream models.
 	// +listType=map
 	// +listMapKey=id
-	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=500
 	Models []InferenceModel `json:"models"`
 }
 
+// InferenceDiscovery is a bounded response from the namespace's restricted probe.
+type InferenceDiscovery struct {
+	Request    string `json:"request"`
+	Generation int64  `json:"generation"`
+	// +optional
+	Error string `json:"error,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxItems=500
+	Models []string `json:"models,omitempty"`
+}
+
 // InferenceProviderStatus defines observed control-plane readiness.
 type InferenceProviderStatus struct {
+	// +optional
+	Discovery *InferenceDiscovery `json:"discovery,omitempty"`
+
 	// ObservedGeneration is the latest reconciled generation.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`

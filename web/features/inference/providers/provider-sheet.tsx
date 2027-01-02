@@ -34,6 +34,10 @@ import { CircleAlert, Save } from "lucide-react"
 import * as React from "react"
 import { FormProvider, useFieldArray, useForm, useWatch, type FieldPath } from "react-hook-form"
 import { toast } from "sonner"
+import { useAttempt } from "@/hooks/use-attempt"
+import { providerSubmission } from "./provider-encryption"
+import { useProviderCredential } from "./use-provider-credential"
+import { CredentialProgress } from "@/features/credentials/credential-progress"
 import { saveInferenceProviderAction } from "./actions"
 import { ModelMetadataDialog } from "./model-metadata-dialog"
 import { ProviderCredentials } from "./provider-connection"
@@ -130,11 +134,45 @@ export function ProviderSheet({
     [getValues, provider, replaceModels]
   )
 
+  const operation = useAttempt()
+  const {
+    seal,
+    credential,
+    setSubmitted,
+    cancel,
+    error: statusError,
+  } = useProviderCredential(scope, provider)
+  React.useEffect(() => {
+    if (credential?.state === "active") onOpenChange(false)
+  }, [credential?.state, onOpenChange])
   function save(values: InferenceProviderWriteDiscriminatorWritable) {
     setSubmitError("")
     setSubmitErrors([])
     form.clearErrors()
     startTransition(async () => {
+      if (credential) return
+      if (
+        scope.installationId &&
+        "credentials" in values &&
+        Object.values(values.credentials).some(Boolean)
+      ) {
+        const { expected, ...submission } = providerSubmission(values, provider)
+        const result = await seal({
+          ...submission,
+          expected: {
+            ...expected,
+            workspaceId: scope.workspaceId,
+            installationId: scope.installationId,
+          },
+        })
+        if (result.error) {
+          setSubmitError(result.error.message)
+          return
+        }
+        if (result.warning) toast.warning(result.warning.message)
+        setSubmitted(result.credential)
+        return
+      }
       const body = { provider: values, oauth_ticket: connected?.ticket }
       const result = await saveInferenceProviderAction(
         scope,
@@ -143,7 +181,8 @@ export function ProviderSheet({
               providerName: provider.id,
               body: { ...body, resource_version: provider.resource_version },
             }
-          : { body }
+          : { body },
+        operation(body)
       )
       if (result.error) {
         const details: string[] = []
@@ -313,6 +352,17 @@ export function ProviderSheet({
               </FieldGroup>
             </SheetBody>
             <SheetFooter>
+              {credential && (
+                <div className="flex items-center justify-between gap-2">
+                  <CredentialProgress credential={credential} />
+                  {credential.can_cancel && (
+                    <Button type="button" variant="outline" onClick={() => void cancel()}>
+                      Cancel submission
+                    </Button>
+                  )}
+                </div>
+              )}
+              {statusError && <p role="alert">{statusError.message}</p>}
               {submitError && (
                 <Alert className="max-h-32 overflow-y-auto" variant="destructive">
                   <CircleAlert aria-hidden="true" />
@@ -333,6 +383,7 @@ export function ProviderSheet({
                 type="submit"
                 disabled={
                   pending ||
+                  Boolean(credential) ||
                   unavailableModels.length > 0 ||
                   (!provider && isSubscription && !connected)
                 }

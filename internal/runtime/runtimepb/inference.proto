@@ -1,0 +1,82 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "internal/runtime/runtimepb/contract.proto";
+import "internal/runtime/runtimepb/configuration.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+service Inference {
+  option (contract) = 1;
+
+  rpc List(InferenceQuery) returns (InferencePage);
+  rpc Stage(InferenceWrite) returns (InferenceRecord);
+  rpc Save(InferenceWrite) returns (InferenceRecord);
+  rpc Resolve(InferenceChange) returns (InferenceRecord);
+  rpc Delete(InferenceChange) returns (InferenceDeletion);
+  rpc Discover(DiscoverModelsRequest) returns (DiscoveredModels);
+}
+
+enum InferenceKind {
+  INFERENCE_KIND_UNSPECIFIED = 0;
+  INFERENCE_KIND_PROVIDER = 1;
+  INFERENCE_KIND_POOL = 2;
+}
+
+message InferenceQuery {
+  ConfigurationScope scope = 1;
+  InferenceKind kind = 2;
+  string name = 3;
+  string page_token = 4;
+}
+
+message InferenceChange {
+  ConfigurationChange change = 1;
+  InferenceKind kind = 2;
+}
+
+message InferenceWrite {
+  ConfigurationChange change = 1;
+  InferenceKind kind = 2;
+  // Public v1alpha1.InferenceProviderSpec or InferencePoolSpec. Credentials
+  // travel exclusively through the separate Credentials service.
+  bytes spec_json = 3;
+  string credential_digest = 4;
+  string authorization_id = 5;
+}
+
+message InferencePage {
+  repeated InferenceRecord items = 1;
+  string next_page_token = 2;
+}
+
+message InferenceRecord {
+  string name = 1;
+  string resource_id = 2;
+  string uid = 3;
+  int64 generation = 4;
+  string decision = 5;
+  google.protobuf.Timestamp created_at = 6;
+  string updated_at = 7;
+  bytes spec_json = 8;
+  bytes status_json = 9;
+  repeated string pools = 10;
+  repeated string sandboxes = 11;
+  bool staged = 12;
+}
+
+message InferenceDeletion {
+  bool complete = 1;
+}
+
+message DiscoverModelsRequest {
+  ConfigurationScope scope = 1;
+  string name = 2;
+  string revision = 3;
+}
+
+message DiscoveredModels {
+  repeated string model_ids = 1;
+}

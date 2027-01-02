@@ -39,7 +39,7 @@ import (
 )
 
 const (
-	stepOutputsVolume = "agentz-outputs"
+	stepOutputsVolume = "outputs"
 	// stepRunner times a step's command. It ships in the environment's
 	// runtime, which every release rebuilds, so it always understands the
 	// template the manager writes.

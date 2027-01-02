@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	externalsecretsv1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
@@ -177,5 +178,60 @@ func TestWorkspacePoolScopeChanges(t *testing.T) {
 	}
 	if len(policies.Items) != 0 {
 		t.Fatalf("%d pool auth policies survived deselection", len(policies.Items))
+	}
+}
+
+func TestWorkspacePoolProjectsCurrentProviderRevision(t *testing.T) {
+	ctx := t.Context()
+	r, workspace, pool := workspacePool(t, "model")
+	r.StoreName, r.RefreshInterval = "local", time.Minute
+	org := api.ScopeNamespace(api.ResourceScopeOrganisation, workspace.Spec.OrganizationID)
+	provider := &api.InferenceProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "private", Namespace: org, UID: "provider-uid"},
+		Spec: api.InferenceProviderSpec{
+			Kind:               api.InferenceProviderKindOpenAI,
+			OpenAI:             &api.OpenAIProviderConfig{},
+			CredentialRevision: "current",
+		},
+	}
+	source, err := inference.RenderRuntime(provider, r.StoreName, r.RefreshInterval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.ExternalSecret.UID = "source-uid"
+	source.ExternalSecret.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(
+		provider, api.SchemeGroupVersion.WithKind("InferenceProvider"),
+	)}
+	source.ExternalSecret.Spec.Data[0].RemoteRef.Key = "obsolete"
+	if err := r.Create(ctx, source.ExternalSecret); err != nil {
+		t.Fatal(err)
+	}
+	def := inference.PoolDefinition{
+		Members: []inference.ResolvedPoolMember{{
+			Ref: api.InferencePoolMember{
+				Provider: provider.Name,
+				Scope:    api.ResourceScopeOrganisation,
+			},
+			Provider: provider,
+		}},
+	}
+	if err := r.reconcileCredentialProjections(ctx, pool, def); err != nil {
+		t.Fatal(err)
+	}
+	key := client.ObjectKey{
+		Namespace: pool.Namespace,
+		Name:      inference.PoolProviderSecretName(pool.Name, provider.Name),
+	}
+	projection := &externalsecretsv1.ExternalSecret{}
+	if err := r.Get(ctx, key, projection); err != nil {
+		t.Fatal(err)
+	}
+	want := inference.CredentialPath(provider.Namespace, provider.Name, provider.Spec.Kind, "current")
+	if !metav1.IsControlledBy(projection, pool) || projection.Spec.Data[0].RemoteRef.Key != want {
+		t.Fatal("projection was not bound to the current organization provider revision")
+	}
+	provider.UID = "recreated-provider"
+	if err := r.reconcileCredentialProjections(ctx, pool, def); err == nil {
+		t.Fatal("accepted a credential source owned by the replaced provider")
 	}
 }

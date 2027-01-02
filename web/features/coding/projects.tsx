@@ -106,11 +106,11 @@ export function ProjectPicker({
     >
       <DialogContent className="gap-0 p-0 sm:max-w-md">
         <DialogHeader className="sr-only">
-          <DialogTitle>New chat in…</DialogTitle>
+          <DialogTitle>New chat in...</DialogTitle>
           <DialogDescription>Choose a project for your new chat.</DialogDescription>
         </DialogHeader>
         <Command>
-          <CommandInput placeholder="New chat in…" />
+          <CommandInput placeholder="New chat in..." />
           <CommandList className="p-2">
             <CommandEmpty>No projects found.</CommandEmpty>
             {projects.map((project) => (
@@ -259,7 +259,7 @@ export function Projects({
     ) : (
       <LoadingButton
         pending={pending}
-        pendingLabel="Saving…"
+        pendingLabel="Saving..."
         type="submit"
         disabled={Boolean(confirmReason)}
       >
@@ -440,7 +440,7 @@ export function Projects({
                   <PopoverContent align="start" className="w-(--radix-popover-trigger-width) p-0">
                     <Command label="Search repositories" shouldFilter={false}>
                       <CommandInput
-                        placeholder="Search GitHub repositories…"
+                        placeholder="Search GitHub repositories..."
                         value={repositorySearch}
                         onValueChange={setRepositorySearch}
                         maxLength={256}
@@ -464,7 +464,7 @@ export function Projects({
                             className="flex items-center justify-center gap-2 p-4 text-sm text-muted-foreground"
                           >
                             <Spinner />
-                            Searching repositories…
+                            Searching repositories...
                           </div>
                         ) : repositories.error && !repositories.data ? (
                           <div className="p-2">
@@ -760,7 +760,7 @@ export function CheckoutPicker({
           }}
         >
           <CommandInput
-            placeholder="Find a branch or worktree…"
+            placeholder="Find a branch or worktree..."
             value={search}
             onValueChange={setSearch}
           />
@@ -862,7 +862,7 @@ export function CheckoutPicker({
               ListEmptyComponent={
                 <div className="py-6 text-center text-xs text-muted-foreground">
                   {refs.isPending || snapshot?.refreshing
-                    ? "Loading branches…"
+                    ? "Loading branches..."
                     : "No branches or worktrees found"}
                 </div>
               }

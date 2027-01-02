@@ -13,11 +13,15 @@ import (
 type Querier interface {
 	DashboardAcquireQueryLease(ctx context.Context, arg DashboardAcquireQueryLeaseParams) (uuid.UUID, error)
 	DashboardAggregateCategories(ctx context.Context, arg DashboardAggregateCategoriesParams) ([]DashboardAggregateCategoriesRow, error)
+	// Vacate the name inside this transaction. The retiring row's delete trigger
+	// accounts for just the widgets that do not move to the new definition.
+	DashboardBeginEdit(ctx context.Context, arg DashboardBeginEditParams) (Dashboard, error)
 	DashboardBucketTimeSeries(ctx context.Context, arg DashboardBucketTimeSeriesParams) ([]DashboardBucketTimeSeriesRow, error)
 	DashboardCountForAgent(ctx context.Context, arg DashboardCountForAgentParams) (int64, error)
 	DashboardCountInvalidRecords(ctx context.Context, arg DashboardCountInvalidRecordsParams) ([]DashboardCountInvalidRecordsRow, error)
 	DashboardCreate(ctx context.Context, arg DashboardCreateParams) (Dashboard, error)
 	DashboardCreateWidgets(ctx context.Context, arg DashboardCreateWidgetsParams) error
+	DashboardDefinitionReceipt(ctx context.Context, arg DashboardDefinitionReceiptParams) (DashboardDefinitionReceiptRow, error)
 	DashboardDelete(ctx context.Context, arg DashboardDeleteParams) (uuid.UUID, error)
 	DashboardDeleteExpired(ctx context.Context, arg DashboardDeleteExpiredParams) (DashboardDeleteExpiredRow, error)
 	DashboardDeleteExpiredAccounting(ctx context.Context, arg DashboardDeleteExpiredAccountingParams) (int64, error)
@@ -41,7 +45,9 @@ type Querier interface {
 	DashboardReservePublishWindow(ctx context.Context, arg DashboardReservePublishWindowParams) (DashboardReservePublishWindowRow, error)
 	DashboardReserveQueryWindow(ctx context.Context, arg DashboardReserveQueryWindowParams) (DashboardReserveQueryWindowRow, error)
 	DashboardReserveTemporalUsage(ctx context.Context, arg DashboardReserveTemporalUsageParams) (DashboardReserveTemporalUsageRow, error)
+	DashboardRetainWidgets(ctx context.Context, arg DashboardRetainWidgetsParams) error
 	DashboardSampleScatter(ctx context.Context, arg DashboardSampleScatterParams) ([]DashboardSampleScatterRow, error)
+	DashboardSaveDefinitionReceipt(ctx context.Context, arg DashboardSaveDefinitionReceiptParams) error
 	DashboardSavePublishReplay(ctx context.Context, arg DashboardSavePublishReplayParams) error
 	DashboardSetStatementTimeout(ctx context.Context, timeout string) (string, error)
 	DashboardTableRows(ctx context.Context, arg DashboardTableRowsParams) ([]DashboardTableRowsRow, error)

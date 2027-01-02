@@ -4,7 +4,7 @@ import dynamic from "next/dynamic"
 
 import * as React from "react"
 import { Plus } from "lucide-react"
-import { Button } from "@/components/ui/button"
+import { FeatureButton } from "@/components/cluster-features"
 import type { GatewayScope } from "@/lib/gateway/call"
 import { resourceLabels } from "@/lib/resource-labels"
 const ProviderSheet = dynamic(() => import("./provider-sheet").then((m) => m.ProviderSheet))
@@ -15,10 +15,10 @@ export function NewInferenceProviderButton({ scope }: { scope: GatewayScope }) {
 
   return (
     <>
-      <Button onClick={() => setOpen(true)}>
+      <FeatureButton requires="Inference" onClick={() => setOpen(true)}>
         <Plus />
         {resourceLabels.inference.action}
-      </Button>
+      </FeatureButton>
       {open && (
         <React.Suspense fallback={<InferenceSheetSkeleton onOpenChange={setOpen} />}>
           <ProviderSheet open={open} onOpenChange={setOpen} scope={scope} />

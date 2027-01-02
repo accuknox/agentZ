@@ -14,15 +14,17 @@ import (
 	observerpb "github.com/cilium/cilium/api/v1/observer"
 	"github.com/jackc/pgx/v5/pgxpool"
 	pb "github.com/kubearmor/KubeArmor/protobuf"
+	tracev1 "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	observerdb "github.com/accuknox/agentz/internal/observer/db"
 )
 
-// Config describes how the observer consumes telemetry and writes PostgreSQL.
+// Config describes how the observer consumes telemetry.
 type Config struct {
-	PostgresDSN             string
+	// A customer cluster may run without either relay.
 	KubeArmorRelayAddr      string
 	HubbleRelayAddr         string
 	OTLPTraceGRPCAddr       string
@@ -34,15 +36,6 @@ type Config struct {
 
 // Validate reports invalid observer configuration before any side effects.
 func (c Config) Validate() error {
-	if c.PostgresDSN == "" {
-		return errors.New("postgres dsn must not be empty")
-	}
-	if c.KubeArmorRelayAddr == "" {
-		return errors.New("kubearmor relay address must not be empty")
-	}
-	if c.HubbleRelayAddr == "" {
-		return errors.New("hubble relay address must not be empty")
-	}
 	if c.OTLPTraceGRPCAddr == "" {
 		return errors.New("otlp trace grpc address must not be empty")
 	}
@@ -61,18 +54,23 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// Serve starts the observer and blocks until context cancellation or failure.
-func Serve(ctx context.Context, cfg Config) error {
+// Serve writes telemetry to PostgreSQL and blocks until context cancellation or
+// failure.
+func Serve(ctx context.Context, postgresDSN string, cfg Config) error {
+	if postgresDSN == "" {
+		return errors.New("postgres dsn must not be empty")
+	}
+	if cfg.KubeArmorRelayAddr == "" || cfg.HubbleRelayAddr == "" {
+		return errors.New("kubearmor and hubble relay addresses must not be empty")
+	}
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("validate config: %w", err)
 	}
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
 
-	pool, err := pgxpool.New(ctx, cfg.PostgresDSN)
+	pool, err := pgxpool.New(ctx, postgresDSN)
 	if err != nil {
 		return fmt.Errorf("create postgres pool: %w", err)
 	}
@@ -81,50 +79,9 @@ func Serve(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("ping postgres: %w", err)
 	}
 
-	res, err := newResolver()
-	if err != nil {
-		return fmt.Errorf("create resolver: %w", err)
-	}
-
-	evCh := make(chan event, cfg.BatchSize*4)
-	stats := &stats{}
-	sink := &sink{store: &dbStore{pool: pool}, stats: stats, cfg: cfg, events: evCh}
-
 	var wg sync.WaitGroup
-	sinkDone := make(chan struct{})
-	go func() {
-		defer close(sinkDone)
-		sink.run(ctx)
-	}()
-	wg.Go(func() {
-		retryStream(ctx, "kubearmor relay stream failed", []any{slog.String("mode", "logs")}, func() error {
-			return consumeKubeArmorStream(ctx, cfg, res, evCh, stats, "logs", pb.LogServiceClient.WatchLogs, kubeArmorLogEvent)
-		})
-	})
-	wg.Go(func() {
-		retryStream(ctx, "kubearmor relay stream failed", []any{slog.String("mode", "alerts")}, func() error {
-			return consumeKubeArmorStream(ctx, cfg, res, evCh, stats, "alerts", pb.LogServiceClient.WatchAlerts, kubeArmorAlertEvent)
-		})
-	})
-	wg.Go(func() {
-		retryStream(ctx, "hubble relay stream failed", nil, func() error {
-			return consumeHubbleStream(ctx, cfg, res, evCh, stats)
-		})
-	})
-	receivers := []*traceReceiver{
-		{addr: cfg.OTLPTraceGRPCAddr, out: evCh, stats: stats},
-		{addr: cfg.OTLPAppGRPCAddr, app: true, out: evCh, stats: stats},
-	}
-	for _, receiver := range receivers {
-		wg.Go(func() {
-			if err := receiver.run(ctx, cfg); err != nil {
-				cancel(err)
-			}
-		})
-	}
-	wg.Go(func() {
-		logStats(ctx, stats)
-	})
+	defer wg.Wait()
+	defer stop()
 	wg.Go(func() {
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
@@ -140,6 +97,81 @@ func Serve(ctx context.Context, cfg Config) error {
 			case <-ticker.C:
 			}
 		}
+	})
+	return collect(ctx, cfg, &dbStore{db: pool}, nil)
+}
+
+// exportFunc stores an OTLP request and returns how many spans it rejected.
+type exportFunc func(ctx context.Context, req *tracev1.ExportTraceServiceRequest, app bool) (int, error)
+
+// collect feeds telemetry to st until ctx ends. With export, OTLP requests are
+// answered once it returns. Otherwise they join the samples queued for st.
+func collect(ctx context.Context, cfg Config, st store, export exportFunc) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	// Only the relays report pods that must be matched to agents.
+	var res *resolver
+	if cfg.KubeArmorRelayAddr != "" || cfg.HubbleRelayAddr != "" {
+		var err error
+		if res, err = newResolver(); err != nil {
+			return fmt.Errorf("create resolver: %w", err)
+		}
+	}
+
+	evCh := make(chan event, cfg.BatchSize*4)
+	stats := &stats{}
+	sink := &sink{store: st, stats: stats, cfg: cfg, events: evCh}
+	if export == nil {
+		export = func(ctx context.Context, req *tracev1.ExportTraceServiceRequest, app bool) (int, error) {
+			events, rejected := traceEventsFromOTLPRequest(req, app)
+			for _, ev := range events {
+				if err := sendEvent(ctx, evCh, ev); err != nil {
+					return 0, err
+				}
+			}
+			atomic.AddUint64(&stats.received, uint64(len(events)))
+			return rejected, nil
+		}
+	}
+
+	var wg sync.WaitGroup
+	sinkDone := make(chan struct{})
+	go func() {
+		defer close(sinkDone)
+		sink.run(ctx)
+	}()
+	if cfg.KubeArmorRelayAddr != "" {
+		wg.Go(func() {
+			retryStream(ctx, "kubearmor relay stream failed", []any{slog.String("mode", "logs")}, func() error {
+				return consumeKubeArmorStream(ctx, cfg, res, evCh, stats, "logs", pb.LogServiceClient.WatchLogs, kubeArmorLogEvent)
+			})
+		})
+		wg.Go(func() {
+			retryStream(ctx, "kubearmor relay stream failed", []any{slog.String("mode", "alerts")}, func() error {
+				return consumeKubeArmorStream(ctx, cfg, res, evCh, stats, "alerts", pb.LogServiceClient.WatchAlerts, kubeArmorAlertEvent)
+			})
+		})
+	}
+	if cfg.HubbleRelayAddr != "" {
+		wg.Go(func() {
+			retryStream(ctx, "hubble relay stream failed", nil, func() error {
+				return consumeHubbleStream(ctx, cfg, res, evCh, stats)
+			})
+		})
+	}
+	receivers := []*traceReceiver{
+		{addr: cfg.OTLPTraceGRPCAddr, export: export, stats: stats},
+		{addr: cfg.OTLPAppGRPCAddr, app: true, export: export, stats: stats},
+	}
+	for _, receiver := range receivers {
+		wg.Go(func() {
+			if err := receiver.run(ctx, cfg); err != nil {
+				cancel(err)
+			}
+		})
+	}
+	wg.Go(func() {
+		logStats(ctx, stats)
 	})
 
 	<-ctx.Done()
@@ -275,7 +307,16 @@ func consumeHubbleStream(ctx context.Context, cfg Config, r *resolver, out chan<
 	}
 	defer conn.Close()
 
-	stream, err := client.GetFlows(ctx, &observerpb.GetFlowsRequest{Follow: true})
+	// Limit fields to those read by hubbleFlowEvent. Filtering out whole
+	// flows would slow the relay's sorting buffer on quiet clusters.
+	stream, err := client.GetFlows(ctx, &observerpb.GetFlowsRequest{
+		Follow: true,
+		FieldMask: &fieldmaskpb.FieldMask{
+			Paths: []string{
+				"time", "verdict", "IP", "l4", "source", "destination_names", "l7", "traffic_direction", "is_reply",
+			},
+		},
+	})
 	if err != nil {
 		return fmt.Errorf("get hubble flows: %w", err)
 	}

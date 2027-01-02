@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "google/protobuf/empty.proto";
+import "internal/runtime/runtimepb/contract.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+service WorkflowResults {
+  option (contract) = 1;
+  rpc Pending(WorkflowResultScope) returns (PendingWorkflowResults) {
+    option (bulk) = true;
+  }
+  rpc Acknowledge(WorkflowResultReceipt) returns (google.protobuf.Empty);
+}
+
+message WorkflowResultScope {
+  string installation_id = 1;
+  string organization_id = 2;
+}
+
+message PendingWorkflowResults {
+  repeated PendingWorkflowResult results = 1;
+  // Stored results remain past this page.
+  bool more = 2;
+}
+
+message PendingWorkflowResult {
+  bytes result_json = 1;
+  string etag = 2;
+}
+
+// Only acknowledge an object after the control plane has committed its disposition.
+message WorkflowResultReceipt {
+  WorkflowResultScope scope = 1;
+  string workspace_uid = 2;
+  string run_uid = 3;
+  string etag = 4;
+}

@@ -1,0 +1,166 @@
+# Default values for the AgentZ worker chart. Install one release per cluster.
+global:
+  # Object storage credentials in the release namespace, under the keys
+  # AGENTZ_SKILLS_S3_ACCESS_KEY_ID and AGENTZ_SKILLS_S3_SECRET_ACCESS_KEY.
+  secretName: credentials
+  agentz:
+    umbrella: true
+    delegationEnabled: true
+  # Places AgentZ components and preflight probes. Agent and step placement
+  # belongs to the tier.
+  controlPlane:
+    nodeSelector: {}
+    tolerations: []
+    priorityClassName: ""
+
+controlPlane:
+  # Secret in the release namespace that holds the invitation token from AgentZ under
+  # the key invitation. To rejoin, put a new token in it and restart the worker.
+  invitationSecretName: invitation
+  # HTTP proxy that accepts CONNECT, for example http://proxy.example.com:3128.
+  proxyURL: ""
+
+# Limits for every workspace on this cluster. AgentZ shows them read-only. The
+# manager's free, pro and max tiers do not apply here.
+tier:
+  agents:
+    # Includes sleeping agents. Can only be increased.
+    count: 5
+    request: {cpu: 300m, memory: 1Gi}
+    limit: {memory: 4Gi}
+    priorityClassName: agentz-agent-paid
+    # Set to null to keep agents awake.
+    idleTimeout: 2h
+  steps:
+    # Shared by running workflow steps. Steps queue when it is full. A smaller
+    # quota never stops running steps.
+    quota:
+      resources: {cpu: "4", memory: 8Gi}
+      subAgentSessions: 4
+      scriptPods: 8
+    request: {cpu: 500m, memory: 1Gi}
+    limit: {memory: 4Gi}
+    priorityClassName: agentz-step
+  # Tolerations require a nodeSelector.
+  placement:
+    nodeSelector: {}
+    tolerations: []
+
+# Only the private delegation proxy runs on a worker.
+gateway:
+  enabled: false
+
+# See ../helm/charts/manager/values.yaml for every option.
+manager:
+  # Disable to run preflight before installing AgentZ components.
+  enabled: true
+  image:
+    repository: public.ecr.aws/k9v9d5v2/agentz
+    # tag defaults to v<chart appVersion>. digest takes precedence.
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  imagePullSecrets: []
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 512Mi
+  environments:
+    registry:
+      # Required. Receives environment images built on this cluster.
+      repository: ""
+      insecure: false
+      authSecretName: ""
+      pullSecretName: ""
+    builder:
+      image:
+        repository: public.ecr.aws/k9v9d5v2/agentz/builder
+        tag: ""
+        digest: ""
+      serviceAccount:
+        annotations: {}
+  inference:
+    externalSecrets:
+      storeName: ""
+  config:
+    worker: true
+    nixCacheEndpoint: https://cache.nixos.org
+    skillsS3Endpoint: http://rustfs-svc.rustfs.svc.cluster.local:9000
+    skillsS3Region: us-east-1
+    skillsS3Bucket: agentz
+    openBaoAddr: http://openbao.openbao.svc.cluster.local:8200
+    tenantSinjectorClusterIssuerName: selfsigned
+
+# Runs the operations that AgentZ requests on this cluster.
+worker:
+  # OpenBao role with the policy in openbao/runtime.hcl.
+  openBaoK8sAuthRole: agentz-runtime
+  # Object store endpoint that browsers can reach. Setting it sends step file
+  # downloads there with short-lived URLs instead of through AgentZ.
+  filesPublicEndpoint: ""
+  resources:
+    requests:
+      cpu: 20m
+      memory: 192Mi
+    limits:
+      memory: 768Mi
+  # Holds the cluster's identity. Losing it requires a new invitation.
+  identityVolume:
+    storageClassName: ""
+    size: 100Mi
+  spireAgent:
+    image:
+      repository: ghcr.io/spiffe/spire-agent
+      tag: 1.17.0
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 128Mi
+
+# Records what agents do. Captured prompts, results and evidence stay on its
+# volume, and only their searchable index is sent to AgentZ.
+observer:
+  volume:
+    # An empty storageClassName selects the cluster default. The class must
+    # support ReadWriteOncePod.
+    storageClassName: ""
+    # When it fills, the oldest prompts and results of the workspace that holds
+    # the most are removed first.
+    size: 10Gi
+  # How long captured prompts and results are kept.
+  retention: 720h
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
+# Run with helm test. Probes use their own namespace, which this release owns.
+preflight:
+  namespace: agentz-preflight
+  serviceAccount:
+    # Set the manager's workload identity annotations here when the registry
+    # has no authSecretName.
+    annotations: {}
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  # Repository of the proxy image the dedicated AgentGateway deploys.
+  agentGatewayRepository: public.ecr.aws/k9v9d5v2/agentz/agentgateway
+  # Private host:port destinations that sandboxes will be allowed to reach.
+  privateDestinations: []
+  # Optional host:port addresses. A missing one is a warning. AgentZ also reads
+  # agent compute history from prometheus, and shows none without it.
+  monitoring:
+    hubbleRelay: hubble-relay.kube-system.svc.cluster.local:80
+    kubeArmorRelay: kubearmor.kubearmor.svc.cluster.local:32767
+    prometheus: ""

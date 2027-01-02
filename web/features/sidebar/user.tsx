@@ -151,7 +151,7 @@ export function NavUser({
               }}
             >
               {isSigningOut ? <Spinner /> : <LogOut />}
-              {isSigningOut ? "Logging out…" : "Log out"}
+              {isSigningOut ? "Logging out..." : "Log out"}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

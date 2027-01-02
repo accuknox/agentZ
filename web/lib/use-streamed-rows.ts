@@ -82,7 +82,7 @@ export function streamedRowsOptions<Row, Event>(
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
     retry: false,
-    staleTime: Infinity,
+    staleTime: 0,
   })
 }
 

@@ -15,6 +15,7 @@ import (
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	workflowstore "github.com/accuknox/agentz/internal/gateway/workflow"
 	workflowdb "github.com/accuknox/agentz/internal/gateway/workflow/db"
+	"github.com/accuknox/agentz/internal/workflow"
 )
 
 // GetWorkflow handles GET /api/workflow/{agentName}/{workflowName}.
@@ -31,18 +32,26 @@ func (s *Service) GetWorkflow(w http.ResponseWriter, r *http.Request, agtName ga
 		return
 	}
 
-	workflow, err := workflowstore.Get(r.Context(), s.db.pool, ns, agtName, workflowName)
-	if err != nil {
-		apiutil.WriteError(w, r, workflowstore.MapGetError(err))
+	var view gatewayapi.Workflow
+	var apiErr *apiutil.APIError
+	auth, _ := requestAuthState(r.Context())
+	revision := r.Header.Get(workflow.RevisionHeader)
+	switch {
+	case revision != "" && auth.actorType == requestActorSystem && auth.actorID == "":
+		view, apiErr = s.workflowRevision(r.Context(), ns, agtName, workflowName, revision)
+	default:
+		view, apiErr = s.publishedWorkflow(r.Context(), ns, agtName, workflowName)
+	}
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-
-	apiutil.WriteJSON(w, http.StatusOK, workflow)
+	apiutil.WriteJSON(w, http.StatusOK, view)
 }
 
 // CreateWorkflow handles POST /api/workflow/{agentName}.
-func (s *Service) CreateWorkflow(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath) {
-	ns, err := tenantNamespace(r.Context())
+func (s *Service) CreateWorkflow(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, params gatewayapi.CreateWorkflowParams) {
+	_, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -112,30 +121,18 @@ func (s *Service) CreateWorkflow(w http.ResponseWriter, r *http.Request, agtName
 		return
 	}
 
-	row, err := workflowstore.Create(r.Context(), s.db.workflows, s.kube.client, ns, agtName, req)
-	if err != nil {
-		apiutil.WriteError(w, r, workflowstore.MapMutationError(err))
+	access, _ := placedAccess(r.Context())
+	view, apiErr := s.publishWorkflow(r.Context(), access, agtName, req, params.IdempotencyKey)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-
-	apiutil.WriteJSON(w, http.StatusCreated, gatewayapi.Workflow{
-		Lock:          row.LockState,
-		AgentName:     agtName,
-		WorkflowName:  req.WorkflowName,
-		Title:         req.Title,
-		Summary:       req.Summary,
-		Inputs:        req.Inputs,
-		ArbitraryJson: req.ArbitraryJson,
-		Nodes:         req.Nodes,
-		Edges:         req.Edges,
-		CreatedAt:     row.CreatedAt,
-		UpdatedAt:     row.UpdatedAt,
-	})
+	apiutil.WriteJSON(w, http.StatusCreated, view)
 }
 
 // DeleteWorkflows handles DELETE /api/workflow/{agentName}.
-func (s *Service) DeleteWorkflows(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath) {
-	ns, err := tenantNamespace(r.Context())
+func (s *Service) DeleteWorkflows(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, params gatewayapi.DeleteWorkflowsParams) {
+	_, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -157,16 +154,25 @@ func (s *Service) DeleteWorkflows(w http.ResponseWriter, r *http.Request, agtNam
 		return
 	}
 
-	err = workflowstore.DeleteMany(r.Context(), s.db.workflows, s.kube.client, ns, agtName, req.WorkflowNames)
-	if err != nil {
-		apiutil.WriteError(w, r, workflowstore.MapMutationError(err))
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	access, _ := placedAccess(r.Context())
+	complete, apiErr := s.deleteWorkflows(r.Context(), access, agtName, req.WorkflowNames, params.IdempotencyKey)
+	writeStopped(w, r, complete, apiErr)
 }
 
 var _ gatewayapi.ServerInterface = (*Service)(nil)
+
+// writeStopped answers a cancellation or deletion, which is accepted before its
+// cluster confirms it.
+func writeStopped(w http.ResponseWriter, r *http.Request, complete bool, apiErr *apiutil.APIError) {
+	switch {
+	case apiErr != nil:
+		apiutil.WriteError(w, r, apiErr)
+	case complete:
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		w.WriteHeader(http.StatusAccepted)
+	}
+}
 
 // ListWorkflowSummaries handles GET /api/workflow/{agentName}.
 func (s *Service) ListWorkflowSummaries(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath) {
@@ -182,7 +188,7 @@ func (s *Service) ListWorkflowSummaries(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	workflows, err := workflowstore.ListSummaries(r.Context(), s.db.pool, ns, []string{agtName})
+	workflows, err := s.listWorkflows(r.Context(), ns, []string{agtName})
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -211,7 +217,7 @@ func (s *Service) ListWorkspaceWorkflows(w http.ResponseWriter, r *http.Request,
 		selected = []string{*params.AgentName}
 	}
 	agentNames := usableAgentNames(selected, capabilities)
-	workflows, err := workflowstore.ListSummaries(r.Context(), s.db.pool, access.namespace, agentNames)
+	workflows, err := s.listWorkflows(r.Context(), access.namespace, agentNames)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -231,14 +237,22 @@ func (s *Service) ListWorkspaceWorkflows(w http.ResponseWriter, r *http.Request,
 	for _, row := range rows {
 		destinations[row.AgentName][row.SessionID] = row.Generation
 	}
-	runs, err := workflowstore.LatestRuns(r.Context(), s.kube.client, access.namespace, destinations)
-	if err != nil {
-		apiutil.WriteError(w, r, mapKubeHTTPError("list workflow runs", err))
-		return
+	var runs map[workflowstore.Key]gatewayapi.WorkflowRunSummary
+	var nextRuns map[workflowstore.Key]*time.Time
+	switch {
+	case access.installationID != "":
+		runs, err = s.latestPlacedRuns(r.Context(), access, agentNames)
+		if err == nil {
+			nextRuns, err = s.nextPlacedRuns(r.Context(), access, destinations)
+		}
+	default:
+		runs, err = workflowstore.LatestRuns(r.Context(), s.kube.client, access.namespace, destinations)
+		if err == nil {
+			nextRuns, err = workflowstore.NextRuns(r.Context(), s.kube.client, access.namespace, destinations)
+		}
 	}
-	nextRuns, err := workflowstore.NextRuns(r.Context(), s.kube.client, access.namespace, destinations)
 	if err != nil {
-		apiutil.WriteError(w, r, mapKubeHTTPError("list workflow schedules", err))
+		apiutil.WriteError(w, r, mapKubeHTTPError("list workflows", err))
 		return
 	}
 	for i := range workflows {
@@ -296,12 +310,11 @@ func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentN
 		return
 	}
 	defer tx.Rollback(r.Context())
-	rows, err := workflowstore.LockDefinitions(r.Context(), tx, access.namespace, agentName, []string{workflowName})
+	state, err := workflowstore.LockDefinition(r.Context(), tx, access.namespace, agentName, workflowName)
 	if err != nil {
 		apiutil.WriteError(w, r, workflowstore.MapMutationError(err))
 		return
 	}
-	state := rows[0].LockState
 	if state.Version != req.ExpectedVersion {
 		message := "workflow lock changed. Review its current state and try again"
 		apiErr := apiutil.NewError(http.StatusConflict, "workflow_lock_conflict", message, nil)

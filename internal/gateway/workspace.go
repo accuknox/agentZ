@@ -2,9 +2,12 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strconv"
@@ -76,7 +79,7 @@ func (s *Service) ListWorkspaces(w http.ResponseWriter, r *http.Request, params 
 	}
 	workspace := func(row gatewaydb.GatewayListAccessibleWorkspacesRow) gatewayapi.Workspace {
 		capabilities := resourceCapabilities(effective, claims.OrganizationID, row.Workspace.ID)
-		return workspaceView(row.Workspace, row.WorkspaceAdminCount, row.CanAdminister, capabilities)
+		return workspaceView(row.Workspace, row.Placement, row.WorkspaceAdminCount, row.CanAdminister, capabilities)
 	}
 	pageCursor := func(row gatewaydb.GatewayListAccessibleWorkspacesRow) workspacePageCursor {
 		return workspacePageCursor{Name: row.Workspace.Name, ID: row.Workspace.ID}
@@ -137,11 +140,31 @@ func (s *Service) ListWorkspaceMemberCandidates(w http.ResponseWriter, r *http.R
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListWorkspaceMemberCandidatesResponse{Members: members})
 }
 
+// A retry must find the same workspace even after it has been renamed.
+func workspaceCreation(claims gatewayClaims, key *uuid.UUID, req gatewayapi.CreateWorkspaceRequest) (string, pgtype.Text, error) {
+	if key == nil {
+		return uuid.NewString(), pgtype.Text{}, nil
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return "", pgtype.Text{}, err
+	}
+	id := uuid.NewSHA1(*key, []byte(claims.OrganizationID+"\x00"+claims.UserID))
+	return id.String(), pgtype.Text{String: fmt.Sprintf("%x", sha256.Sum256(body)), Valid: true}, nil
+}
+
 // CreateWorkspace handles POST /api/workspace.
-func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
+func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request, params gatewayapi.CreateWorkspaceParams) {
 	claims, apiErr := externalWorkspaceClaims(r.Context())
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	if r.URL.Query().Has("installation_id") {
+		apiutil.WriteError(w, r, invalidRequest(gatewayapi.FieldError{
+			Field:   "installation_id",
+			Message: "Specify placement in the request body",
+		}))
 		return
 	}
 	var req gatewayapi.CreateWorkspaceRequest
@@ -160,7 +183,37 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		workspaceType = gatewaydb.WorkspaceType(*req.Type)
 	}
 
-	workspaceUUID := uuid.NewString()
+	var installation pgtype.UUID
+	placement := "Hosted"
+	if req.InstallationId != nil {
+		if workspaceType != gatewaydb.WorkspaceTypeGeneral {
+			apiutil.WriteError(w, r, invalidRequest(gatewayapi.FieldError{
+				Field:   "installation_id",
+				Message: "Coding workspaces run on Hosted",
+			}))
+			return
+		}
+		installation = pgtype.UUID{Valid: true, Bytes: *req.InstallationId}
+	}
+	selected := agentzv1alpha1.SelectedOrganizationResources{
+		Skills:               slices.Clone(req.SelectedOrganizationResources.Skills),
+		Sandboxes:            slices.Clone(req.SelectedOrganizationResources.Sandboxes),
+		MCPConnections:       slices.Clone(req.SelectedOrganizationResources.McpConnections),
+		InferenceProviders:   slices.Clone(req.SelectedOrganizationResources.InferenceProviders),
+		GuardrailConnections: slices.Clone(req.SelectedOrganizationResources.GuardrailConnections),
+		GuardrailPolicies:    slices.Clone(req.SelectedOrganizationResources.GuardrailPolicies),
+	}
+	workerSelection := installation.Valid && !selected.Equal(agentzv1alpha1.SelectedOrganizationResources{})
+	var selectionErr *apiutil.APIError
+	if workerSelection {
+		// The transaction below must not wait for a cluster.
+		selectionErr = s.checkWorkerSelection(r.Context(), claims, installation, selected)
+	}
+	workspaceUUID, digest, err := workspaceCreation(claims, params.IdempotencyKey, req)
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		return
+	}
 	id := "workspace-" + workspaceUUID
 	workspaceSlug := slug.Make(req.Name)
 	if workspaceSlug == "" {
@@ -212,15 +265,43 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiutil.Forbidden("Superadmin authority is required", cause))
 		return
 	}
-	selected := agentzv1alpha1.SelectedOrganizationResources{
-		Skills:               slices.Clone(req.SelectedOrganizationResources.Skills),
-		Sandboxes:            slices.Clone(req.SelectedOrganizationResources.Sandboxes),
-		MCPConnections:       slices.Clone(req.SelectedOrganizationResources.McpConnections),
-		InferenceProviders:   slices.Clone(req.SelectedOrganizationResources.InferenceProviders),
-		GuardrailConnections: slices.Clone(req.SelectedOrganizationResources.GuardrailConnections),
-		GuardrailPolicies:    slices.Clone(req.SelectedOrganizationResources.GuardrailPolicies),
+	if digest.Valid {
+		row, err := q.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
+			ID:             id,
+			OrganizationID: claims.OrganizationID,
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+			return
+		}
+		if err == nil {
+			_ = tx.Rollback(r.Context())
+			if row.CreationDigest != digest || row.DeletedAt.Valid {
+				apiutil.WriteError(w, r, apiutil.Conflict("This creation attempt has already been used", errBadRequest))
+				return
+			}
+			s.writeAccessibleWorkspace(w, r, claims, id, http.StatusCreated)
+			return
+		}
 	}
-	fields, err := s.validateOrganizationResourceSelection(r.Context(), claims.OrganizationID, selected)
+	if selectionErr != nil {
+		apiutil.WriteError(w, r, selectionErr)
+		return
+	}
+	if installation.Valid {
+		placement, apiErr = s.workspacePlacement(r.Context(), q, claims.OrganizationID, installation)
+		if apiErr != nil {
+			apiutil.WriteError(w, r, apiErr)
+			return
+		}
+	}
+	var fields []gatewayapi.FieldError
+	switch {
+	case workerSelection:
+		fields, err = pendingDeleteFields(r.Context(), q, claims.OrganizationID, installation, selected)
+	default:
+		fields, err = s.validateOrganizationResourceSelection(r.Context(), claims.OrganizationID, selected)
+	}
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -247,18 +328,20 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 
 	err = q.GatewayCreateWorkspace(r.Context(), gatewaydb.GatewayCreateWorkspaceParams{
+		CreationDigest: digest,
 		ID:             id,
 		Type:           workspaceType,
 		OrganizationID: claims.OrganizationID,
 		Name:           req.Name,
 		Slug:           workspaceSlug,
 		Namespace:      namespace,
+		InstallationID: installation,
 	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("create workspace", err))
 		return
 	}
-	err = insertWorkspaceResourceSelection(r.Context(), q, id, claims.OrganizationID, selected)
+	err = insertWorkspaceResourceSelection(r.Context(), q, id, claims.OrganizationID, selected, !installation.Valid)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -298,9 +381,14 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_request",
-			"one or more Workspace Admins are not eligible", errors.New("workspace admin selection changed"),
-			"admin_member_ids", "contains an ineligible member"))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(
+			http.StatusUnprocessableEntity,
+			"invalid_request",
+			"one or more Workspace Admins are not eligible",
+			errors.New("workspace admin selection changed"),
+			"admin_member_ids",
+			"contains an ineligible member",
+		))
 		return
 	}
 	projected, err := q.GatewayProjectMemberRoleTransports(r.Context(), gatewaydb.GatewayProjectMemberRoleTransportsParams{
@@ -333,6 +421,13 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
+	if installation.Valid {
+		err := s.enqueueWorkspace(r.Context(), tx, claims.OrganizationID, id, installation.Bytes)
+		if err != nil {
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+			return
+		}
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit workspace create: %w", err)))
 		return
@@ -359,7 +454,7 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	apiutil.WriteJSON(w, http.StatusCreated, workspaceView(row, int64(len(req.AdminMemberIds)), true, capabilities))
+	apiutil.WriteJSON(w, http.StatusCreated, workspaceView(row, placement, int64(len(req.AdminMemberIds)), true, capabilities))
 }
 
 // GetWorkspace handles GET /api/workspace/{workspaceId}.
@@ -369,10 +464,10 @@ func (s *Service) GetWorkspace(w http.ResponseWriter, r *http.Request, workspace
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	s.writeAccessibleWorkspace(w, r, claims, workspaceID)
+	s.writeAccessibleWorkspace(w, r, claims, workspaceID, http.StatusOK)
 }
 
-func (s *Service) writeAccessibleWorkspace(w http.ResponseWriter, r *http.Request, claims gatewayClaims, workspaceID string) {
+func (s *Service) writeAccessibleWorkspace(w http.ResponseWriter, r *http.Request, claims gatewayClaims, workspaceID string, status int) {
 	rows, err := s.db.queries.GatewayListAccessibleWorkspaces(r.Context(), gatewaydb.GatewayListAccessibleWorkspacesParams{
 		OrganizationID: claims.OrganizationID,
 		UserID:         claims.UserID,
@@ -392,10 +487,40 @@ func (s *Service) writeAccessibleWorkspace(w http.ResponseWriter, r *http.Reques
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
-		apiutil.WriteJSON(w, http.StatusOK, workspaceView(row.Workspace, row.WorkspaceAdminCount, row.CanAdminister, capabilities))
+		view := workspaceView(row.Workspace, row.Placement, row.WorkspaceAdminCount, row.CanAdminister, capabilities)
+		apiutil.WriteJSON(w, status, view)
 		return
 	}
 	apiutil.WriteError(w, r, workspaceNotFound(workspaceID))
+}
+
+// idleRepair is how long a stream of a workspace on a customer cluster stays
+// idle before it repeats itself, in case a notification was lost. Up to a minute
+// more is added to spread out streams that opened together, since each repeat
+// makes a reader refetch.
+const idleRepair = 5 * time.Minute
+
+// checkedInvalidations sends an invalidation on every update and ends the
+// stream once checkAccess fails. checkAccess also reports whether the workspace
+// is on a customer cluster.
+func checkedInvalidations(checkAccess func(context.Context) (placed bool, apiErr *apiutil.APIError), send func(context.Context, sseWriter) (time.Duration, error)) *stream {
+	return &stream{
+		update: func(ctx context.Context, out sseWriter) (time.Duration, error) {
+			placed, apiErr := checkAccess(ctx)
+			if apiErr != nil {
+				return 0, io.EOF
+			}
+			next, err := send(ctx, out)
+			if placed {
+				next = idleRepair + rand.N(time.Minute)
+			}
+			return next, err
+		},
+		recheck: func(ctx context.Context) *apiutil.APIError {
+			_, apiErr := checkAccess(ctx)
+			return apiErr
+		},
+	}
 }
 
 // WatchExternalAgents streams revisions while the caller retains external-use authority.
@@ -405,37 +530,33 @@ func (s *Service) WatchExternalAgents(w http.ResponseWriter, r *http.Request, _ 
 		if apiErr != nil {
 			return nil, apiErr
 		}
-		checkAccess := func(ctx context.Context) *apiutil.APIError {
+		checkAccess := func(ctx context.Context) (bool, *apiutil.APIError) {
 			if claims.WorkspaceID == "" {
-				return resourceForbidden(errors.New("select a workspace"))
+				return false, resourceForbidden(errors.New("select a workspace"))
 			}
-			_, _, apiErr := s.resolveResourceScope(ctx, claims.OrganizationID, claims.WorkspaceID, "external agents")
-			if apiErr != nil {
-				return apiErr
+			access := resourceAccess{
+				organizationID: claims.OrganizationID,
+				workspaceID:    claims.WorkspaceID,
+			}
+			if _, apiErr := s.placeWorkspace(ctx, &access, "external agents"); apiErr != nil {
+				return false, apiErr
 			}
 			capabilities, err := s.resolveResourceCapabilities(ctx, claims, claims.WorkspaceID)
 			if err != nil {
-				return apiutil.RequestFailed(err)
+				return false, apiutil.RequestFailed(err)
 			}
 			if !capabilities.externalAgent.Read {
-				return resourceForbidden(errors.New("external use permission is required"))
+				return false, resourceForbidden(errors.New("external use permission is required"))
 			}
-			return nil
+			return access.installationID != "", nil
 		}
-		if apiErr := checkAccess(r.Context()); apiErr != nil {
+		if _, apiErr := checkAccess(r.Context()); apiErr != nil {
 			return nil, apiErr
 		}
 		s.streams.externalAgents.subscribe(r.Context(), claims.WorkspaceID, wake)
-		send := invalidations(func(revision string) any {
+		return checkedInvalidations(checkAccess, invalidations(func(revision string) any {
 			return gatewayapi.WatchExternalAgentsEvent{Revision: revision}
-		})
-		update := func(ctx context.Context, out sseWriter) (time.Duration, error) {
-			if checkAccess(ctx) != nil {
-				return 0, io.EOF
-			}
-			return send(ctx, out)
-		}
-		return &stream{update: update, recheck: checkAccess}, nil
+		})), nil
 	})
 }
 
@@ -459,13 +580,24 @@ func (s *Service) ResolveWorkspaceSlug(w http.ResponseWriter, r *http.Request, w
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("resolve workspace slug: %w", err)))
 		return
 	}
-	s.writeAccessibleWorkspace(w, r, claims, resolved.Workspace.ID)
+	s.writeAccessibleWorkspace(w, r, claims, resolved.Workspace.ID, http.StatusOK)
 }
 
 // RetryWorkspace handles POST /api/workspace/{workspaceId}/retry.
 func (s *Service) RetryWorkspace(w http.ResponseWriter, r *http.Request, workspaceID gatewayapi.WorkspaceIDPath) {
 	claims, apiErr := externalWorkspaceClaims(r.Context())
 	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	if r.URL.Query().Has("installation_id") {
+		apiutil.WriteError(w, r, invalidRequest(gatewayapi.FieldError{
+			Field:   "installation_id",
+			Message: "Workspace placement cannot change",
+		}))
+		return
+	}
+	if apiErr := apiutil.DecodeJSONBody(r, &struct{}{}, true); apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
@@ -566,6 +698,13 @@ func (s *Service) RetryWorkspace(w http.ResponseWriter, r *http.Request, workspa
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
+	if current.InstallationID.Valid {
+		err := s.enqueueWorkspace(r.Context(), tx, claims.OrganizationID, current.ID, current.InstallationID.Bytes)
+		if err != nil {
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+			return
+		}
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit workspace retry: %w", err)))
 		return
@@ -586,7 +725,7 @@ func (s *Service) RetryWorkspace(w http.ResponseWriter, r *http.Request, workspa
 			return
 		}
 	}
-	s.writeAccessibleWorkspace(w, r, claims, current.ID)
+	s.writeAccessibleWorkspace(w, r, claims, current.ID, http.StatusOK)
 }
 
 // UpdateWorkspaceLifecycle handles PATCH /api/workspace/{workspaceId}/lifecycle.
@@ -646,6 +785,10 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 	}
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("get workspace lifecycle: %w", err)))
+		return
+	}
+	if previous.InstallationID.Valid {
+		apiutil.WriteError(w, r, workspaceNotFound(workspaceID))
 		return
 	}
 	if previous.ProvisioningAttempt == req.ProvisioningAttempt && previous.State == state {
@@ -723,9 +866,10 @@ func externalWorkspaceClaims(ctx context.Context) (gatewayClaims, *apiutil.APIEr
 	return *auth.claims, nil
 }
 
-func workspaceView(row gatewaydb.Workspace, workspaceAdminCount int64, canAdminister bool, capabilities resourceCapabilitySet) gatewayapi.Workspace {
+func workspaceView(row gatewaydb.Workspace, placement string, workspaceAdminCount int64, canAdminister bool, capabilities resourceCapabilitySet) gatewayapi.Workspace {
 	view := gatewayapi.Workspace{
-		Type: gatewayapi.WorkspaceType(row.Type),
+		Placement: placement,
+		Type:      gatewayapi.WorkspaceType(row.Type),
 		Capabilities: gatewayapi.WorkspaceCapabilities{
 			Administer:           canAdminister,
 			Agents:               gatewayapi.AgentWorkspaceCapabilities{Author: capabilities.canAuthorAgents},
@@ -749,6 +893,9 @@ func workspaceView(row gatewaydb.Workspace, workspaceAdminCount int64, canAdmini
 		State:               gatewayapi.WorkspaceState(row.State),
 		UpdatedAt:           row.UpdatedAt.Time,
 		WorkspaceAdminCount: workspaceAdminCount,
+	}
+	if row.InstallationID.Valid {
+		view.InstallationId = ptr.To(uuid.UUID(row.InstallationID.Bytes))
 	}
 	if row.FailureReason.Valid {
 		view.FailureReason = &row.FailureReason.String
@@ -800,6 +947,10 @@ func (s *Service) requireWorkspaceFeatures(next http.Handler) http.Handler {
 }
 
 func (s *Service) ensureWorkspaceResource(ctx context.Context, row gatewaydb.Workspace) error {
+	if row.InstallationID.Valid {
+		// The transaction that reserved this attempt also queued worker provisioning.
+		return nil
+	}
 	tenant := &agentzv1alpha1.Tenant{}
 	tenantName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, row.OrganizationID)
 	err := s.kube.client.Get(ctx, ctrlclient.ObjectKey{Name: tenantName}, tenant)

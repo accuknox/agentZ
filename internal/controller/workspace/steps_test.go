@@ -36,17 +36,17 @@ func TestStepExecutor(t *testing.T) {
 	token := &corev1.Secret{}
 	key := client.ObjectKey{
 		Namespace: "ws-1",
-		Name:      "agentz-step-executor.service-account-token",
+		Name:      "step-executor.service-account-token",
 	}
 	if err := c.Get(t.Context(), key, token); err != nil {
 		t.Fatal(err)
 	}
-	executor := token.Annotations[corev1.ServiceAccountNameKey] == "agentz-step-executor"
+	executor := token.Annotations[corev1.ServiceAccountNameKey] == "step-executor"
 	serviceToken := token.Type == corev1.SecretTypeServiceAccountToken
 	if !serviceToken || !executor || !metav1.IsControlledBy(token, workspace) {
 		t.Fatalf("token Secret = %+v", token)
 	}
-	key.Name = "agentz-step-executor"
+	key.Name = "step-executor"
 	role := &rbacv1.Role{}
 	if err := c.Get(t.Context(), key, role); err != nil {
 		t.Fatal(err)
@@ -63,7 +63,7 @@ func TestStepExecutor(t *testing.T) {
 	if err := c.Get(t.Context(), key, binding); err != nil {
 		t.Fatal(err)
 	}
-	bound := len(binding.Subjects) == 1 && binding.Subjects[0].Name == "agentz-step-executor"
+	bound := len(binding.Subjects) == 1 && binding.Subjects[0].Name == "step-executor"
 	if binding.RoleRef.Name != role.Name || !bound {
 		t.Fatalf("binding = %+v", binding)
 	}

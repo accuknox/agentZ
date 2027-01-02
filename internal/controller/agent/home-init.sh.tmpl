@@ -1,0 +1,6 @@
+starts=${CLAIM_ROOT}/starts
+case "$(cat "$starts" 2>/dev/null)" in *"$LAST_START"*) ;; *) exit ${HOME_REFUSED} ;; esac
+mkdir -p ${CLAIM_ROOT}/${HOME_SUBPATH}
+echo "$POD_UID" >>"$starts"
+sync "$starts"
+printf %s "$POD_UID" >/dev/termination-log

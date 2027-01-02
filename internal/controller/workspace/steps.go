@@ -58,8 +58,7 @@ func (r *Reconciler) reconcileStepExecutor(ctx context.Context, workspace *agent
 		return err
 	}
 	token := &corev1.Secret{}
-	// Argo looks the Secret up by this name.
-	err := apply(token, name+".service-account-token", func() {
+	err := apply(token, agentzv1alpha1.StepExecutorTokenSecret, func() {
 		token.Type = corev1.SecretTypeServiceAccountToken
 		metav1.SetMetaDataAnnotation(&token.ObjectMeta, corev1.ServiceAccountNameKey, name)
 	})

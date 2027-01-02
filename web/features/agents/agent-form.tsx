@@ -55,6 +55,7 @@ import { toast } from "sonner"
 import type { AgentDialogProps } from "./agent-dialog"
 import { infiniteQueryOptions, useInfiniteQuery } from "@tanstack/react-query"
 import { browserCall, unwrap } from "@/lib/gateway/call"
+import { unconfirmedSaveCodes, useAttempt } from "@/hooks/use-attempt"
 
 const AgentInstructions = dynamic(() => import("./agent-instructions"), {
   loading: () => (
@@ -299,7 +300,7 @@ function SandboxSelect({
             className="flex items-center gap-2 px-2 py-1.5 text-xs text-muted-foreground"
           >
             {loading ? <Spinner aria-hidden="true" /> : null}
-            {loading ? "Loading sandboxes…" : "Scroll for more sandboxes"}
+            {loading ? "Loading sandboxes..." : "Scroll for more sandboxes"}
           </div>
         ) : null}
         {error ? (
@@ -352,19 +353,27 @@ export default function AgentForm({
   })
   const [isPending, startTransition] = useTransition()
   const skills = resourceOptions([...immutableSkills, ...defaultValues.skills])
+  // The agent keeps updating behind the form. Save against what was opened.
+  const [revision] = useState(agent?.revision)
+  const attempt = useAttempt()
 
   const submit = (values: AgentFormValues) => {
     startTransition(async () => {
+      const id = attempt(values)
       let result: FormState
       try {
         result = agent
-          ? await updateAgentFormAction(actionScope, agent.name, values)
-          : await createAgentFormAction(actionScope, values)
+          ? await updateAgentFormAction(actionScope, agent.name, values, id, revision)
+          : await createAgentFormAction(actionScope, values, id)
       } catch {
         result = {
-          error: { code: "network_error", message: "Could not save the agent. Try again." },
+          error: {
+            code: "network_error",
+            message: "Save unconfirmed. Try again to check whether it was saved.",
+          },
         }
       }
+      if (result.error && !unconfirmedSaveCodes.has(result.error.code)) attempt.reset()
       // A save can finish after dismissal and must not close a newly opened form.
       if (!active.current) return
       if (result.error) {

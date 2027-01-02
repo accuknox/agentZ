@@ -1,5 +1,6 @@
 "use client"
 
+import { useOnHide } from "@/hooks/use-on-hide"
 import { useState, type ReactNode } from "react"
 import { Plus } from "lucide-react"
 import { AdministrationState } from "@/components/administration"
@@ -36,6 +37,13 @@ export function APIKeysSection({
   const [creating, setCreating] = useState(false)
   const [openID, setOpenID] = useState<string>()
   const [revokingID, setRevokingID] = useState<string>()
+
+  useOnHide(() => {
+    setCreating(false)
+    setOpenID(undefined)
+    setRevokingID(undefined)
+  })
+
   const opened = keys.find((key) => key.id === openID)
   const revoking = keys.find((key) => key.id === revokingID)
 

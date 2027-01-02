@@ -31,6 +31,7 @@ export function ConfirmDeleteDialog({
   success,
   fields = {},
   confirm,
+  confirmLabel = "Hold to delete",
   disabled = false,
 }: {
   open: boolean
@@ -41,6 +42,8 @@ export function ConfirmDeleteDialog({
   success: string
   fields?: Record<string, string>
   confirm?: ReactNode
+  /** Names the press-and-hold action. */
+  confirmLabel?: string
   disabled?: boolean
 }) {
   const [state, formAction, pending] = useActionState(
@@ -57,10 +60,10 @@ export function ConfirmDeleteDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent {...(description == null && { "aria-describedby": undefined })}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
+          {description != null && <DialogDescription>{description}</DialogDescription>}
         </DialogHeader>
         {state.error ? (
           <Alert variant="destructive">
@@ -90,7 +93,7 @@ export function ConfirmDeleteDialog({
                 disabled={pending || disabled}
               >
                 <Trash2 />
-                Hold to delete
+                {confirmLabel}
               </HoldToConfirm>
             )}
           </form>

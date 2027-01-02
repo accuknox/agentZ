@@ -94,3 +94,30 @@ func TestValidateAppliesSandboxHostRules(t *testing.T) {
 		}
 	}
 }
+
+// TestValidateLoginRequiresExactHosts keeps a website login off wildcard hosts,
+// networks and other ports.
+func TestValidateLoginRequiresExactHosts(t *testing.T) {
+	t.Parallel()
+	secret := &agentzv1alpha1.Secret{
+		Spec: agentzv1alpha1.SecretSpec{
+			AgentRef: agentzv1alpha1.SecretAgentRef{Name: "agent"},
+			Key:      "GITHUB",
+			Type:     agentzv1alpha1.SecretTypeLogin,
+		},
+	}
+	hosts := map[string]bool{
+		"github.com":      true,
+		"203.0.113.7":     true,
+		"*.github.com":    false,
+		"**.github.com":   false,
+		"203.0.113.0/24":  false,
+		"github.com:8443": false,
+	}
+	for host, valid := range hosts {
+		secret.Spec.Hosts = []string{host}
+		if err := Validate(secret, networkpolicy.Destinations{}); (err == nil) != valid {
+			t.Errorf("Validate(%s) = %v, want valid %t", host, err, valid)
+		}
+	}
+}

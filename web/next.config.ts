@@ -25,6 +25,8 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/*": ["node_modules/@img/sharp-libvips-*/lib/**/*"],
   },
+  // Arguments of Server Functions can carry credentials.
+  logging: { serverFunctions: false },
   reactCompiler: true,
   typedRoutes: true,
   experimental: {

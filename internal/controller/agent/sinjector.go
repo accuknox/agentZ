@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"time"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
@@ -38,6 +39,7 @@ import (
 	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/sandboxutil"
+	"github.com/accuknox/agentz/internal/sinjector"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -176,6 +178,14 @@ func (r *Reconciler) reconcileSinjectorService(ctx context.Context, agt *agentzv
 			TargetPort: intstr.FromInt32(4096),
 			Protocol:   corev1.ProtocolTCP,
 		}}
+		if agt.Spec.Browser.Enabled {
+			service.Spec.Ports = append(service.Spec.Ports, corev1.ServicePort{
+				Name:       "logins",
+				Port:       sinjector.LoginPort,
+				TargetPort: intstr.FromInt32(sinjector.LoginPort),
+				Protocol:   corev1.ProtocolTCP,
+			})
+		}
 		return nil
 	})
 }
@@ -253,6 +263,11 @@ func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1
 			},
 			Egress:     egress,
 			EgressDeny: egressDenyExceptAPI(),
+		}
+		if agt.Spec.Browser.Enabled {
+			browser := networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name)
+			logins := networkpolicy.TCPIngress([]ciliumapi.EndpointSelector{browser}, strconv.Itoa(sinjector.LoginPort))
+			policy.Spec.Ingress = append(policy.Spec.Ingress, logins)
 		}
 		return nil
 	})
@@ -336,6 +351,36 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier ag
 			},
 		},
 	}}
+	if agt.Spec.Browser.Enabled {
+		const volume = "browser-login"
+		const tokenDir = "/var/run/agentz/browser"
+		const token = agentzv1alpha1.BrowserLoginTokenKey
+		pod := &spec.Template.Spec
+		pod.Volumes = append(pod.Volumes, corev1.Volume{
+			Name: volume,
+			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+				SecretName: agt.Name + agentzv1alpha1.BrowserSecretSuffix,
+				Items:      []corev1.KeyToPath{{Key: token, Path: token}},
+			}},
+		})
+		proxy := &pod.Containers[0]
+		// A held image may predate logins. It ignores variables but not flags.
+		proxy.Env = append(
+			proxy.Env,
+			corev1.EnvVar{Name: "AGENTZ_LOGIN_TOKEN_PATH", Value: tokenDir + "/" + token},
+			corev1.EnvVar{Name: "AGENTZ_LOGIN_HOST", Value: sinjectorHost(agt)},
+		)
+		proxy.Ports = append(proxy.Ports, corev1.ContainerPort{
+			Name:          "logins",
+			ContainerPort: sinjector.LoginPort,
+			Protocol:      corev1.ProtocolTCP,
+		})
+		proxy.VolumeMounts = append(proxy.VolumeMounts, corev1.VolumeMount{
+			Name:      volume,
+			MountPath: tokenDir,
+			ReadOnly:  true,
+		})
+	}
 	return &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        name,

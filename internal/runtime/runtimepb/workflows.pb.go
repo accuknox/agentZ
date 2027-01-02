@@ -279,8 +279,10 @@ type StartRunRequest struct {
 	// result.
 	DeliveryJson []byte `protobuf:"bytes,7,opt,name=delivery_json,json=deliveryJson,proto3" json:"delivery_json,omitempty"`
 	// A schedule supplies the inputs, timeout and delivery of its own runs.
-	ScheduleName  string `protobuf:"bytes,8,opt,name=schedule_name,json=scheduleName,proto3" json:"schedule_name,omitempty"`
-	ScheduleUid   string `protobuf:"bytes,9,opt,name=schedule_uid,json=scheduleUid,proto3" json:"schedule_uid,omitempty"`
+	ScheduleName string `protobuf:"bytes,8,opt,name=schedule_name,json=scheduleName,proto3" json:"schedule_name,omitempty"`
+	ScheduleUid  string `protobuf:"bytes,9,opt,name=schedule_uid,json=scheduleUid,proto3" json:"schedule_uid,omitempty"`
+	// The failed run this one continues, which supplies its inputs.
+	ContinueRun   string `protobuf:"bytes,10,opt,name=continue_run,json=continueRun,proto3" json:"continue_run,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -374,6 +376,13 @@ func (x *StartRunRequest) GetScheduleName() string {
 func (x *StartRunRequest) GetScheduleUid() string {
 	if x != nil {
 		return x.ScheduleUid
+	}
+	return ""
+}
+
+func (x *StartRunRequest) GetContinueRun() string {
+	if x != nil {
+		return x.ContinueRun
 	}
 	return ""
 }
@@ -866,7 +875,7 @@ const file_internal_runtime_runtimepb_workflows_proto_rawDesc = "" +
 	"\x06fields\x18\x01 \x03(\v2(.agentz.runtime.v1.WorkflowInvalid.FieldR\x06fields\x1a7\n" +
 	"\x05Field\x12\x14\n" +
 	"\x05field\x18\x01 \x01(\tR\x05field\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\xee\x02\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\x91\x03\n" +
 	"\x0fStartRunRequest\x121\n" +
 	"\x05agent\x18\x01 \x01(\v2\x1b.agentz.runtime.v1.AgentRefR\x05agent\x12#\n" +
 	"\rworkflow_name\x18\x02 \x01(\tR\fworkflowName\x12\x1f\n" +
@@ -878,7 +887,9 @@ const file_internal_runtime_runtimepb_workflows_proto_rawDesc = "" +
 	"\x12webhook_api_key_id\x18\x06 \x01(\tR\x0fwebhookApiKeyId\x12#\n" +
 	"\rdelivery_json\x18\a \x01(\fR\fdeliveryJson\x12#\n" +
 	"\rschedule_name\x18\b \x01(\tR\fscheduleName\x12!\n" +
-	"\fschedule_uid\x18\t \x01(\tR\vscheduleUid\"\x8e\x01\n" +
+	"\fschedule_uid\x18\t \x01(\tR\vscheduleUid\x12!\n" +
+	"\fcontinue_run\x18\n" +
+	" \x01(\tR\vcontinueRun\"\x8e\x01\n" +
 	"\x0eWorkflowRunRef\x121\n" +
 	"\x05agent\x18\x01 \x01(\v2\x1b.agentz.runtime.v1.AgentRefR\x05agent\x12#\n" +
 	"\rworkflow_name\x18\x02 \x01(\tR\fworkflowName\x12\x12\n" +
@@ -919,7 +930,7 @@ const file_internal_runtime_runtimepb_workflows_proto_rawDesc = "" +
 	"\bListRuns\x12\".agentz.runtime.v1.ListRunsRequest\x1a\".agentz.runtime.v1.WorkflowRunPage0\x01\x12P\n" +
 	"\x06GetRun\x12 .agentz.runtime.v1.GetRunRequest\x1a$.agentz.runtime.v1.WorkflowRunRecord\x12\\\n" +
 	"\tCancelRun\x12#.agentz.runtime.v1.CancelRunRequest\x1a$.agentz.runtime.v1.WorkflowRunRecord\"\x04\xb0\xbb\x18\x01\x12S\n" +
-	"\tDeleteRun\x12!.agentz.runtime.v1.WorkflowRunRef\x1a#.agentz.runtime.v1.WorkflowDeletion\x1a\x04\xa8\xbb\x18\x02B7Z5github.com/accuknox/agentz/internal/runtime/runtimepbb\x06proto3"
+	"\tDeleteRun\x12!.agentz.runtime.v1.WorkflowRunRef\x1a#.agentz.runtime.v1.WorkflowDeletion\x1a\x04\xa8\xbb\x18\x03B7Z5github.com/accuknox/agentz/internal/runtime/runtimepbb\x06proto3"
 
 var (
 	file_internal_runtime_runtimepb_workflows_proto_rawDescOnce sync.Once

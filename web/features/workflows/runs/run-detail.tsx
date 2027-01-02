@@ -168,7 +168,7 @@ export function RunDetail({
           className={cn("min-w-0 flex-1 gap-0", covered && "hidden")}
         >
           <div className="shrink-0 border-b px-2 md:px-4">
-            <TabsList variant="line" className="h-9">
+            <TabsList variant="plain" className="h-9">
               <TabsTrigger value="steps">Steps</TabsTrigger>
               <TabsTrigger value="graph">Graph</TabsTrigger>
             </TabsList>
@@ -670,7 +670,7 @@ function InspectorTabs({
       onValueChange={onTabChange}
       className="min-h-0 flex-1 gap-0 overflow-y-auto"
     >
-      <TabsList variant="line" className="h-10 shrink-0 px-4">
+      <TabsList variant="plain" className="h-10 shrink-0 px-4">
         {tabs.map((name) => (
           <TabsTrigger key={name} value={name}>
             {tabLabels[name]}

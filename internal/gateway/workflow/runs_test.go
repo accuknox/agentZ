@@ -329,7 +329,8 @@ func TestRetriedDirectRunReturnsFirstRun(t *testing.T) {
 	).Build()
 	start := func(key, inputs string) string {
 		t.Helper()
-		run, err := CreateDirectRun(t.Context(), k8s, "tenant", "agent", "triage", []byte(inputs), 3600, "", key, nil)
+		direct := DirectRun("tenant", "agent", "triage", []byte(inputs), 3600, "", key, nil)
+		run, err := CreateDirectRun(t.Context(), k8s, direct, "")
 		if err != nil {
 			t.Fatal(err)
 		}

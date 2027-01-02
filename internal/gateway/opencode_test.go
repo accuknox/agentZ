@@ -291,7 +291,7 @@ func proxyTestService(t *testing.T, target, controller string) *Service {
 // TestPromptAttribution makes the authenticated owner the message actor and
 // keeps queue identity server-owned.
 func TestPromptAttribution(t *testing.T) {
-	forged := `{"text":"hello","metadata":{"agentz.dev/actor":"forged","agentz.dev/input-id":"forged","agentz.dev/unprocessed-steps":["forged"],"agentz.dev/workflow-run":"forged","client":"tui"}}`
+	forged := `{"text":"hello","metadata":{"agentz.dev/actor":"forged","agentz.dev/input-id":"forged","agentz.dev/unprocessed-steps":["forged"],"agentz.dev/workflow-run":"forged","agentz.dev/chat-url":"forged","client":"tui"}}`
 	req := httptest.NewRequest(http.MethodPost, "/api/session/ses_test/prompt", strings.NewReader(forged))
 	auth := requestAuth{
 		actorType: requestActorAPIKey,
@@ -299,8 +299,9 @@ func TestPromptAttribution(t *testing.T) {
 		actorName: "Terminal key",
 		userID:    "user_test",
 		userName:  "Terminal user",
+		chatsURL:  "https://agentz.test/sessions/",
 	}
-	route := &native.Match{ID: "session.prompt"}
+	route := &native.Match{ID: "session.prompt", Params: map[string]string{"sessionID": "ses_test"}}
 	if err := attributeOpenCodePrompt(req, route, auth); err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +312,8 @@ func TestPromptAttribution(t *testing.T) {
 	metadata := *body.Metadata
 	_, forgedInput := metadata[agentexec.InputKey]
 	forgedQueue := forgedInput || metadata[agentexec.UnprocessedStepsKey] != nil || metadata[inputworkflow.RunMetadataKey] != nil
-	if forgedQueue || metadata["client"] != "tui" {
+	linked := metadata[agentexec.ChatURLKey] == "https://agentz.test/sessions/ses_test"
+	if forgedQueue || !linked || metadata["client"] != "tui" {
 		t.Fatalf("metadata = %v", metadata)
 	}
 	want := gatewayapi.MessageActor{

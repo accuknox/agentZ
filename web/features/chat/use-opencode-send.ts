@@ -17,7 +17,7 @@ import { createAgentOpencodeClient } from "@/lib/opencode/client"
 import { opencodeErrorMessage } from "@/lib/opencode/errors"
 import type { SessionInfo } from "@opencode/client"
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useRef, useState } from "react"
+import { useRef, useState, type RefObject } from "react"
 import { toast } from "sonner"
 import { v4 as uuidv4 } from "uuid"
 import { uploadChatAttachments } from "./attachments"
@@ -30,6 +30,9 @@ export type CreateSession = (input: {
   model: ProviderModelItem
   onProgress: (status: string) => void
 }) => Promise<SessionInfo>
+
+// Opens a new chat's session without sending a message, for tools beside it.
+export type SessionStarter = RefObject<(() => Promise<string>) | null>
 
 export type SendMessageInput = PromptInputMessage & {
   draft?: Pick<SessionDraft, "scope" | "id"> & { submission: PromptInputMessage }
@@ -157,6 +160,51 @@ export function useOpencodeSend(
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: queueKey }),
   })
+  async function openSession(
+    { model, variant }: AgentReady,
+    text: string,
+    onProgress: (progress: string) => void
+  ) {
+    if (!model) throw new Error("No model is available")
+    setCreationStarted(true)
+    let session: SessionInfo
+    if (createSession) session = await createSession({ text, model, onProgress })
+    else {
+      const client = await createAgentOpencodeClient(agentName, workspaceId)
+      session = await client.session
+        .create({ model: { id: model.modelID, providerID: model.providerID, variant } })
+        .catch((error) => {
+          throw new Error(opencodeErrorMessage(error, "Could not create chat"))
+        })
+    }
+    if (ownerGone()) return
+    await updateSessionInfo(queryClient, agentName, workspaceId, session)
+    createdSession.current = session.id
+    return session.id
+  }
+  function promote(id: string) {
+    if (promoted.current) return
+    promoted.current = true
+    onSessionCreated?.(id)
+  }
+  async function startSession() {
+    const previous = submission.current
+    const next = Promise.withResolvers<void>()
+    submission.current = next.promise
+    await previous
+    try {
+      const id = createdSession.current ?? (await openSession(await agentReady(), "", () => {}))
+      if (!id) throw new Error("Chat closed before it opened")
+      if (!sessionID) setPendingSessionID(id)
+      promote(id)
+      return id
+    } catch (error) {
+      setCreationStarted(false)
+      throw error
+    } finally {
+      next.resolve()
+    }
+  }
   const send = useMutation({
     mutationFn: async ({ id: requestID, input }: PendingSubmission) => {
       const previous = submission.current
@@ -178,34 +226,12 @@ export function useOpencodeSend(
         const { model, variant } = input.model ? input : ready
         if (!model) throw new Error("No model is available")
         if (!id) {
-          let session: SessionInfo
-          setCreationStarted(true)
-          if (createSession) {
-            session = await createSession({
-              text: input.text,
-              model,
-              onProgress: (progress) =>
-                setPending((current) =>
-                  current.map((item) => (item.id === requestID ? { ...item, progress } : item))
-                ),
-            })
-          } else {
-            const client = await createAgentOpencodeClient(agentName, workspaceId)
-            session = await client.session
-              .create({
-                model: {
-                  id: model.modelID,
-                  providerID: model.providerID,
-                  variant,
-                },
-              })
-              .catch((error) => {
-                throw new Error(opencodeErrorMessage(error, "Could not create chat"))
-              })
-          }
-          id = session.id
-          if (ownerGone()) return
-          await updateSessionInfo(queryClient, agentName, workspaceId, session)
+          id = await openSession({ model, variant }, input.text, (progress) =>
+            setPending((current) =>
+              current.map((item) => (item.id === requestID ? { ...item, progress } : item))
+            )
+          )
+          if (!id) return
         }
         createdSession.current = id
         if (input.draft) sessionDrafts.update(input.draft.scope, input.draft.id, { sessionID: id })
@@ -274,10 +300,7 @@ export function useOpencodeSend(
             ],
           }))
         }
-        if (!promoted.current) {
-          promoted.current = true
-          onSessionCreated?.(id)
-        }
+        promote(id)
         return result.data
       } finally {
         next.resolve()
@@ -319,6 +342,7 @@ export function useOpencodeSend(
 
   return {
     creationStarted,
+    startSession,
     resolvedSessionID,
     abortMessage: abort.mutateAsync,
     hasSession: Boolean(resolvedSessionID),

@@ -88,9 +88,11 @@ func (s *Service) openCodeKeyAuth(ctx context.Context, key gatewaydb.GatewayGetA
 	if key.Name.Valid {
 		actorName = key.Name.String
 	}
+	web := strings.TrimRight(s.cfg.ExternalJWTIssuer, "/")
 	return requestAuth{
 		apiKeyID:        key.ID,
 		apiKeyAgent:     agentName,
+		chatsURL:        fmt.Sprintf("%s/orgs/%s/workspaces/%s/agents/%s/sessions/", web, scope.OrganizationSlug, scope.WorkspaceSlug, agentName),
 		installationID:  scope.installationID,
 		workspaceUID:    scope.workspaceUID,
 		apiKeyExpiry:    key.ExpiresAt.Time,

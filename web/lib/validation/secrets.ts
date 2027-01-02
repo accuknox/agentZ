@@ -1,6 +1,6 @@
 import { httpsURL } from "./https-url"
 import * as z from "zod"
-import { zSecretKey } from "@/lib/gateway/client/zod.gen"
+import { zSecretKey, zSecretLogin } from "@/lib/gateway/client/zod.gen"
 import { parseHost, spansNonPublic, tenantHostError } from "./hosts"
 
 export const secretKeySchema = z
@@ -63,11 +63,47 @@ export const customerSecretFormInputSchema = secretFormInputSchema.extend({
 
 export const replaceSecretFormInputSchema = z.object({ value: secretValueSchema })
 
+/** Reads the one exact host of a website from its name or a pasted address. */
+const loginWebsite = (host: typeof secretHostSchema) =>
+  z
+    .string()
+    .trim()
+    .min(1, "Website is required")
+    .transform((value, ctx) => {
+      const address = value.includes("://") ? value : `https://${value}`
+      const url = URL.canParse(address) ? new URL(address) : undefined
+      if (url?.protocol === "https:" && !url.port && !url.hostname.includes("*"))
+        return url.hostname
+      ctx.addIssue({ code: "custom", message: "Use an HTTPS website, like accounts.example.com" })
+      return z.NEVER
+    })
+    .pipe(host)
+
+const loginFormInput = (website: z.ZodType<string, string>) =>
+  z.object({
+    key: secretKeySchema,
+    website,
+    username: z.string().trim().min(1, "Username is required").max(1024, "Username is too long"),
+    password: z.string().min(1, "Password is required").max(4096, "Password is too long"),
+  })
+
+export const loginFormInputSchema = loginFormInput(loginWebsite(secretHostSchema))
+export const customerLoginFormInputSchema = loginFormInput(loginWebsite(customerSecretHostSchema))
+/** A new password keeps the website. */
+export const replaceLoginFormInputSchema = loginFormInput(z.string())
+
+export const saveLoginInputSchema = z.strictObject({
+  key: secretKeySchema,
+  hosts: z.array(secretHostSchema).min(1).max(100),
+  login: zSecretLogin.strict(),
+})
+
 export const prepareSecretInputSchema = z.discriminatedUnion("purpose", [
   z.strictObject({
     purpose: z.literal("create"),
     key: secretKeySchema,
     hosts: z.array(customerSecretHostSchema).min(1).max(100),
+    login: z.literal(true).optional(),
   }),
   z.strictObject({
     purpose: z.literal("replace"),

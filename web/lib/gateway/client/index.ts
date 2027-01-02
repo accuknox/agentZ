@@ -1801,6 +1801,7 @@ export type {
   SecretHost,
   SecretKey,
   SecretListItem,
+  SecretLogin,
   SecretOAuthConfig,
   SecretOAuthCredentials,
   SecretSortByQuery,

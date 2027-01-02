@@ -1314,7 +1314,7 @@ func (s *Service) startSecretAuthorization(ctx context.Context, name string, req
 		return zero, apiErr
 	}
 	key := strings.TrimSpace(req.Key)
-	hosts, apiErr := validAgentSecret(name, key, req.Hosts)
+	hosts, apiErr := validAgentSecret(name, key, agentzv1alpha1.SecretTypeStatic, req.Hosts)
 	if apiErr == nil && a.installationID == "" {
 		apiErr = validSecretHosts(req.Hosts, a.destinations())
 	}

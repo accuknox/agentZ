@@ -806,3 +806,99 @@ test("the reply replaces the working indicator until the idle event arrives", ()
   const next = { ...assistant, id: "msg_03", content: [] }
   assert.equal(project([user, complete, next], true).activity?.phase, "working")
 })
+
+const visit = tool("call-open", "preview_open", {
+  status: "completed",
+  input: { url: "https://shop.example" },
+  content: [],
+  metadata: { title: "Open shop.example", site: "www.checkout.example", tabId: "tab-1" },
+})
+const click = tool("call-click", "preview_click", {
+  status: "running",
+  input: { locator: "aria-ref=1-e9" },
+  metadata: { title: "Click" },
+})
+const status = tool("call-status", "preview_status", {
+  status: "completed",
+  input: {},
+  content: [],
+})
+
+test("one browser card updates in place without moving narration above it", () => {
+  const first: SessionMessageAssistant = {
+    ...assistant,
+    content: [{ type: "text", text: "Opening" }, visit],
+    time: { created: 2, completed: 3 },
+  }
+  const second: SessionMessageAssistant = {
+    ...assistant,
+    id: "msg_03",
+    content: [{ type: "text", text: "Found it" }, click],
+  }
+  const chat = { isBusy: true, groupBrowser: true }
+  const before = projectTimeline({ ...chat, messages: [user, first] })
+  const { rows, activity } = projectTimeline({ ...chat, messages: [user, first, second] })
+  const reply = rows.at(-1)
+  assert.ok(reply?.type === "assistant")
+  assert.deepEqual(
+    reply.entries.map((entry) => entry.type),
+    ["text", "browser", "text"]
+  )
+  const card = reply.entries[1]
+  assert.ok(card?.type === "browser")
+  assert.equal(card.key, before.activity?.browser?.key)
+  assert.deepEqual(card.sites, ["checkout.example"])
+  assert.equal(activity?.browser, card)
+})
+
+test("browser steps stay in the card and respect the work visibility setting", () => {
+  const content: SessionMessageAssistant["content"] = [
+    { type: "reasoning", text: "Look it up" },
+    visit,
+    status,
+    click,
+  ]
+  const chat = { messages: [user, { ...assistant, content }], isBusy: true, groupBrowser: true }
+  const reply = projectTimeline({ ...chat, showWork: true }).rows[1]
+  assert.ok(reply?.type === "assistant")
+  const [work, card] = reply.entries
+  assert.ok(work?.type === "work" && card?.type === "browser")
+  assert.deepEqual(
+    work.parts.map((part) => part.type),
+    ["reasoning"]
+  )
+  assert.deepEqual(
+    card.parts.map((part) => part.type === "tool" && part.name),
+    ["preview_open", "preview_status", "preview_click"]
+  )
+  assert.deepEqual(projectTimeline(chat).activity?.browser?.parts, [])
+})
+
+test("only the running turn's browser card is live", () => {
+  const messages: SessionMessageInfo[] = [
+    user,
+    { ...assistant, content: [visit], time: { created: 2, completed: 3 } },
+    idle("msg_03", "interrupted"),
+    { ...user, id: "msg_04", metadata: {} },
+    { ...assistant, id: "msg_05", content: [click] },
+  ]
+  const { rows } = projectTimeline({ messages, isBusy: true, groupBrowser: true })
+  const cards = rows.flatMap((row) =>
+    row.type === "assistant" ? row.entries.filter((entry) => entry.type === "browser") : []
+  )
+  assert.deepEqual(
+    cards.map((card) => card.live),
+    [false, true]
+  )
+  assert.equal(cards[0]?.outcome, "stopped")
+})
+
+test("checking browser state alone does not show a card", () => {
+  const messages = [user, { ...assistant, content: [status] }]
+  const { rows } = projectTimeline({ messages, isBusy: true, groupBrowser: true })
+  assert.ok(
+    rows.every(
+      (row) => row.type !== "assistant" || row.entries.every((entry) => entry.type !== "browser")
+    )
+  )
+})

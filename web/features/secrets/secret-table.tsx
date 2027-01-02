@@ -14,7 +14,8 @@ import { TokenTablePagination } from "@/components/table-pagination"
 import { AdministrationState } from "@/components/administration"
 import type { SecretSealing } from "./sealing"
 import { SecretGrid, secretRowId } from "./secret-columns"
-import type { DeleteSecretFormAction } from "@/data/types"
+import type { DeleteSecretFormAction, PutSecretFormState } from "@/data/types"
+import type { SaveLoginInput } from "./actions"
 import { useServerSorting } from "@/lib/use-token-pagination"
 import { useStreamedRows } from "@/lib/use-streamed-rows"
 
@@ -39,6 +40,7 @@ export function SecretTable({
   canDelete,
   deleteSecretAction,
   page,
+  saveLoginAction,
   sealing,
   sortBy,
   sortOrder,
@@ -49,6 +51,8 @@ export function SecretTable({
   canDelete: boolean
   deleteSecretAction: DeleteSecretFormAction
   page?: { items: SecretListItem[]; nextPageToken: string }
+  /** Set when the person may replace website logins. */
+  saveLoginAction?: (agentName: string, input: SaveLoginInput) => Promise<PutSecretFormState>
   /** Lets a person replace or cancel values on the organization's own cluster. */
   sealing?: SecretSealing
   sortBy: SecretSortByQuery
@@ -90,6 +94,7 @@ export function SecretTable({
       key={JSON.stringify([workspaceId, agentName])}
       agentName={agentName}
       deleteAction={canDelete ? deleteSecretAction.bind(null, agentName) : undefined}
+      saveLoginAction={saveLoginAction?.bind(null, agentName)}
       sealing={sealing}
       sorting={sorting}
       onSortingChange={onSortingChange}

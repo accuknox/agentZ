@@ -131,6 +131,10 @@ const BrowserSecretSuffix = "-browser"
 // BrowserGatewayTokenKey identifies the credential for human browser requests.
 const BrowserGatewayTokenKey = "gateway-token"
 
+// BrowserLoginTokenKey identifies the credential the browser presents to the
+// sinjector for website logins.
+const BrowserLoginTokenKey = "login-token"
+
 // OpenCodeSecretSuffix identifies the Agent-owned OpenCode server credential.
 const OpenCodeSecretSuffix = "-opencode"
 

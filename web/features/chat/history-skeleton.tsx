@@ -2,10 +2,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 
 export function HistorySkeleton() {
   return (
-    <div
-      aria-hidden
-      className="mx-auto flex w-[calc(100%-2rem)] max-w-3xl flex-col gap-2 pt-4 in-data-browser-beside:mr-4"
-    >
+    <div aria-hidden className="mx-auto flex w-[calc(100%-2rem)] max-w-3xl flex-col gap-2 pt-4">
       <div className="flex flex-col items-end gap-1">
         <div className="flex w-full items-end justify-end gap-2">
           <Skeleton className="h-11 w-2/3 max-w-[80%] rounded-xl" />

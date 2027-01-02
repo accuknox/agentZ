@@ -1,0 +1,23 @@
+.line {
+  opacity: 0;
+  transform-origin: left;
+  transition: opacity 150ms ease-out 100ms;
+}
+.line[data-loading="true"] {
+  opacity: 1;
+  transition-delay: 0ms;
+  animation: load 5s cubic-bezier(0.1, 0.5, 0.2, 1) forwards;
+}
+@keyframes load {
+  from {
+    transform: scaleX(0.04);
+  }
+  to {
+    transform: scaleX(0.9);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .line[data-loading="true"] {
+    animation-duration: 1ms;
+  }
+}

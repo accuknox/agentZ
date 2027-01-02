@@ -26,28 +26,35 @@ export type BrowserDevTarget = {
 }
 
 export type BrowserInput = {
+  /**
+   * Most frames per second the view needs. Zero suspends it while keeping control.
+   */
+  fps?: number
   clickCount?: number
-  type:
-    | "mouse"
-    | "key"
-    | "text"
-    | "wheel"
-    | "ack"
-    | "takeControl"
-    | "releaseControl"
-    | "resetInput"
-    | "copy"
+  type: "mouse" | "key" | "text" | "wheel" | "ack" | "view" | "resetInput" | "copy"
   x?: number
   y?: number
   action?: "move" | "down" | "up"
-  button?: "left" | "right" | "middle"
+  button?: "left" | "right"
   key?: string
+  code?: string
+  keyCode?: number
   text?: string
   deltaX?: number
   deltaY?: number
 }
 
 export type BrowserRequest = {
+  keepOpen?: boolean
+  frame?: string
+  language?: string
+  timezone?: string
+  latitude?: number
+  longitude?: number
+  attemptId?: string
+  username?: string
+  password?: string
+  code?: string
   operation:
     | "status"
     | "open"
@@ -64,7 +71,6 @@ export type BrowserRequest = {
     | "upload"
     | "press"
     | "scroll"
-    | "evaluate"
     | "waitFor"
     | "dialog"
     | "recordingStart"
@@ -75,10 +81,15 @@ export type BrowserRequest = {
     | "reload"
     | "stopLoading"
     | "closeSession"
+    | "finish"
+    | "login"
+    | "submitLogin"
+    | "cancelLogin"
   tabId?: string
   url?: string
   viewerWidth?: number
   viewerHeight?: number
+  viewerScale?: number
   reuseExistingTab?: boolean
   open?: boolean
   observe?: boolean
@@ -86,7 +97,7 @@ export type BrowserRequest = {
   locator?: string
   x?: number
   y?: number
-  button?: "left" | "middle" | "right"
+  button?: "left" | "right"
   clickCount?: number
   text?: string
   clear?: boolean
@@ -98,7 +109,6 @@ export type BrowserRequest = {
   source?: string
   target?: string
   paths?: Array<string>
-  expression?: string
   urlIncludes?: string
   timeoutMs?: number
   accept?: boolean
@@ -112,6 +122,8 @@ export type BrowserRequest = {
 }
 
 export type BrowserResult = {
+  private?: boolean
+  needsHelp?: boolean
   available: boolean
   tabs: Array<BrowserTab>
   tabId?: string
@@ -157,6 +169,19 @@ export type ToolInput = {
 export type ToolInputType = "string" | "number" | "integer" | "boolean" | "json"
 
 export type BrowserTab = {
+  manual?: boolean
+  kept?: boolean
+  private?: boolean
+  /**
+   * This user controls the page from another window.
+   */
+  controlledElsewhere?: boolean
+  needsHelp?: boolean
+  login?: {
+    attemptId: string
+    origin: string
+    kind: "password" | "code" | "manual"
+  }
   reveal?: number
   cursor?: {
     x: number
@@ -177,6 +202,7 @@ export type BrowserTab = {
   dialog?: BrowserDialog
   fileChooser: boolean
   recording?: boolean
+  downloadingBytes?: number
   error?: string
 }
 
@@ -1015,6 +1041,7 @@ export type CreateWorkflowRequest = {
 }
 
 export type StartWorkflowRunRequest = {
+  continue_run?: WorkflowRunName
   delivery?: WorkflowDelivery
   inputs?: JsonValue
   /**

@@ -1,196 +1,303 @@
-import { gatewayAuthenticatedFetch, getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import {
   runBrowser,
   type BrowserArtifact,
   type BrowserRequest,
-  type BrowserResult,
   type BrowserTab,
 } from "@/lib/gateway/client"
-import { useQueryClient, type UseQueryResult } from "@tanstack/react-query"
-import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
-import { browserQueryOptions } from "./browser-query"
-import { useBrowserStream } from "./use-browser-stream"
+import { browserQueryOptions, browserViewer } from "./browser-query"
+import { useBrowserFiles } from "./use-browser-files"
+import { maskDelay, useBrowserStream } from "./use-browser-stream"
 
-export type BrowserProps = {
-  agentName: string
-  sessionId: string
-  workspaceId: string
-  visible: boolean
-  query: UseQueryResult<BrowserResult>
+export type BrowserView = "hidden" | "card" | "panel"
+
+type ViewerSize = Pick<BrowserRequest, "viewerWidth" | "viewerHeight" | "viewerScale">
+
+export type BrowserProps = { agentName: string; workspaceId: string; visible: boolean }
+type BrowserOptions = Omit<BrowserProps, "visible"> & {
+  sessionId?: string
+  // Only a running Agent can report its browser. Asking must not wake it.
+  enabled: boolean
+  view: BrowserView
+  working: boolean
+  agentTabId?: string
+  startSession: () => Promise<string>
 }
 
-export function useBrowser(
-  { agentName, sessionId, workspaceId, visible, query }: BrowserProps,
-  fullscreen: boolean
-) {
-  const queryClient = useQueryClient()
-  const { queryKey: key } = browserQueryOptions(workspaceId, agentName, sessionId)
-  const [viewer] = useState(() => {
-    const storageKey = "agentz.browser.viewer"
-    try {
-      const id = sessionStorage.getItem(storageKey) ?? crypto.randomUUID()
-      sessionStorage.setItem(storageKey, id)
-      return id
-    } catch {
-      return crypto.randomUUID()
-    }
-  })
-  const [choice, setChoice] = useState<{ id: string; revealed: number }>()
-  const textInput = useRef<HTMLTextAreaElement>(null)
-  const [pending, setPending] = useState(0)
-  const [uploading, setUploading] = useState(false)
+const frameRates: Record<BrowserView, number> = { hidden: 0, card: 15, panel: 30 }
 
-  const tabs = query.data?.tabs ?? []
-  const newest = tabs.reduce<BrowserTab | undefined>(
-    (current, item) => (!current || (item.reveal ?? 0) > (current.reveal ?? 0) ? item : current),
+// These keep their own controls from being pressed twice. Everything else responds at once.
+const answers: BrowserRequest["operation"][] = ["dialog", "upload", "submitLogin", "cancelLogin"]
+
+const without = <T>(entries: Record<string, T>, key: string) =>
+  Object.fromEntries(Object.entries(entries).filter(([name]) => name !== key))
+
+const newestTab = (tabs: BrowserTab[]) =>
+  tabs.reduce<BrowserTab | undefined>(
+    (newest, tab) => (!newest || (tab.reveal ?? 0) > (newest.reveal ?? 0) ? tab : newest),
     undefined
   )
-  const revealed = newest?.reveal ?? 0
-  // A tab revealed after the viewer's choice, such as a popup, takes the view.
-  const tab =
-    (choice && revealed <= choice.revealed && tabs.find((item) => item.id === choice.id)) || newest
+
+export function useBrowser({
+  agentName,
+  workspaceId,
+  sessionId,
+  enabled,
+  view,
+  working,
+  agentTabId,
+  startSession,
+}: BrowserOptions) {
+  const queryClient = useQueryClient()
+  const options = browserQueryOptions(workspaceId, agentName, sessionId)
+  const query = useQuery({
+    ...options,
+    enabled: enabled && Boolean(sessionId),
+    refetchInterval: ({ state }) => {
+      // The agent is opening a page. Show it as soon as it exists.
+      if (working && !state.data?.tabs.length) return 400
+      if (view !== "hidden") return 3000
+      // Without a live connection, a request for help is only noticed here.
+      return working ? 1000 : 30000
+    },
+  })
+  const [viewer] = useState(browserViewer)
+  const [choice, setChoice] = useState<{ id: string; revealed: number; yields?: boolean }>()
+  const [pending, setPending] = useState(0)
+  // What the person asked for shows at once. The browser's answer then replaces it.
+  const [switching, setSwitching] = useState<"take" | "release">()
+  const [opening, setOpening] = useState<{ tab: BrowserTab; known: string[] }>()
+  const [navigating, setNavigating] = useState<Record<string, { url?: string }>>({})
+  const [closing, setClosing] = useState<string[]>([])
+  // A page keeps the key it was shown under before the browser had opened it.
+  const [keys, setKeys] = useState<Record<string, string>>({})
+  const openedTabs = useRef(new Map<string, string>())
+  const turn = useRef<Promise<unknown>>(Promise.resolve())
+  const textInput = useRef<HTMLTextAreaElement>(null)
+  const addressInput = useRef<HTMLInputElement>(null)
+
+  // A check for a saved login hides the page for a moment. Only show it as private if that lasts.
+  const masked = query.data?.private ?? false
+  const [openView, setOpenView] = useState(query.data)
+  const [settled, setSettled] = useState(false)
+  if (!masked && openView !== query.data) setOpenView(query.data)
+  if (!masked && settled) setSettled(false)
+  useEffect(() => {
+    if (!masked) return
+    const timer = setTimeout(() => setSettled(true), maskDelay)
+    return () => clearTimeout(timer)
+  }, [masked])
+  const current = masked && !settled && openView ? openView : query.data
+  // A sleeping agent has no pages, whatever it last reported.
+  const reported = (enabled && current?.tabs) || []
+  const tabKey = (id: string) => keys[id] ?? id
+  const shownTabs = reported.filter(
+    ({ id }) => !closing.includes(id) && (!opening || opening.known.includes(id))
+  )
+  if (opening) shownTabs.push(opening.tab)
+  const tabs = shownTabs.map((item) => {
+    const next = navigating[tabKey(item.id)]
+    return next ? { ...item, url: next.url ?? item.url, loading: true } : item
+  })
+  const revealed = newestTab(tabs)?.reveal ?? 0
+  const agentTab =
+    tabs.find((item) => item.id === agentTabId) ?? newestTab(tabs.filter((item) => !item.manual))
+  const held = reported.some((item) => item.owner === "human" && !item.private)
+  const controlling = switching ? switching === "take" : held
+  // A page just handed to the agent stays in view until the agent moves to another one.
+  const moved = choice?.yields && !controlling && revealed > choice.revealed
+  const chosen = moved ? undefined : tabs.find((item) => item.id === choice?.id)
+  // While this viewer is in control, only their own actions reveal a tab, such
+  // as a sign-in popup. Otherwise a choice holds until they follow the agent.
+  const popup = controlling && choice && revealed > choice.revealed ? newestTab(tabs) : undefined
+  const help = working && !controlling ? tabs.find((item) => item.needsHelp) : undefined
+  const tab = popup ?? help ?? chosen ?? agentTab ?? newestTab(tabs)
   const tabId = tab?.id
+  const openedId = tabId === opening?.tab.id ? undefined : tabId
+  const recordingTab = tab?.recording ? tab : tabs.find((item) => item.recording)
+  const transfers = tabs.flatMap(({ downloadingBytes }) => downloadingBytes ?? [])
+  const downloadingBytes = transfers.length
+    ? transfers.reduce((total, bytes) => total + bytes, 0)
+    : undefined
+  const [savingRecording, setSavingRecording] = useState(false)
+  const [recording, setRecording] = useState<BrowserArtifact>()
+  const isPrivate = current?.private || tab?.private || false
 
-  const endpoint = `/api/agent/${encodeURIComponent(agentName)}/browser/${encodeURIComponent(sessionId)}`
-  const stream = useBrowserStream({ workspaceId, agentName, key, viewer, visible, tabId, endpoint })
-  const { canvas, send } = stream
-  const canOperate = stream.ready && (stream.hasFrame || !!tab?.dialog)
-  const inControl = canOperate && tab?.owner === "human"
-  const control = fullscreen && inControl
-  const [dismissed, setDismissed] = useState<string>()
-  const files = query.data?.downloads ?? []
-  const downloads = files.slice(files.findIndex((file) => file.id === dismissed) + 1)
-  async function download(file: BrowserArtifact) {
-    const base = await getGatewayBaseURL()
-    const response = await gatewayAuthenticatedFetch(`${base}${endpoint}?artifact=${file.id}`, {
-      headers: { "X-AgentZ-Workspace-ID": workspaceId },
-    })
-    if (!response.ok) throw new Error("Browser download is unavailable")
-    const url = URL.createObjectURL(await response.blob())
-    const link = document.createElement("a")
-    link.href = url
-    link.download = file.fileName
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(url), 60000)
-  }
+  const endpoint = `/api/agent/${encodeURIComponent(agentName)}/browser/${encodeURIComponent(sessionId ?? "")}`
+  const stream = useBrowserStream({
+    workspaceId,
+    agentName,
+    key: options.queryKey,
+    viewer,
+    // A controller stays connected behind a closed panel, because losing the
+    // connection starts the private recovery timer.
+    visible: enabled && Boolean(sessionId) && (held || view !== "hidden"),
+    tabId: openedId,
+    endpoint,
+    // Watching tolerates fewer frames than steering.
+    fps: controlling && view === "panel" ? 60 : frameRates[view],
+  })
+  const canOperate = stream.ready && (stream.hasFrame || Boolean(tab?.dialog))
 
-  async function upload(files: File[]) {
-    if (!files.length || !tab) return
-    const bytes = files.reduce((total, file) => total + file.size, 0)
-    if (files.length > 20 || bytes > 90 * 1024 * 1024) {
-      toast.error("Choose at most 20 files totalling 90 MiB")
-      return
-    }
-    const form = new FormData()
-    for (const file of files) form.append("files", file, file.name)
-    setUploading(true)
+  const files = useBrowserFiles({
+    endpoint,
+    workspaceId,
+    viewer,
+    tabId: tab?.id,
+    reported: query.data?.downloads,
+  })
+
+  async function request(body: BrowserRequest, session = sessionId) {
     try {
-      const base = await getGatewayBaseURL()
-      const params = new URLSearchParams({ viewer, tabId: tab.id })
-      const response = await gatewayAuthenticatedFetch(`${base}${endpoint}?${params}`, {
-        method: "PUT",
-        headers: { "X-AgentZ-Workspace-ID": workspaceId },
-        body: form,
-      })
-      if (!response.ok) toast.error("Upload failed")
-    } catch {
-      toast.error("Upload failed")
-    } finally {
-      setUploading(false)
-    }
-  }
-
-  async function action(body: BrowserRequest) {
-    setPending((count) => count + 1)
-    try {
+      const id = session ?? (await startSession())
       const { data, error } = await runBrowser({
-        path: { agentName, sessionId },
+        path: { agentName, sessionId: id },
         query: { viewer },
-        body: { tabId, ...body },
+        body,
         headers: { "X-AgentZ-Workspace-ID": workspaceId },
       })
       if (error) throw new Error(error.message)
-      queryClient.setQueryData(key, data)
+      queryClient.setQueryData(browserQueryOptions(workspaceId, agentName, id).queryKey, data)
+      return data
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Browser action failed")
-    } finally {
-      setPending((count) => count - 1)
+      return undefined
     }
   }
 
-  const wheel = useEffectEvent((event: WheelEvent) => {
-    if (!control || !tab || !canvas.current) return
-    event.preventDefault()
-    let deltaX = event.deltaX
-    let deltaY = event.deltaY
-    switch (event.deltaMode) {
-      case WheelEvent.DOM_DELTA_LINE:
-        deltaX *= 16
-        deltaY *= 16
-        break
-      case WheelEvent.DOM_DELTA_PAGE:
-        deltaX *= tab.width
-        deltaY *= tab.height
-        break
-    }
-    send({
-      type: "wheel",
-      ...pageCoordinates(event, canvas.current, tab),
-      deltaX,
-      deltaY,
-    })
-  })
-  useEffect(() => {
-    const node = canvas.current
-    if (!node) return
-    const listener = (event: WheelEvent) => wheel(event)
-    node.addEventListener("wheel", listener, { passive: false })
-    return () => node.removeEventListener("wheel", listener)
-  }, [canvas, tabId])
+  /** Later actions wait for a switch of control or a new page, so none is refused meanwhile. */
+  function inTurn<T>(work: () => Promise<T>) {
+    const result = turn.current.then(work)
+    turn.current = result.catch(() => {})
+    return result
+  }
 
-  async function takeOver() {
-    const narrow = window.innerWidth < 768
-    await action({
-      operation: "takeControl",
-      ...(narrow && {
-        viewerWidth: Math.max(240, window.innerWidth - 16),
-        viewerHeight: Math.max(240, Math.min(1000, window.innerHeight - 104)),
-      }),
+  async function action(body: BrowserRequest) {
+    const target = body.tabId ?? tabId
+    const key = target && tabKey(target)
+    const perform = () =>
+      request({ ...body, tabId: target && (openedTabs.current.get(target) ?? target) })
+    if (!key) return perform()
+    switch (body.operation) {
+      case "navigate":
+      case "history":
+      case "reload": {
+        const next = { url: body.url }
+        setNavigating((current) => ({ ...current, [key]: next }))
+        await turn.current
+        const result = await perform()
+        setNavigating((current) => (current[key] === next ? without(current, key) : current))
+        return result
+      }
+      case "stopLoading":
+        setNavigating((current) => without(current, key))
+        return perform()
+      case "close": {
+        const index = tabs.findIndex((item) => item.id === target)
+        const neighbour = tabs[index + 1] ?? tabs[index - 1]
+        if (target === tabId && neighbour) setChoice({ id: neighbour.id, revealed })
+        setClosing((current) => [...current, target])
+        await turn.current
+        const result = await perform()
+        setClosing((current) => current.filter((id) => id !== target))
+        return result
+      }
+      default: {
+        const answering = body.operation && answers.includes(body.operation)
+        if (answering) setPending((count) => count + 1)
+        await turn.current
+        const result = await perform()
+        if (answering) setPending((count) => count - 1)
+        return result
+      }
+    }
+  }
+
+  // Encoding a long recording takes a while. It must not hold up taking control.
+  async function stopRecording() {
+    if (!recordingTab) return
+    setSavingRecording(true)
+    const result = await request({ operation: "recordingStop", tabId: recordingTab.id })
+    setSavingRecording(false)
+    setRecording(result?.artifact)
+  }
+
+  async function openPage(size?: ViewerSize, url?: string) {
+    if (opening) return
+    const id = crypto.randomUUID()
+    const { viewerWidth: width = 1280, viewerHeight: height = 800 } = size ?? {}
+    const page = { url: "about:blank", title: "New tab", width, height, loading: false }
+    setOpening({
+      tab: { ...page, id, owner: "human", manual: true, fileChooser: false },
+      known: reported.map((item) => item.id),
     })
+    setChoice({ id, revealed })
+    if (url) setNavigating((current) => ({ ...current, [id]: { url } }))
+    if (!held) setSwitching("take")
+    const result = await inTurn(() => request({ operation: "open", ...size }))
+    const opened = result?.tabId
+    if (opened) {
+      openedTabs.current.set(id, opened)
+      setKeys((current) => ({ ...current, [opened]: id }))
+      const next = { id: opened, revealed: newestTab(result.tabs)?.reveal ?? 0 }
+      setChoice((current) => (current?.id === id ? next : current))
+    }
+    setOpening(undefined)
+    setSwitching(undefined)
+    if (opened && url) await request({ operation: "navigate", tabId: opened, url })
+    if (url) setNavigating((current) => without(current, id))
+  }
+
+  async function takeControl(size?: ViewerSize) {
+    if (!openedId) return
+    setChoice({ id: openedId, revealed })
+    setSwitching("take")
+    const result = await inTurn(() =>
+      request({ operation: "takeControl", tabId: openedId, ...size })
+    )
+    setSwitching(undefined)
+    return result
+  }
+
+  async function releaseControl() {
+    if (!openedId) return false
+    setSwitching("release")
+    const result = await inTurn(() => request({ operation: "releaseControl", tabId: openedId }))
+    setSwitching(undefined)
+    if (result) setChoice(tab?.manual ? { id: openedId, revealed, yields: true } : undefined)
+    return Boolean(result)
   }
 
   return {
     ...stream,
-    fullscreen,
-    textInput,
-    inControl,
-    control,
-    busy: pending > 0 || uploading,
-    uploading,
+    ...files,
+    query,
     tab,
     tabs,
-    select: (id: string) => setChoice({ id, revealed }),
-    action,
-    keyboard: () => textInput.current?.focus({ preventScroll: true }),
-    release: () => send({ type: "releaseControl" }),
-    clearDownloads: () => setDismissed(files.at(-1)?.id),
-    downloads,
-    download,
-    upload,
-    takeOver,
+    isPrivate,
+    controlling,
+    // Confirmed control of a page that is not changing hands.
+    held: held && !switching,
+    switching,
+    tabKey,
     canOperate,
-  }
-}
-
-export function pageCoordinates(
-  event: Pick<MouseEvent, "clientX" | "clientY">,
-  canvas: HTMLCanvasElement,
-  tab: BrowserTab
-) {
-  const rect = canvas.getBoundingClientRect()
-  return {
-    x: ((event.clientX - rect.left) * tab.width) / rect.width,
-    y: ((event.clientY - rect.top) * tab.height) / rect.height,
+    busy: pending > 0 || files.uploading,
+    textInput,
+    addressInput,
+    // Choosing the agent's own page follows it to the next one.
+    select: (id: string) =>
+      setChoice(!controlling && id === agentTab?.id ? undefined : { id, revealed }),
+    action,
+    openPage,
+    takeControl,
+    releaseControl,
+    isRecording: Boolean(recordingTab) || savingRecording,
+    savingRecording,
+    stopRecording,
+    // The file from a recording this viewer stopped.
+    recording,
+    downloadingBytes,
   }
 }

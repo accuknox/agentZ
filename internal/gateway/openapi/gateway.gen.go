@@ -168,29 +168,26 @@ const (
 
 // Defines values for BrowserInputButton.
 const (
-	BrowserInputButtonLeft   BrowserInputButton = "left"
-	BrowserInputButtonMiddle BrowserInputButton = "middle"
-	BrowserInputButtonRight  BrowserInputButton = "right"
+	BrowserInputButtonLeft  BrowserInputButton = "left"
+	BrowserInputButtonRight BrowserInputButton = "right"
 )
 
 // Defines values for BrowserInputType.
 const (
-	BrowserInputTypeAck            BrowserInputType = "ack"
-	BrowserInputTypeCopy           BrowserInputType = "copy"
-	BrowserInputTypeKey            BrowserInputType = "key"
-	BrowserInputTypeMouse          BrowserInputType = "mouse"
-	BrowserInputTypeReleaseControl BrowserInputType = "releaseControl"
-	BrowserInputTypeResetInput     BrowserInputType = "resetInput"
-	BrowserInputTypeTakeControl    BrowserInputType = "takeControl"
-	BrowserInputTypeText           BrowserInputType = "text"
-	BrowserInputTypeWheel          BrowserInputType = "wheel"
+	BrowserInputTypeAck        BrowserInputType = "ack"
+	BrowserInputTypeCopy       BrowserInputType = "copy"
+	BrowserInputTypeKey        BrowserInputType = "key"
+	BrowserInputTypeMouse      BrowserInputType = "mouse"
+	BrowserInputTypeResetInput BrowserInputType = "resetInput"
+	BrowserInputTypeText       BrowserInputType = "text"
+	BrowserInputTypeView       BrowserInputType = "view"
+	BrowserInputTypeWheel      BrowserInputType = "wheel"
 )
 
 // Defines values for BrowserRequestButton.
 const (
-	BrowserRequestButtonLeft   BrowserRequestButton = "left"
-	BrowserRequestButtonMiddle BrowserRequestButton = "middle"
-	BrowserRequestButtonRight  BrowserRequestButton = "right"
+	BrowserRequestButtonLeft  BrowserRequestButton = "left"
+	BrowserRequestButtonRight BrowserRequestButton = "right"
 )
 
 // Defines values for BrowserRequestDelta.
@@ -209,15 +206,17 @@ const (
 
 // Defines values for BrowserRequestOperation.
 const (
+	BrowserRequestOperationCancelLogin    BrowserRequestOperation = "cancelLogin"
 	BrowserRequestOperationCheck          BrowserRequestOperation = "check"
 	BrowserRequestOperationClick          BrowserRequestOperation = "click"
 	BrowserRequestOperationClose          BrowserRequestOperation = "close"
 	BrowserRequestOperationCloseSession   BrowserRequestOperation = "closeSession"
 	BrowserRequestOperationDialog         BrowserRequestOperation = "dialog"
 	BrowserRequestOperationDrag           BrowserRequestOperation = "drag"
-	BrowserRequestOperationEvaluate       BrowserRequestOperation = "evaluate"
+	BrowserRequestOperationFinish         BrowserRequestOperation = "finish"
 	BrowserRequestOperationHistory        BrowserRequestOperation = "history"
 	BrowserRequestOperationHover          BrowserRequestOperation = "hover"
+	BrowserRequestOperationLogin          BrowserRequestOperation = "login"
 	BrowserRequestOperationNavigate       BrowserRequestOperation = "navigate"
 	BrowserRequestOperationOpen           BrowserRequestOperation = "open"
 	BrowserRequestOperationPress          BrowserRequestOperation = "press"
@@ -230,6 +229,7 @@ const (
 	BrowserRequestOperationSnapshot       BrowserRequestOperation = "snapshot"
 	BrowserRequestOperationStatus         BrowserRequestOperation = "status"
 	BrowserRequestOperationStopLoading    BrowserRequestOperation = "stopLoading"
+	BrowserRequestOperationSubmitLogin    BrowserRequestOperation = "submitLogin"
 	BrowserRequestOperationTakeControl    BrowserRequestOperation = "takeControl"
 	BrowserRequestOperationType           BrowserRequestOperation = "type"
 	BrowserRequestOperationUncheck        BrowserRequestOperation = "uncheck"
@@ -246,6 +246,13 @@ const (
 // Defines values for BrowserStreamErrorType.
 const (
 	BrowserStreamErrorTypeError BrowserStreamErrorType = "error"
+)
+
+// Defines values for BrowserTabLoginKind.
+const (
+	BrowserTabLoginKindCode     BrowserTabLoginKind = "code"
+	BrowserTabLoginKindManual   BrowserTabLoginKind = "manual"
+	BrowserTabLoginKindPassword BrowserTabLoginKind = "password"
 )
 
 // Defines values for BrowserTabOwner.
@@ -501,8 +508,8 @@ const (
 
 // Defines values for CopilotStudioIntegrationInputFailureMode.
 const (
-	CopilotStudioIntegrationInputFailureModeClosed CopilotStudioIntegrationInputFailureMode = "closed"
-	CopilotStudioIntegrationInputFailureModeOpen   CopilotStudioIntegrationInputFailureMode = "open"
+	Closed CopilotStudioIntegrationInputFailureMode = "closed"
+	Open   CopilotStudioIntegrationInputFailureMode = "open"
 )
 
 // Defines values for CreateSkillImportDecisionAction.
@@ -1978,7 +1985,7 @@ const (
 
 // Defines values for OpencodeMcpStatusDisabledStatus.
 const (
-	OpencodeMcpStatusDisabledStatusDisabled OpencodeMcpStatusDisabledStatus = "disabled"
+	Disabled OpencodeMcpStatusDisabledStatus = "disabled"
 )
 
 // Defines values for OpencodeMcpStatusFailedStatus.
@@ -2623,7 +2630,7 @@ const (
 
 // Defines values for OpencodeToolTextContentType.
 const (
-	OpencodeToolTextContentTypeText OpencodeToolTextContentType = "text"
+	Text OpencodeToolTextContentType = "text"
 )
 
 // Defines values for OpencodeUnauthorizedErrorEncodedTag.
@@ -3401,6 +3408,7 @@ const (
 
 // Defines values for SecretType.
 const (
+	SecretTypeLogin  SecretType = "login"
 	SecretTypeOauth  SecretType = "oauth"
 	SecretTypeStatic SecretType = "static"
 )
@@ -4471,13 +4479,18 @@ type BrowserInput struct {
 	Action     *BrowserInputAction `json:"action,omitempty"`
 	Button     *BrowserInputButton `json:"button,omitempty"`
 	ClickCount *int                `json:"clickCount,omitempty"`
+	Code       *string             `json:"code,omitempty"`
 	DeltaX     *float32            `json:"deltaX,omitempty"`
 	DeltaY     *float32            `json:"deltaY,omitempty"`
-	Key        *string             `json:"key,omitempty"`
-	Text       *string             `json:"text,omitempty"`
-	Type       BrowserInputType    `json:"type"`
-	X          *float32            `json:"x,omitempty"`
-	Y          *float32            `json:"y,omitempty"`
+
+	// Fps Most frames per second the view needs. Zero suspends it while keeping control.
+	Fps     *int             `json:"fps,omitempty"`
+	Key     *string          `json:"key,omitempty"`
+	KeyCode *int             `json:"keyCode,omitempty"`
+	Text    *string          `json:"text,omitempty"`
+	Type    BrowserInputType `json:"type"`
+	X       *float32         `json:"x,omitempty"`
+	Y       *float32         `json:"y,omitempty"`
 }
 
 // BrowserInputAction defines model for BrowserInput.Action.
@@ -4492,21 +4505,28 @@ type BrowserInputType string
 // BrowserRequest defines model for BrowserRequest.
 type BrowserRequest struct {
 	Accept           *bool                      `json:"accept,omitempty"`
+	AttemptId        *string                    `json:"attemptId,omitempty"`
 	Button           *BrowserRequestButton      `json:"button,omitempty"`
 	Clear            *bool                      `json:"clear,omitempty"`
 	ClickCount       *int                       `json:"clickCount,omitempty"`
+	Code             *string                    `json:"code,omitempty"`
 	Delta            *BrowserRequestDelta       `json:"delta,omitempty"`
 	DeltaX           *float32                   `json:"deltaX,omitempty"`
 	DeltaY           *float32                   `json:"deltaY,omitempty"`
-	Expression       *string                    `json:"expression,omitempty"`
+	Frame            *string                    `json:"frame,omitempty"`
 	IncludeImage     *bool                      `json:"includeImage,omitempty"`
+	KeepOpen         *bool                      `json:"keepOpen,omitempty"`
 	Key              *string                    `json:"key,omitempty"`
+	Language         *string                    `json:"language,omitempty"`
+	Latitude         *float32                   `json:"latitude,omitempty"`
 	Locator          *string                    `json:"locator,omitempty"`
+	Longitude        *float32                   `json:"longitude,omitempty"`
 	Modifiers        *[]BrowserRequestModifiers `json:"modifiers,omitempty"`
 	Observe          *bool                      `json:"observe,omitempty"`
 	Offset           *int                       `json:"offset,omitempty"`
 	Open             *bool                      `json:"open,omitempty"`
 	Operation        BrowserRequestOperation    `json:"operation"`
+	Password         *string                    `json:"password,omitempty"`
 	Path             *string                    `json:"path,omitempty"`
 	Paths            *[]string                  `json:"paths,omitempty"`
 	Port             *int                       `json:"port,omitempty"`
@@ -4519,10 +4539,13 @@ type BrowserRequest struct {
 	Target           *string                    `json:"target,omitempty"`
 	Text             *string                    `json:"text,omitempty"`
 	TimeoutMs        *int                       `json:"timeoutMs,omitempty"`
+	Timezone         *string                    `json:"timezone,omitempty"`
 	Url              *string                    `json:"url,omitempty"`
 	UrlIncludes      *string                    `json:"urlIncludes,omitempty"`
+	Username         *string                    `json:"username,omitempty"`
 	Values           *[]string                  `json:"values,omitempty"`
 	ViewerHeight     *int                       `json:"viewerHeight,omitempty"`
+	ViewerScale      *float32                   `json:"viewerScale,omitempty"`
 	ViewerWidth      *int                       `json:"viewerWidth,omitempty"`
 	X                *float32                   `json:"x,omitempty"`
 	Y                *float32                   `json:"y,omitempty"`
@@ -4551,8 +4574,10 @@ type BrowserResult struct {
 	Downloads         *[]BrowserArtifact `json:"downloads,omitempty"`
 	Height            *int               `json:"height,omitempty"`
 	HttpStatus        *int               `json:"httpStatus,omitempty"`
+	NeedsHelp         *bool              `json:"needsHelp,omitempty"`
 	NextOffset        *int               `json:"nextOffset,omitempty"`
 	ObservationError  *string            `json:"observationError,omitempty"`
+	Private           *bool              `json:"private,omitempty"`
 	Screenshot        *string            `json:"screenshot,omitempty"`
 	Selected          *[]string          `json:"selected,omitempty"`
 	TabId             *string            `json:"tabId,omitempty"`
@@ -4579,26 +4604,42 @@ type BrowserStreamEvent struct {
 type BrowserTab struct {
 	CanGoBack    *bool `json:"canGoBack,omitempty"`
 	CanGoForward *bool `json:"canGoForward,omitempty"`
-	Cursor       *struct {
+
+	// ControlledElsewhere This user controls the page from another window.
+	ControlledElsewhere *bool `json:"controlledElsewhere,omitempty"`
+	Cursor              *struct {
 		Click bool    `json:"click"`
 		X     float32 `json:"x"`
 		Y     float32 `json:"y"`
 	} `json:"cursor,omitempty"`
-	Dialog        *BrowserDialog  `json:"dialog,omitempty"`
-	Error         *string         `json:"error,omitempty"`
-	FileChooser   bool            `json:"fileChooser"`
-	Height        int             `json:"height"`
-	Id            string          `json:"id"`
-	Loading       bool            `json:"loading"`
+	Dialog           *BrowserDialog `json:"dialog,omitempty"`
+	DownloadingBytes *int           `json:"downloadingBytes,omitempty"`
+	Error            *string        `json:"error,omitempty"`
+	FileChooser      bool           `json:"fileChooser"`
+	Height           int            `json:"height"`
+	Id               string         `json:"id"`
+	Kept             *bool          `json:"kept,omitempty"`
+	Loading          bool           `json:"loading"`
+	Login            *struct {
+		AttemptId string              `json:"attemptId"`
+		Kind      BrowserTabLoginKind `json:"kind"`
+		Origin    string              `json:"origin"`
+	} `json:"login,omitempty"`
+	Manual        *bool           `json:"manual,omitempty"`
+	NeedsHelp     *bool           `json:"needsHelp,omitempty"`
 	OpenerTabId   *string         `json:"openerTabId,omitempty"`
 	OwnedByCaller *bool           `json:"ownedByCaller,omitempty"`
 	Owner         BrowserTabOwner `json:"owner"`
+	Private       *bool           `json:"private,omitempty"`
 	Recording     *bool           `json:"recording,omitempty"`
 	Reveal        *int            `json:"reveal,omitempty"`
 	Title         string          `json:"title"`
 	Url           string          `json:"url"`
 	Width         int             `json:"width"`
 }
+
+// BrowserTabLoginKind defines model for BrowserTab.Login.Kind.
+type BrowserTabLoginKind string
 
 // BrowserTabOwner defines model for BrowserTab.Owner.
 type BrowserTabOwner string
@@ -5521,7 +5562,10 @@ type CreateSecretRequest struct {
 	Hosts []SecretHost `json:"hosts"`
 
 	// Key Secret key name. Must be a valid environment variable name.
-	Key   SecretKey `json:"key"`
+	Key SecretKey `json:"key"`
+
+	// Login A website login. Only the agent's browser receives it, and only on the secret's hosts, which must be exact.
+	Login *SecretLogin `json:"login,omitempty"`
 	Oauth *struct {
 		AuthorizationEndpoint *string                `json:"authorization_endpoint,omitempty"`
 		Credentials           SecretOAuthCredentials `json:"credentials"`
@@ -14936,7 +14980,10 @@ type PrepareSecretCredentialRequest struct {
 	Id openapi_types.UUID `json:"id"`
 
 	// Key Secret key name. Must be a valid environment variable name.
-	Key     SecretKey         `json:"key"`
+	Key SecretKey `json:"key"`
+
+	// Login The encrypted value is a website login. Only for a new secret.
+	Login   *bool             `json:"login,omitempty"`
 	Purpose CredentialPurpose `json:"purpose"`
 
 	// UpdateSandbox Also allow the hosts in the agent's Workspace sandbox.
@@ -15274,6 +15321,15 @@ type SecretListItem struct {
 	Type            SecretType    `json:"type"`
 }
 
+// SecretLogin A website login. Only the agent's browser receives it, and only on the secret's hosts, which must be exact.
+type SecretLogin struct {
+	Password string `json:"password"`
+
+	// Replace Replace an existing login instead of creating one. Its hosts cannot change.
+	Replace  *bool  `json:"replace,omitempty"`
+	Username string `json:"username"`
+}
+
 // SecretOAuthConfig defines model for SecretOAuthConfig.
 type SecretOAuthConfig struct {
 	AuthorizationEndpoint *string  `json:"authorization_endpoint,omitempty"`
@@ -15536,8 +15592,10 @@ type StartSecretAuthorizationRequest struct {
 
 // StartWorkflowRunRequest defines model for StartWorkflowRunRequest.
 type StartWorkflowRunRequest struct {
-	Delivery *WorkflowDelivery `json:"delivery,omitempty"`
-	Inputs   *JSONValue        `json:"inputs"`
+	// ContinueRun WorkflowRun resource name.
+	ContinueRun *WorkflowRunName  `json:"continue_run,omitempty"`
+	Delivery    *WorkflowDelivery `json:"delivery,omitempty"`
+	Inputs      *JSONValue        `json:"inputs"`
 
 	// TimeoutSeconds Seconds a run may take. 0 means no timeout.
 	TimeoutSeconds *int32 `json:"timeout_seconds,omitempty"`

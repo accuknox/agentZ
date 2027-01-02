@@ -51,14 +51,14 @@ export function ChatComposer({
       className={cn(
         "@container/chat pointer-events-none z-30 flex max-h-full min-h-0 flex-col",
         showStarter
-          ? "absolute top-1/2 right-[var(--browser-preview-right,0px)] left-0 -translate-y-1/2"
-          : "relative mr-[var(--browser-preview-right,0px)] shrink-0 bg-background pb-4"
+          ? "absolute top-1/2 right-0 left-0 -translate-y-1/2"
+          : "relative shrink-0 bg-background pb-4"
       )}
     >
       <div
         className={cn(
           chatColumn,
-          "pointer-events-auto flex min-h-0 w-[calc(100%-1.5rem)] flex-col in-data-browser-beside:mr-3 sm:w-[calc(100%-2.5rem)] sm:in-data-browser-beside:mr-5",
+          "pointer-events-auto flex min-h-0 w-[calc(100%-1.5rem)] flex-col sm:w-[calc(100%-2.5rem)]",
           showStarter ? "gap-6 @xl/chat:gap-8" : "min-w-0 bg-background"
         )}
       >

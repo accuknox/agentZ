@@ -16,6 +16,21 @@
   }
 }
 
+/* The border a handle sits on turns primary in place, so it never looks thicker. */
+@utility edge-line {
+  outline: none;
+  &::after {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    width: 1px;
+    transition: background-color 100ms;
+  }
+  &:is(:hover, :focus-visible, :active)::after {
+    background: var(--primary);
+  }
+}
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -242,6 +257,61 @@
 
 .xterm .xterm-scrollable-element > .scrollbar {
   display: none;
+}
+
+/* A panel's edge and the chat beside it move as one. Text wraps to its new width as the motion
+   starts, and only one copy of it is ever shown. */
+::view-transition {
+  pointer-events: none;
+}
+::view-transition-group(*) {
+  animation-duration: 180ms;
+  animation-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+::view-transition-group(chat),
+::view-transition-group(workspace-panel) {
+  overflow: clip;
+}
+::view-transition-old(*),
+::view-transition-new(*) {
+  height: 100%;
+  mix-blend-mode: normal;
+  object-fit: none;
+  object-position: top left;
+}
+::view-transition-old(*) {
+  animation: 180ms step-start both leave;
+}
+::view-transition-new(*) {
+  animation: 180ms step-start both arrive;
+}
+::view-transition-old(chat),
+::view-transition-new(chat) {
+  object-position: bottom;
+}
+::view-transition-new(workspace-panel):only-child {
+  animation: 180ms cubic-bezier(0.2, 0, 0, 1) both uncover;
+}
+::view-transition-old(workspace-panel):only-child {
+  animation: 180ms cubic-bezier(0.2, 0, 0, 1) reverse both uncover;
+}
+@keyframes leave {
+  to {
+    visibility: hidden;
+  }
+}
+@keyframes arrive {
+  from {
+    visibility: hidden;
+  }
+}
+@keyframes uncover {
+  from {
+    clip-path: inset(0 0 0 100%);
+  }
+  to {
+    clip-path: inset(0);
+  }
 }
 
 @layer components {

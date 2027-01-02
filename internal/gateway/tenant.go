@@ -43,12 +43,14 @@ const (
 )
 
 type requestAuth struct {
-	workerAgent    *agentzv1alpha1.Agent
-	authority      *streamAuthority
-	claims         *gatewayClaims
-	apiKeyID       string
-	apiKeyAgent    string
-	apiKeyExpiry   time.Time
+	workerAgent  *agentzv1alpha1.Agent
+	authority    *streamAuthority
+	claims       *gatewayClaims
+	apiKeyID     string
+	apiKeyAgent  string
+	apiKeyExpiry time.Time
+	// chatsURL is where people open the key's Agent's chats in AgentZ. A session ID completes it.
+	chatsURL       string
 	userID         string
 	userName       string
 	actorType      requestActorType

@@ -1,347 +1,124 @@
 "use client"
 
-import { useLayoutEffect, useRef, useState } from "react"
-import { FocusScope } from "@radix-ui/react-focus-scope"
-import { Globe, Maximize2, Minimize2, MousePointer2 } from "lucide-react"
-import { cn } from "@/lib/utils"
-import { Button, buttonVariants } from "@/components/ui/button"
-import { Alert, AlertDescription } from "@/components/ui/alert"
+import { CircleAlert, Globe, X } from "lucide-react"
+import { useEffect, useEffectEvent, useState } from "react"
+import { Button } from "@/components/ui/button"
+import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
+import { formatByteSize } from "@/lib/format"
+import { cn } from "@/lib/utils"
+import { BrowserControl, DownloadFile } from "./browser-controls"
 import { BrowserNavigation } from "./browser-navigation"
-import { BrowserControls } from "./browser-controls"
-import { BrowserPrompt } from "./browser-prompt"
-import { BrowserTabs } from "./browser-tabs"
-import { type BrowserProps, useBrowser, pageCoordinates } from "./use-browser"
+import { useBrowserSession } from "./browser-session"
 
-// The hidden input keeps one zero-width character so Backspace still produces an input event.
-const inputSentinel = "\u200b"
-const mouseButtons = ["left", "middle", "right"] as const
-
-export function Browser(props: BrowserProps) {
-  const [fullscreen, setFullscreen] = useState(false)
-  const toggle = useRef<HTMLButtonElement>(null)
-  const wasFullscreen = useRef(false)
-  const { query } = props
-  const browser = useBrowser(props, fullscreen)
-  const { textInput, connected, hasFrame, streamError, setReconnect, control, canvas, tab, send } =
-    browser
-  if (fullscreen && (!props.visible || !tab)) setFullscreen(false)
-  useLayoutEffect(() => {
-    if (fullscreen !== wasFullscreen.current) toggle.current?.focus({ preventScroll: true })
-    wasFullscreen.current = fullscreen
-  }, [fullscreen])
-  const composing = useRef(false)
-  const clicks = useRef(1)
-  const touch = useRef<{ x: number; y: number; moved: boolean }>(null)
-  const forwardedKeys = useRef(new Set<string>())
-  const resetPointer = () => {
-    touch.current = null
-    if (control) send({ type: "resetInput" })
-  }
+export function Browser({ visible }: { visible: boolean }) {
+  const {
+    tab,
+    isPrivate,
+    query,
+    addressInput,
+    downloads,
+    downloadingBytes,
+    clearDownloads,
+    compact,
+    fullscreen,
+    setPanelSlot,
+    setApprovalSlot,
+  } = useBrowserSession()
+  // Opening an empty browser leaves the person ready to type, unless they are typing elsewhere.
+  const focusAddress = useEffectEvent(() => {
+    if (!tab && document.activeElement instanceof HTMLButtonElement) addressInput.current?.focus()
+  })
+  useEffect(() => {
+    if (!visible) return
+    // The press that opened this moves focus to its own button first.
+    const frame = requestAnimationFrame(() => focusAddress())
+    return () => cancelAnimationFrame(frame)
+  }, [visible])
   return (
-    <FocusScope
-      asChild
-      trapped={fullscreen}
-      loop={fullscreen}
-      onMountAutoFocus={(event) => event.preventDefault()}
-      onUnmountAutoFocus={(event) => event.preventDefault()}
-    >
-      <section
-        role={fullscreen ? "dialog" : undefined}
-        aria-modal={fullscreen || undefined}
-        aria-label="Browser"
-        className={cn(
-          "flex min-h-0 flex-col outline-none",
-          fullscreen ? "fixed inset-0 z-50 bg-sidebar px-2 pb-2" : "h-full overflow-y-auto p-3"
-        )}
-        onKeyDown={(event) => {
-          if (fullscreen && event.key === "Escape" && !event.defaultPrevented) {
-            event.stopPropagation()
-            setFullscreen(false)
-          }
-        }}
-      >
-        {fullscreen && (
-          <header className="flex h-10 shrink-0 items-center gap-2">
-            <BrowserNavigation {...browser} />
+    <section aria-label="Browser" className="flex min-h-0 flex-1 flex-col">
+      <BrowserNavigation />
+      {compact ? null : <BrowserControl />}
+      <div className="relative flex min-h-0 flex-1 bg-background">
+        {visible ? (
+          // Mounted before the first page, so that page opens at the right size.
+          <div
+            ref={setPanelSlot}
+            className={cn(
+              "[container-type:size] absolute inset-0",
+              (!tab || isPrivate) && "invisible"
+            )}
+          />
+        ) : null}
+        {tab?.error && !isPrivate ? (
+          <BrowserNotice key={`${tab.id}:${tab.error}`} message={tab.error} />
+        ) : null}
+        {!tab && !isPrivate && query.isError ? (
+          <Empty>
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <Globe />
+              </EmptyMedia>
+              <EmptyTitle>Can’t reach the browser</EmptyTitle>
+            </EmptyHeader>
+            <EmptyContent>
+              <Button onClick={() => void query.refetch()}>Retry</Button>
+            </EmptyContent>
+          </Empty>
+        ) : null}
+      </div>
+      {downloads.length > 0 || downloadingBytes !== undefined ? (
+        <div aria-label="Downloads" className="flex shrink-0 items-center border-t">
+          <div className="flex max-h-24 min-w-0 flex-1 flex-wrap gap-1 overflow-auto p-1">
+            {downloadingBytes !== undefined ? (
+              <span className="flex h-7 items-center gap-1.5 px-2.5 text-[0.8rem] text-muted-foreground tabular-nums">
+                <Spinner className="size-3.5" aria-label="Downloading" />
+                {formatByteSize(downloadingBytes)}
+              </span>
+            ) : null}
+            {downloads.map((file) => (
+              <DownloadFile key={file.id} file={file} />
+            ))}
+          </div>
+          {downloads.length > 0 ? (
             <Button
-              ref={toggle}
-              aria-label="Exit fullscreen"
-              title="Exit fullscreen"
+              aria-label="Close downloads"
               variant="ghost"
-              size="icon"
-              className="ml-auto"
-              onClick={() => setFullscreen(false)}
+              size="icon-sm"
+              className="m-1"
+              onClick={clearDownloads}
             >
-              <Minimize2 />
+              <X />
             </Button>
-          </header>
-        )}
-        <BrowserTabs {...browser} />
-        {query.isError && !hasFrame ? (
-          <Alert variant="destructive" className="m-3 w-auto">
-            <AlertDescription>Cannot reach the browser. Retrying automatically...</AlertDescription>
-            <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
-              Retry
-            </Button>
-          </Alert>
-        ) : null}
-        {tab?.error ? (
-          <Alert variant="destructive">
-            <AlertDescription>{tab.error}</AlertDescription>
-          </Alert>
-        ) : null}
-        <div
-          className={cn(
-            "relative flex items-center justify-center",
-            (fullscreen || !tab) && "[container-type:size] min-h-0 flex-1"
-          )}
-        >
-          {!tab && query.isPending ? <Spinner className="m-auto" /> : null}
-          {!tab && query.isSuccess ? (
-            <div className="max-w-72 space-y-2 px-4 text-center text-sm">
-              <Globe className="mx-auto mb-4 size-8 text-muted-foreground" />
-              <p className="font-medium">No open tabs</p>
-              <p className="text-muted-foreground">
-                When the agent browses, you can watch here and take over at any time.
-              </p>
-            </div>
-          ) : null}
-          {tab ? (
-            <div className={cn("relative inline-flex max-w-full", !fullscreen && "w-full")}>
-              {(!hasFrame && !tab.dialog) || streamError ? (
-                <div
-                  className={cn(
-                    "absolute inset-x-0 z-10 flex justify-center px-2",
-                    hasFrame ? "bottom-10" : "inset-y-0 items-center"
-                  )}
-                  role="status"
-                >
-                  <div className="flex items-center gap-2 rounded-md border bg-background px-2 py-1 text-xs text-muted-foreground">
-                    {!streamError || streamError.retrying ? (
-                      <Spinner className="size-3 shrink-0" />
-                    ) : null}
-                    <span>
-                      {streamError?.message ??
-                        (connected ? "Waiting for the page..." : "Connecting...")}
-                    </span>
-                    {streamError ? (
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        onClick={() => setReconnect((value) => value + 1)}
-                      >
-                        Retry
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-              ) : null}
-              <canvas
-                ref={canvas}
-                tabIndex={control ? 0 : -1}
-                aria-label="Live browser page"
-                aria-busy={!hasFrame}
-                style={{
-                  aspectRatio: `${tab.width} / ${tab.height}`,
-                  width: fullscreen
-                    ? `min(100cqw, calc(100cqh * ${tab.width / tab.height}))`
-                    : "100%",
-                }}
-                className={cn(
-                  "h-auto max-w-full touch-none rounded-lg bg-white outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
-                  !control && "touch-auto",
-                  !hasFrame && "invisible",
-                  control && "data-[page-pointer]:cursor-pointer"
-                )}
-                onPointerDown={(event) => {
-                  if (!control) return
-                  textInput.current?.focus({ preventScroll: true })
-                  event.currentTarget.setPointerCapture(event.pointerId)
-                  if (event.pointerType === "touch") {
-                    event.preventDefault()
-                    clicks.current = 1
-                    touch.current = { x: event.clientX, y: event.clientY, moved: false }
-                  }
-                }}
-                onMouseDown={(event) => {
-                  if (!control) return
-                  // Prevent the canvas's default mouse focus from stealing the
-                  // textarea. Mouse events carry the browser's click count.
-                  event.preventDefault()
-                  clicks.current = Math.max(1, Math.min(3, event.detail))
-                  send({
-                    type: "mouse",
-                    action: "down",
-                    ...pageCoordinates(event, event.currentTarget, tab),
-                    button: mouseButtons[event.button] ?? "left",
-                    clickCount: clicks.current,
-                  })
-                }}
-                onPointerMove={(event) => {
-                  if (!control) return
-                  if (event.pointerType === "touch" && touch.current) {
-                    const previous = touch.current
-                    const deltaX = previous.x - event.clientX
-                    const deltaY = previous.y - event.clientY
-                    if (Math.abs(deltaX) + Math.abs(deltaY) > 3 || previous.moved) {
-                      const rect = event.currentTarget.getBoundingClientRect()
-                      send({
-                        type: "wheel",
-                        ...pageCoordinates(event, event.currentTarget, tab),
-                        deltaX: (deltaX * tab.width) / rect.width,
-                        deltaY: (deltaY * tab.height) / rect.height,
-                      })
-                      touch.current = { x: event.clientX, y: event.clientY, moved: true }
-                    }
-                    return
-                  }
-                  send({
-                    type: "mouse",
-                    action: "move",
-                    ...pageCoordinates(event, event.currentTarget, tab),
-                  })
-                }}
-                onPointerUp={(event) => {
-                  if (!control) return
-                  if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
-                  if (event.pointerType === "touch") {
-                    const gesture = touch.current
-                    touch.current = null
-                    if (!gesture || gesture.moved) return
-                    send({
-                      type: "mouse",
-                      action: "down",
-                      button: "left",
-                      ...pageCoordinates(event, event.currentTarget, tab),
-                    })
-                  }
-                  send({
-                    type: "mouse",
-                    action: "up",
-                    ...pageCoordinates(event, event.currentTarget, tab),
-                    button: mouseButtons[event.button] ?? "left",
-                    clickCount: clicks.current,
-                  })
-                }}
-                onLostPointerCapture={resetPointer}
-                onPointerCancel={resetPointer}
-                onContextMenu={(event) => event.preventDefault()}
-              />
-              <BrowserPrompt {...browser} />
-              {tab.cursor && hasFrame ? (
-                <MousePointer2
-                  aria-hidden
-                  className={cn(
-                    "pointer-events-none absolute size-5 origin-[3px_3px] -translate-0.75 fill-white text-blue-600 drop-shadow-sm",
-                    tab.owner === "agent" &&
-                      "motion-safe:transition-[left,top] motion-safe:duration-100"
-                  )}
-                  style={{
-                    left: `${(100 * tab.cursor.x) / tab.width}%`,
-                    top: `${(100 * tab.cursor.y) / tab.height}%`,
-                    scale: `${tab.cursor.x > tab.width * 0.9 ? -1 : 1} ${tab.cursor.y > tab.height * 0.9 ? -1 : 1}`,
-                  }}
-                />
-              ) : null}
-              {!fullscreen && (
-                <button
-                  ref={toggle}
-                  type="button"
-                  aria-label="Open browser fullscreen"
-                  aria-haspopup="dialog"
-                  className="group absolute inset-0 flex cursor-pointer items-center justify-center rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={() => setFullscreen(true)}
-                >
-                  <span
-                    className={cn(
-                      buttonVariants(),
-                      "bg-foreground text-background shadow-md transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 pointer-fine:opacity-0"
-                    )}
-                  >
-                    <Maximize2 /> Open
-                  </span>
-                </button>
-              )}
-              <textarea
-                ref={textInput}
-                aria-label="Browser keyboard input"
-                title="Press Shift+Escape to leave the browser page."
-                defaultValue={inputSentinel}
-                onFocus={(event) => {
-                  event.currentTarget.value = inputSentinel
-                  event.currentTarget.setSelectionRange(1, 1)
-                }}
-                className="absolute top-0 left-0 size-px text-base opacity-0"
-                disabled={!control}
-                autoCapitalize="off"
-                autoCorrect="off"
-                spellCheck={false}
-                onKeyDown={(event) => {
-                  if (!control || composing.current || event.nativeEvent.isComposing) return
-                  if (event.key === "Escape" && event.shiftKey) {
-                    event.preventDefault()
-                    event.currentTarget.blur()
-                    canvas.current?.focus()
-                    return
-                  }
-                  if (
-                    (event.ctrlKey || event.metaKey) &&
-                    ["c", "v"].includes(event.key.toLowerCase())
-                  )
-                    return
-                  if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey)
-                    return
-                  event.preventDefault()
-                  forwardedKeys.current.add(event.key)
-                  send({ type: "key", action: "down", key: event.key })
-                }}
-                onKeyUp={(event) => {
-                  if (control && !composing.current && forwardedKeys.current.delete(event.key))
-                    send({ type: "key", action: "up", key: event.key })
-                }}
-                onInput={(event) => {
-                  if (!control || composing.current) return
-                  const native = event.nativeEvent
-                  if (native instanceof InputEvent && native.isComposing) return
-                  if (
-                    native instanceof InputEvent &&
-                    ["deleteContentBackward", "deleteContentForward"].includes(native.inputType)
-                  ) {
-                    const key =
-                      native.inputType === "deleteContentBackward" ? "Backspace" : "Delete"
-                    send({ type: "key", action: "down", key })
-                    send({ type: "key", action: "up", key })
-                  } else {
-                    const text = event.currentTarget.value.replace(inputSentinel, "")
-                    if (text) send({ type: "text", text })
-                  }
-                  event.currentTarget.value = inputSentinel
-                }}
-                onCompositionStart={() => {
-                  composing.current = true
-                }}
-                onCompositionEnd={(event) => {
-                  composing.current = false
-                  if (control && event.data) send({ type: "text", text: event.data })
-                  event.currentTarget.value = inputSentinel
-                }}
-                onPaste={(event) => {
-                  if (!control) return
-                  event.preventDefault()
-                  send({ type: "text", text: event.clipboardData.getData("text/plain") })
-                }}
-                onCopy={(event) => {
-                  if (!control) return
-                  event.preventDefault()
-                  send({ type: "copy" })
-                }}
-              />
-            </div>
           ) : null}
         </div>
-        <BrowserControls {...browser} />
-      </section>
-    </FocusScope>
+      ) : null}
+      {visible && fullscreen && (
+        <div ref={setApprovalSlot} className="shrink-0 not-empty:px-2 not-empty:pt-2" />
+      )}
+      {compact ? <BrowserControl /> : null}
+    </section>
+  )
+}
+
+function BrowserNotice({ message }: { message: string }) {
+  const [dismissed, setDismissed] = useState(false)
+  if (dismissed) return null
+  return (
+    <div
+      role="status"
+      className="absolute inset-x-2 bottom-3 mx-auto flex w-fit items-center gap-2 rounded-lg border bg-popover py-1 pr-1 pl-3 text-xs text-popover-foreground shadow-sm"
+    >
+      <CircleAlert aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      {message}
+      <Button
+        aria-label="Dismiss"
+        variant="ghost"
+        size="icon-sm"
+        onClick={() => setDismissed(true)}
+      >
+        <X />
+      </Button>
+    </div>
   )
 }

@@ -81,7 +81,6 @@ export function CodingWorkspace({
       sessionId={thread.session_id}
       workspaceId={workspaceId}
       onPreviewerOpenChange={onPreviewerOpenChange}
-      initialTool="changes"
       tools={[
         {
           id: "changes",

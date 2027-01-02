@@ -1,5 +1,5 @@
 "use client"
-import type { StartOAuthSecretAction } from "@/features/secrets/actions"
+import type { SaveLoginInput, StartOAuthSecretAction } from "@/features/secrets/actions"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import {
   Sheet,
@@ -14,7 +14,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import dynamic from "next/dynamic"
 
 import * as React from "react"
-import { ChevronDown, FileKey2, KeyRound } from "lucide-react"
+import { ChevronDown, FileKey2, Globe, KeyRound } from "lucide-react"
 import { FeatureButton, useUnsupported } from "@/components/cluster-features"
 import {
   DropdownMenu,
@@ -23,23 +23,29 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
-import type { PutSecretFormAction } from "@/data/types"
+import type { PutSecretFormAction, PutSecretFormState } from "@/data/types"
 import type { GatewayScope } from "@/lib/gateway/call"
 import type { SecretSealing } from "./sealing"
 const OAuthSecretSheet = dynamic(() =>
   import("./oauth-secret-sheet").then((m) => m.OAuthSecretSheet)
 )
+const LoginSheet = dynamic(() => import("./login-sheet").then((m) => m.LoginSheet))
 const SecretSheet = dynamic(() => import("./secret-sheet").then((m) => m.SecretSheet))
 
 export function NewSecretButton({
   agentName,
+  browser,
   putSecretAction,
+  saveLoginAction,
   scope,
   sealing,
   startOAuthAction,
 }: {
   agentName: string
+  /** Website logins are only useful to an agent with a browser. */
+  browser: boolean
   putSecretAction: PutSecretFormAction
+  saveLoginAction: (agentName: string, input: SaveLoginInput) => Promise<PutSecretFormState>
   scope: GatewayScope
   /** Set for an agent on the organization's own cluster. */
   sealing?: SecretSealing
@@ -49,6 +55,7 @@ export function NewSecretButton({
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [staticOpen, setStaticOpen] = React.useState(false)
   const [oauthOpen, setOAuthOpen] = React.useState(false)
+  const [loginOpen, setLoginOpen] = React.useState(false)
 
   return (
     <>
@@ -86,8 +93,25 @@ export function NewSecretButton({
             <FileKey2 className="size-4 text-muted-foreground" />
             <span>OAuth</span>
           </DropdownMenuItem>
+          {browser ? (
+            <DropdownMenuItem
+              className="gap-2 rounded-md py-1.5 pr-8 pl-2 text-sm"
+              onSelect={() => setLoginOpen(true)}
+            >
+              <Globe className="size-4 text-muted-foreground" />
+              <span>Website login</span>
+            </DropdownMenuItem>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
+      {loginOpen ? (
+        <LoginSheet
+          onClose={() => setLoginOpen(false)}
+          saveAction={saveLoginAction.bind(null, agentName)}
+          agentName={agentName}
+          sealing={sealing}
+        />
+      ) : null}
       {staticOpen ? (
         <React.Suspense fallback={<SecretSheetSkeleton onOpenChange={setStaticOpen} />}>
           <SecretSheet

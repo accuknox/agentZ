@@ -7,10 +7,10 @@ import type { Route } from "next"
 import dynamic from "next/dynamic"
 import Link from "next/link"
 import { useState } from "react"
-import { ChevronsUpDown, Plus } from "lucide-react"
+import { Building2, ChevronsUpDown, Plus } from "lucide-react"
 import { resolveWorkspaceDestinationAction } from "@/features/workspaces/actions"
 import { useScopeTransition } from "@/components/scope-transition"
-import { Avatar, AvatarFallback, AvatarImage, OrganizationAvatar } from "@/components/ui/avatar"
+import { Avatar, AvatarFallback, OrganizationAvatar } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import {
@@ -183,13 +183,17 @@ export function WorkspaceSwitcher({
   return (
     <SidebarMenu>
       <SidebarMenuItem>
-        <SidebarMenuButton asChild size="lg" tooltip="AgentZ">
-          <Link href="/" className="flex items-center gap-2">
-            <Avatar className="size-8">
-              <AvatarImage alt="AgentZ" className="object-contain" src="/agentz-logo.svg" />
-              <AvatarFallback>AZ</AvatarFallback>
+        <SidebarMenuButton asChild size="lg" tooltip="No organization">
+          <Link href="/">
+            <Avatar aria-hidden="true">
+              <AvatarFallback>
+                <Building2 className="size-5!">
+                  <path d="M2 2l20 20" className="stroke-muted" strokeWidth={5} />
+                  <path d="M2 2l20 20" />
+                </Building2>
+              </AvatarFallback>
             </Avatar>
-            <span className="truncate font-medium">AgentZ</span>
+            <span className="font-medium sidebar-collapsed:sr-only">No organization</span>
           </Link>
         </SidebarMenuButton>
       </SidebarMenuItem>

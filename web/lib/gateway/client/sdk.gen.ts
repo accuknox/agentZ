@@ -2927,7 +2927,7 @@ export const listSecrets = <ThrowOnError extends boolean = false>(
 /**
  * Create a secret for an agent.
  *
- * Creates a static or OAuth-backed secret for the agent. Secret values are write-only and never returned by the API.
+ * Creates a static or OAuth-backed secret, or a website login, for the agent. Secret values are write-only and never returned by the API.
  *
  */
 export const putSecret = <ThrowOnError extends boolean = false>(

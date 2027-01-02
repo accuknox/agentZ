@@ -28,6 +28,7 @@ import { workspaceAgentSecretsTag, secretsTag } from "@/data/cache"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
 import {
   prepareSecretInputSchema,
+  saveLoginInputSchema,
   secretFormInputSchema,
   secretKeySchema,
 } from "@/lib/validation/secrets"
@@ -57,6 +58,33 @@ export async function putSecretFormAction(
         path: { agentName },
         query: { update_sandbox: preferences.updateSandbox },
         body: { type: "static", ...values },
+      })
+    }
+  )
+  return error ? { error } : { success: true, warning: data.warning }
+}
+
+export type SaveLoginInput = z.input<typeof saveLoginInputSchema>
+
+/** Creates a website login, or replaces the username and password of one. */
+export async function saveLoginAction(
+  scope: SecretActionScope,
+  agentName: string,
+  input: SaveLoginInput
+): Promise<PutSecretFormState> {
+  const { data, error } = await gatewayAction(
+    scope,
+    saveLoginInputSchema,
+    input,
+    "This login is invalid",
+    [secretsTag, workspaceAgentSecretsTag(scope.workspaceId, agentName)],
+    async (call, body) => {
+      const preferences = await getCurrentUserPreferences()
+      return putSecret({
+        ...call,
+        path: { agentName },
+        query: { update_sandbox: preferences.updateSandbox },
+        body: { type: "login", ...body },
       })
     }
   )

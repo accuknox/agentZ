@@ -73,6 +73,18 @@ var sinjectorServeCmd = &cli.Command{
 			Required: true,
 			Config:   cli.StringConfig{TrimSpace: true},
 		},
+		&cli.StringFlag{
+			Name:    "login-token-path",
+			Usage:   "Token of the agent's browser. Serves it website logins when set",
+			Sources: cli.EnvVars("AGENTZ_LOGIN_TOKEN_PATH"),
+			Config:  cli.StringConfig{TrimSpace: true},
+		},
+		&cli.StringFlag{
+			Name:    "login-host",
+			Usage:   "Host name in the certificate that serves website logins",
+			Sources: cli.EnvVars("AGENTZ_LOGIN_HOST"),
+			Config:  cli.StringConfig{TrimSpace: true},
+		},
 		&cli.StringSliceFlag{
 			Name:  "allowed-host",
 			Usage: "Sandbox host the proxy may tunnel to (repeatable)",
@@ -101,6 +113,8 @@ var sinjectorServeCmd = &cli.Command{
 			AgentName:               c.String("agent-name"),
 			CACertPath:              c.String("ca-cert-path"),
 			CAKeyPath:               c.String("ca-key-path"),
+			LoginTokenPath:          c.String("login-token-path"),
+			LoginHost:               c.String("login-host"),
 			AllowedHosts:            c.StringSlice("allowed-host"),
 			Private:                 private,
 		})

@@ -16,7 +16,7 @@ import type { MessageActorProfile, PendingTimelineRow } from "./use-timeline-row
 import type { TimelineScroll } from "./use-timeline-scroll"
 
 export const chatColumn = "mr-auto ml-auto max-w-3xl"
-const transcriptColumn = cn(chatColumn, "w-[calc(100%-2rem)] in-data-browser-beside:mr-4")
+const transcriptColumn = cn(chatColumn, "w-[calc(100%-2rem)]")
 
 const workingPhrases = [
   "Turning the tiny gears",
@@ -178,9 +178,7 @@ export function ChatTimeline({
         <div className="relative h-full" aria-busy={showHistorySkeleton}>
           {showHistorySkeleton ? (
             <div className="absolute inset-0 overflow-hidden">
-              <div className="w-[calc(100%-var(--browser-preview-right,0px))]">
-                <HistorySkeleton />
-              </div>
+              <HistorySkeleton />
             </div>
           ) : null}
           {!showHistorySkeleton ? (
@@ -189,7 +187,6 @@ export function ChatTimeline({
               role="region"
               tabIndex={0}
               className="h-full min-h-0 [scrollbar-gutter:stable_both-edges] overflow-x-hidden overscroll-y-contain [overflow-anchor:none]"
-              contentContainerClassName="w-[calc(100%-var(--browser-preview-right,0px))]"
               data={
                 activity
                   ? [...timelineRows, { type: "activity" as const, key: "activity" }]
@@ -267,7 +264,7 @@ export function ChatTimeline({
           ) : null}
         </div>
       ) : null}
-      <div className="pointer-events-none absolute inset-y-0 right-[var(--browser-preview-right,0px)] left-0">
+      <div className="pointer-events-none absolute inset-0">
         <NewItemsPill
           visible={!timelineFollowing && !showStarter}
           latestId={rows.findLast((row) => row.type === "user" || row.type === "assistant")?.key}

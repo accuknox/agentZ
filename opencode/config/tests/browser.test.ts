@@ -284,6 +284,45 @@ test("sign-in waits for the person's help", async () => {
   assert.match(output.notice, /does not mean the step was done/)
 })
 
+test("sign-in links an OpenCode client to the chat until it is done or dismissed", async (t) => {
+  const chat = "https://agentz.example/sessions/ses"
+  const forward = globalThis.fetch
+  let form: { url?: string; status: string } | undefined
+  let sentFrom: object
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    if (!`${url}`.startsWith("http://127.0.0.1:4096/")) return forward(url, init)
+    if (url.includes("/message?")) return Response.json({ data: [{}, { metadata: sentFrom }] })
+    if (init?.method === "POST" && url.endsWith("/form"))
+      form = { url: JSON.parse(String(init.body)).fields[0].url, status: "pending" }
+    if (init?.method === "DELETE" && form) form.status = "cancelled"
+    return Response.json({ data: { state: form } })
+  })
+  let needsHelp = true
+  let onPoll = () => {}
+  answer = ({ operation }) => {
+    if (operation === "status") onPoll()
+    return view({ needsHelp })
+  }
+
+  sentFrom = { "agentz.dev/chat-url": chat }
+  onPoll = () => {
+    assert.deepEqual(form, { url: chat, status: "pending" })
+    needsHelp = false
+  }
+  await use("preview_login", { tabId: "tab" })
+  assert.equal(form?.status, "cancelled")
+
+  needsHelp = true
+  onPoll = () => form && (form.status = "cancelled")
+  await use("preview_login", { tabId: "tab" })
+
+  form = undefined
+  sentFrom = {}
+  onPoll = () => void (needsHelp = false)
+  await use("preview_login", { tabId: "tab" })
+  assert.equal(form, undefined)
+})
+
 test("a workflow run reports a blocker instead of waiting for a person", async () => {
   metadata = { "agentz.dev/workflow-run": "run" }
   answer = () => view({ needsHelp: true })

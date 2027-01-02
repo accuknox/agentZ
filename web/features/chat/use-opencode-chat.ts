@@ -800,11 +800,15 @@ export function useOpencodeChat(
   const store = readable && liveStore?.version === baseStoreVersion ? liveStore.store : baseStore
 
   const hitlStore = hitl.data ?? emptyHitlStore
+  // A form with only links sends people in other clients to this page.
+  const questions = hitlStore.forms.filter(({ fields }) =>
+    fields.some((field) => field.type !== "external")
+  )
 
   useEffect(() => {
     if (!liveSession) return
     const pending = new Map<string, "Approval" | "Input">()
-    for (const form of hitlStore.forms) pending.set(form.sessionID, "Input")
+    for (const form of questions) pending.set(form.sessionID, "Input")
     for (const request of hitlStore.permissions) pending.set(request.sessionID, "Approval")
     for (const [id, activity] of pending) {
       if (id !== sessionID)
@@ -813,7 +817,7 @@ export function useOpencodeChat(
           activity
         )
     }
-  }, [agentName, hitlStore, liveSession, queryClient, sessionID, workspaceId])
+  }, [agentName, hitlStore, liveSession, queryClient, questions, sessionID, workspaceId])
 
   const flushEvents = useEffectEvent((events: OpenCodeEvent[]) => {
     if (!sessionID || sessionDeletion(queryClient, workspaceId, agentName, sessionID)) return false
@@ -1094,7 +1098,7 @@ export function useOpencodeChat(
   )
   const formRequest =
     permissionRequest === undefined
-      ? firstVisibleRequest(hitlStore.forms, hitlStore.sessions, sessionID)
+      ? firstVisibleRequest(questions, hitlStore.sessions, sessionID)
       : undefined
   const isBusy = deriveSessionIsBusy(
     messages,

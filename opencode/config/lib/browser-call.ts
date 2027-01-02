@@ -4,6 +4,7 @@ import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { z } from "zod"
 import type { BrowserRequest, BrowserResult } from "./gateway/client/types.gen"
 import type { Note } from "./browser-result"
+import { HelpLink } from "./help-link"
 import { findTab, Interrupted, Paused, type BrowserWorker, type Session } from "./browser-worker"
 import { operationID } from "./operation"
 import { ask } from "./permission"
@@ -62,8 +63,22 @@ export class BrowserCall {
     return { result }
   }
 
+  /** Waits for a person to deal with the page, and returns it as they left it. */
+  async requestHelp(tabId: string, site: string) {
+    const link = await HelpLink.offer(
+      this.session.root,
+      operationID(this.context, "help"),
+      site
+    ).catch((error) => console.error("Could not link to this chat in AgentZ", error))
+    try {
+      return await this.observe(tabId, async () => !(await link?.dismissed()))
+    } finally {
+      await link?.withdraw().catch((error) => console.error("Could not withdraw the link", error))
+    }
+  }
+
   /** The page as it is once the agent may use it again, and no longer needs wanted help. */
-  async observe(tabId?: string, help = false): Promise<BrowserResult> {
+  async observe(tabId?: string, help?: () => Promise<boolean>): Promise<BrowserResult> {
     while (true) {
       const status = await this.waitForBrowser(tabId, help)
       const tab = findTab(status, tabId)
@@ -133,7 +148,7 @@ export class BrowserCall {
   }
 
   /** Waits out private use, requested help and a worker restart. */
-  private async waitForBrowser(tabId?: string, help = false) {
+  private async waitForBrowser(tabId?: string, help?: () => Promise<boolean>) {
     const { signal } = this.context
     let waiting = false
     let failures = 0
@@ -144,7 +159,10 @@ export class BrowserCall {
         if (!(error instanceof Interrupted) || ++failures >= 30) throw error
         lost = true
       })
-      if (status && !status.private && !(help && status.needsHelp)) return status
+      if (status && !status.private) {
+        const wanted = status.needsHelp && (await help?.().catch(() => true))
+        if (!wanted) return status
+      }
       if (!lost) failures = 0
       if (!lost && !waiting) {
         waiting = true

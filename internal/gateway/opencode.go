@@ -915,6 +915,9 @@ func attributeOpenCodePrompt(r *http.Request, route *native.Match, auth requestA
 			return err
 		}
 		body.Metadata = attributeMessage(body.Metadata, auth)
+		if auth.chatsURL != "" {
+			(*body.Metadata)[agentexec.ChatURLKey] = auth.chatsURL + route.Params["sessionID"]
+		}
 		return replaceOpenCodeRequest(r, body)
 	case "session.synthetic":
 		var body gatewayapi.SessionSyntheticJSONRequestBody
@@ -953,6 +956,7 @@ func attributeMessage(metadata *map[string]any, auth requestAuth) *map[string]an
 	}
 	delete(out, agentexec.InputKey)
 	delete(out, agentexec.UnprocessedStepsKey)
+	delete(out, agentexec.ChatURLKey)
 	delete(out, inputworkflow.RunMetadataKey)
 	out[agentexec.ActorKey] = requestMessageActor(auth)
 	return &out

@@ -21,6 +21,8 @@ const (
 	InputKey = "agentz.dev/input-id"
 	// UnprocessedStepsKey carries steps awaiting a participant reminder.
 	UnprocessedStepsKey = "agentz.dev/unprocessed-steps"
+	// ChatURLKey tells someone outside AgentZ where to open the chat in it.
+	ChatURLKey = "agentz.dev/chat-url"
 )
 
 //go:embed workflow-notification.md

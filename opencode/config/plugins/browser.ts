@@ -303,7 +303,7 @@ export default {
                 `${site} needs a person to sign in or verify, and nobody is watching this run. Do not retry. Fail the node and the run with this message: what you finished and verified, what remains, and that someone must open this agent's browser, sign in to that site, then continue the failed run with continue_run.`
               )
             return {
-              result: await call.observe(tabId, true),
+              result: await call.requestHelp(tabId, site),
               note: {
                 notice: `The request for help ended, which does not mean the step was done. If the page shows a new step, such as a code after the password, call preview_login again. If it shows the same step, the person skipped it, so tell them what is blocked without asking again. ${credentials}`,
               },

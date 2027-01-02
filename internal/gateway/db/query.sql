@@ -1994,11 +1994,14 @@ SELECT
   api_key_scopes.workspace_id,
   api_key_scopes.creator_user_id,
   users.name AS creator_user_name,
+  organizations.slug AS organization_slug,
+  workspaces.slug AS workspace_slug,
   api_key_scopes.revoked_at,
   api_key_scopes.revoked_reason,
   api_key_scopes.created_at
 FROM api_key_scopes
 JOIN users ON users.id = api_key_scopes.creator_user_id
+JOIN organizations ON organizations.id = api_key_scopes.organization_id
 JOIN apikeys ON apikeys.id = api_key_scopes.api_key_id
   AND apikeys.reference_id = api_key_scopes.organization_id
 JOIN workspaces ON workspaces.id = api_key_scopes.workspace_id
